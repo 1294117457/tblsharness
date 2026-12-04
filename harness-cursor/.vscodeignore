@@ -1,7 +1,0 @@
-**
-!dist/**
-!media/**
-!package.json
-!README.md
-!LICENSE
-dist/**/*.map

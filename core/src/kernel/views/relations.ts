@@ -1,0 +1,1643 @@
+import type { CodeUnit, Entry, Layer, MethodRef, MethodSig, Role } from '../ir/index.js';
+import type { Link } from '../ir/link.js';
+
+/**
+ * ★★★ 关联视图 —— 「选中任意一个点，看它连着什么」。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * 为什么需要它
+ * ══════════════════════════════════════════════════════════════
+ *
+ * 之前的模型是**单向的**：入口 → 链路 → 层 → 单元。
+ * 只能从入口往下看，看不到「这个 Service 被哪些接口用」。
+ *
+ * 但真实的排查场景是**从任意点出发**：
+ *   · 「这个 Mapper 改了会影响哪些接口？」   → 往上找入口
+ *   · 「这个 PO 字段在哪些链路里流转？」   → 找使用它的单元
+ *   · 「这个 Service 属于哪个业务域？」     → 找它的入口
+ *
+ * ══════════════════════════════════════════════════════════════
+ * 核心概念
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   节点（Node）—— 一个可点击的实体，**带分层身份**：
+ *     · 入口节点   —— Entry（对外的抓手）
+ *     · 单元节点   —— CodeUnit（代码里的类 / 组件 / 文件）
+ *     · 数据节点   —— 表（数据库侧的落地物）
+ *
+ *   每个节点带 `depth` —— 距离选中的中心节点有多远。
+ *   depth=0 是选中项本身，depth=1 是直接邻居，以此类推。
+ *
+ *   ★ 边的方向保留，但**同时给出反向可达**：
+ *     一个功能层单元的「上游」是入口层，「下游」是基础层 ——
+ *     这个方向差异对用户很有价值，所以不合并成无向图。
+ */
+
+/** 一个关联节点。 */
+export interface RelationNode {
+  /** 全局唯一 id —— 和 unitId / entryId / 表 key 同构 */
+  id: string;
+  /** 节点种类 */
+  kind: 'entry' | 'unit' | 'table';
+  /** 显示名 */
+  label: string;
+  /** 文件路径（单元节点有） */
+  file?: string;
+  /**
+   * ★★★ v8：副标题 —— 显示在标签下方的那行小字。
+   *
+   *   ★ 用途：承载入口的 Controller 框，把路由串放这里 ——
+   *     主位是类名（`AgentToolController`），
+   *     路由串（`GET /api/xxx`）降级成附注，不抢主位。
+   */
+  sub?: string;
+  /** ★ 分层身份 —— 「它在第几格」 */
+  layer?: Layer;
+  /** ★ 细粒度角色 —— 数据结构 / 横切 / 基础层细分 */
+  role?: Role;
+  /** ★ 距离中心的距离 —— 0 = 选中项本身 */
+  depth: number;
+  /** ★ 关联的链路 id —— 这个节点出现在哪些入口的链路上 */
+  chainIds?: string[];
+  /** 关联的表 key（表节点） */
+  tableKey?: string;
+  /** 数据库列数（表节点，来自 tbls 快照） */
+  columnCount?: number;
+  /**
+   * ★★★ 方法维度 —— 这个节点代表的方法。
+   *
+   *   ★ 缺失 = 方法级解析失败，UI 降级为纯文件节点。
+   */
+  method?: MethodRef;
+  /**
+   * ★ 同文件的其它方法 —— 灰显占位，不展开。
+   *
+   *   ★ 用途：让用户知道「这个文件里还有这些方法我没看」。
+   */
+  siblings?: MethodRef[];
+}
+
+/** 一条关联边。 */
+export interface RelationEdge {
+  from: string;
+  to: string;
+  /** 边类型 */
+  kind: 'code' | 'table' | 'http';
+  /** 边的依据 */
+  via?: string;
+  /** ★ 相对于中心的方向 */
+  direction: 'out' | 'in';
+  /**
+   * ★★★ v9：**方法级**的边 —— 「A.foo() 调了 B.bar()」。
+   *
+   *   ★ 用途：
+   *     功能层 → 基础层的连线标上**具体调了哪个方法**，
+   *     用户才能回答「这个 Service 方法到底查了哪张表」。
+   *
+   *   ★ 只在**方法级边**上出现；文件级边没有这个字段。
+   */
+  method?: {
+    /** 起点的方法名 */
+    from: string;
+    /** 终点的方法名 */
+    to: string;
+  };
+}
+
+/** 关联视图 —— 选中一个点之后的完整上下文。 */
+export interface RelationView {
+  /** 中心节点 */
+  center: RelationNode;
+  /** 全部可达节点（按 depth 升序，同层按 label 排序） */
+  nodes: RelationNode[];
+  /** 全部边 */
+  edges: RelationEdge[];
+  /** ★ 分组 —— 按层归拢，方便 UI 直接渲染成一列一列 */
+  groups: {
+    layer?: Layer;
+    label: string;
+    nodes: RelationNode[];
+  }[];
+  /** 涉及的表（表节点） */
+  tables: RelationNode[];
+  /** ★ 涉及的入口（能顺着链路走到的入口） */
+  entries: RelationNode[];
+  /**
+   * ★★★ v10：**横切挂载点** —— 「数据体 / 工具挂在链路的哪一段」。
+   *
+   *   ★ 与 `groups` 的区别：
+   *     groups  按**层**归拢（入口 / 功能 / 基础 / 数据体 / 支撑）
+   *     mounts 按**位置**归拢（挂在谁身上 / 在谁和谁之间流动）
+   *
+   *   ★ 画布要用 `mounts` 做「主干 + 挂载」布局。
+   */
+  mounts?: RelationMount[];
+}
+
+/**
+ * ★★★ v10：关系视图里的挂载点。
+ */
+export interface RelationMount {
+  /** 被挂载的节点 id */
+  unitId: string;
+  /** 挂载的域 */
+  domain: 'data' | 'support';
+  /** 支撑层：挂在谁身上 */
+  host?: string;
+  /** 数据体：从谁流向谁 */
+  from?: string;
+  /** 数据体：流向谁 */
+  to?: string;
+  kind?: string;
+  via: string;
+  /**
+   * ★★★ v12：上游那个**用到这个数据体的方法**。
+   *
+   *   ★ 用途：
+   *     用户的原话是「入口层的方法比如 create(DTO) 中还要显示对应 DTO 是什么，
+   *     然后一条线路在画布中链接对应的 DTO 的 UNIT 对象」。
+   *
+   *     所以这条线要能回答「**哪个方法**把这个数据体带进来的」——
+   *     光有「Service → DTO → Mapper」的位置线不够，
+   *     得标出是 `chat(AgentChatRequest)` 这个方法。
+   *
+   *   ★ 只在能确定时才有 —— 匹配不上就不给，宁缺毋滥。
+   */
+  fromMethod?: string;
+  /**
+   * ★★★ v12：下游那个**消费这个数据体的方法**。
+   *
+   *   ★ 例如 `list() → AgentConversationPO` 这条转换/查询边。
+   */
+  toMethod?: string;
+  /**
+   * ★★★ v12：宿主里**用到了这个支撑对象的方法**。
+   *
+   *   ★ 支撑层的判据和数据体不同：
+   *     数据体 —— 看参数类型
+   *     支撑层 —— 看方法体里的调用
+   */
+  hostMethod?: string;
+}
+
+/** 关联视图的构建参数。 */
+export interface BuildRelationsOptions {
+  units: CodeUnit[];
+  links: Link[];
+  entries: Entry[];
+  /**
+   * ★ 链路 —— 用来把单元映射回入口。
+   *
+   * ★ v5：额外带方法维度 —— 链路上每个节点代表哪个方法。
+   */
+  chains?: {
+    id: string;
+    entryId: string;
+    layers: {
+      unitId: string;
+      layer: Layer;
+      method?: MethodRef;
+      siblings?: MethodRef[];
+    }[];
+    /** ★ 入口方法 */
+    entryMethod?: MethodRef;
+    /**
+     * ★★★ v9：这条链路上的**方法级边**。
+     *
+     *   ★ 用途：给「功能层 → 基础层」的连线标上具体方法 ——
+     *     `NewsService.notices()` → `NoticeMapper.selectByUserAndSymbol()`。
+     */
+    methodEdges?: { from: string; to: string; via?: string; confidence?: number }[];
+    /**
+     * ★★★ v10：**横切挂载点** —— 「数据体 / 工具挂在链路的哪一段」。
+     *
+     *   ★ 用途：画布把数据体画在两个节点**之间**，
+     *     把工具画在节点**旁边** —— 而不是塞进「数据体层」这一列。
+     */
+    mounts?: {
+      unitId: string;
+      domain: 'data' | 'support';
+      host?: string;
+      from?: string;
+      to?: string;
+      kind?: string;
+      via: string;
+      confidence?: number;
+    }[];
+  }[];
+  /** 表快照（给表节点补列数） */
+  tables?: { key: string; columns?: unknown[] }[];
+  /**
+   * ★★★ v12：展开**几跳** —— 默认 2（中心 + 直接邻居 + 邻居的邻居）
+   *
+   *   ★ 已**降级**为内部参数 —— 用户不再直接控制跳数，
+   *     改用 `density`（信息密度）。
+   */
+  depth?: number;
+  /**
+   * ★★★ v12：信息密度 —— 用户真正控制的旋钮。
+   *
+   * ══════════════════════════════════════════════════════════════
+   * 为什么要有密度
+   * ══════════════════════════════════════════════════════════════
+   *
+   *   上一版把「1/2/3 跳」当成主控，但实测发现：
+   *
+   *     · 中心在功能层/基础层时，**主干三层无条件全展开**
+   *       —— depth=1 和 depth=2 的主干形状完全一样
+   *     · depth 实际只控制**外围邻居**（别的 Service、表）
+   *
+   *   所以「1 跳 / 2 跳 / 3 跳」这个隐喻已经名不副实 ——
+   *   用户看主干永远全量，却以为跳数在控制它。
+   *
+   * ══════════════════════════════════════════════════════════════
+   * ★ 密度的语义：**按信息类别门控**，而不是按图的远近
+   * ══════════════════════════════════════════════════════════════
+   *
+   *   旧实现按跳数切会产生一个可观察的裂缝：
+   *   depth=1 时 `AgentConversationPO` 已经作为节点出现，
+   *   却没有连线 —— **节点出现了、线没出现**。
+   *
+   *   密度按类别切，节点和线**成对**出现/消失：
+   *
+   *     compact  精简 —— 只画主干三层 + 方法签名
+   *                      （数据体、支撑层整体不出现）
+   *     standard 标准 —— 主干三层 + 数据体 + 数据流转线
+   *                      （支撑层不出现）
+   *     full     完整 —— 主干三层 + 数据体 + 支撑层 + 全部挂载线
+   *
+   * ★ 底线：**主干三层任何密度都不减** —— 那是「链路完整性」，
+   *   密度只管外围信息。
+   */
+  density?: RelationDensity;
+}
+
+/**
+ * ★★★ v12：信息密度。
+ *
+ *   ★ 不是「跳数」的别名 —— 是**信息类别**的门控开关。
+ */
+export type RelationDensity = 'compact' | 'standard' | 'full';
+
+/** ★ 密度 → 内部 BFS 跳数（只影响外围邻居的展开半径）。 */
+const DENSITY_DEPTH: Record<RelationDensity, number> = {
+  compact: 2,
+  standard: 2,
+  full: 3,
+};
+
+/** ★ 密度 → 可见的信息类别。 */
+const DENSITY_SHOWS: Record<
+  RelationDensity,
+  { data: boolean; support: boolean; methodEdges: boolean }
+> = {
+  // ★ 精简 —— 主干 + 方法签名（`create(AgentChatRequest)`）
+  //   数据体和支撑层**整体不出现**（连节点带线都没有）
+  compact: { data: false, support: false, methodEdges: false },
+  // ★ 标准 —— 加上数据体和数据流转线
+  standard: { data: true, support: false, methodEdges: false },
+  // ★ 完整 —— 再加上支撑层和所有挂载线
+  full: { data: true, support: true, methodEdges: true },
+};
+
+/**
+ * ★★ 分层标签 —— 层的显示名（内核侧，与 Web 端保持一致）。
+ */
+export const RELATION_LAYER_LABEL: Record<Layer, string> = {
+  entry: '入口层',
+  function: '功能层',
+  foundation: '基础层',
+};
+
+/**
+ * ★★★ 构建关联视图。
+ *
+ *   中心的种类由 id 前缀判定：
+ *     `entry:` → 入口节点
+ *     `table:` → 表节点
+ *     其它     → 单元节点
+ */
+export function buildRelations(
+  centerId: string,
+  options: BuildRelationsOptions,
+): RelationView | null {
+  const { units, links, entries, chains = [], tables = [] } = options;
+  // ★ v12：密度是主控 —— 跳数退化为密度的一个内部实现细节
+  const density: RelationDensity = options.density ?? 'standard';
+  const maxDepth = options.depth ?? DENSITY_DEPTH[density];
+  const shows = DENSITY_SHOWS[density];
+
+  const unitById = new Map(units.map((u) => [u.id, u]));
+  const entryById = new Map(entries.map((e) => [e.id, e]));
+  const tableByKey = new Map(tables.map((t) => [t.key, t]));
+
+  // ── 单元 → 它出现在哪些链路上 ──
+  const chainsOfUnit = new Map<string, string[]>();
+  for (const chain of chains) {
+    for (const node of chain.layers) {
+      const arr = chainsOfUnit.get(node.unitId) ?? [];
+      if (!arr.includes(chain.id)) arr.push(chain.id);
+      chainsOfUnit.set(node.unitId, arr);
+    }
+  }
+
+  // ── 链路 → 入口 ──
+  const entryOfChain = new Map<string, string>();
+  for (const chain of chains) entryOfChain.set(chain.id, chain.entryId);
+
+  // ══════════════════════════════════════════════════════════
+  // ★★★ v5：方法索引 —— 「这个单元在链路上代表哪个方法」
+  // ══════════════════════════════════════════════════════════
+  //
+  //   key = `<chainId>:<unitId>` —— 因为同一个单元在不同链路里
+  //   可能代表不同方法（`AuthService.login` vs `AuthService.logout`）。
+  const methodOfChainUnit = new Map<string, { method?: MethodRef; siblings?: MethodRef[] }>();
+  for (const chain of chains) {
+    for (const node of chain.layers) {
+      if (!node.method && !node.siblings?.length) continue;
+      methodOfChainUnit.set(`${chain.id}:${node.unitId}`, {
+        method: node.method,
+        siblings: node.siblings,
+      });
+    }
+  }
+
+  /**
+   * ★ 取某个单元在某条链路上的方法信息。
+   *   找不到就退回「任意一条链路」上的（只有一个链路时没区别）。
+   */
+  const methodInfoOf = (
+    unitId: string,
+    chainIds: string[] | undefined,
+  ): { method?: MethodRef; siblings?: MethodRef[] } | undefined => {
+    if (chainIds?.length) {
+      for (const cid of chainIds) {
+        const hit = methodOfChainUnit.get(`${cid}:${unitId}`);
+        if (hit) return hit;
+      }
+    }
+    // ★ 兜底 —— 扫一遍（单元少时无所谓，多了会慢，但只在兜底路径触发）
+    for (const [key, val] of methodOfChainUnit) {
+      if (key.endsWith(`:${unitId}`)) return val;
+    }
+    return undefined;
+  };
+
+  // ══════════════════════════════════════════════════════════
+  // 中心节点
+  // ══════════════════════════════════════════════════════════
+  // ★ 表名集合 —— 从关系层的表边里取。
+  //   没有 tbls 快照时（表结构没同步），只要关系层有指向这张表的边，
+  //   它就是「真实存在的表」，中心节点照样能解析出来。
+  const tableKeysFromLinks = new Set<string>();
+  for (const link of links) {
+    if (link.kind !== 'table') continue;
+    if (link.tableKey) tableKeysFromLinks.add(link.tableKey);
+    else {
+      const k = tableKeyOf(link.to);
+      if (k) tableKeysFromLinks.add(k);
+    }
+  }
+
+  const center = resolveCenter(centerId, {
+    unitById,
+    entryById,
+    tableByKey,
+    chainsOfUnit,
+    entryOfChain,
+    entries,
+    tableKeysFromLinks,
+    methodInfoOf,
+  });
+  if (!center) return null;
+
+  // ══════════════════════════════════════════════════════════
+  // BFS —— 按「跳数」展开邻域
+  // ══════════════════════════════════════════════════════════
+  const nodes = new Map<string, RelationNode>([[center.id, center]]);
+  const edges: RelationEdge[] = [];
+  const edgeKeys = new Set<string>();
+
+  /** 队列 —— { id, depth } */
+  let frontier: { id: string; depth: number }[] = [{ id: center.id, depth: 0 }];
+
+  /** 解析邻居 —— 三种形态统一处理 */
+  const resolve = (id: string): RelationNode | null =>
+    resolveNode(id, {
+      unitById,
+      entryById,
+      tableByKey,
+      chainsOfUnit,
+      entryOfChain,
+      methodInfoOf,
+    });
+
+  while (frontier.length) {
+    const next: { id: string; depth: number }[] = [];
+    for (const cur of frontier) {
+      if (cur.depth >= maxDepth) continue;
+
+      // ★★ 入口 / 表 是**终点**，不再往外扩 ——
+      //   入口的「外面」是别的业务域，表的「外面」是数据库 ——
+      //   顺着它们扩会把整个工程拖进来，噪声压倒信息。
+      //   所以它们只作为**叶子**出现。
+      //
+      //   ★★ 但**中心节点例外**：
+      //   用户选的就是这张表 / 这个入口 ——
+      //   「选表 → 看用到它的入口/功能/基础整条链路」正是需求本身。
+      //   中心不往外扩，就只剩一个孤零零的节点，什么也看不到。
+      const isCenter = cur.id === center.id;
+      if (!isCenter && (cur.id.startsWith('entry:') || cur.id.startsWith('table:'))) {
+        continue;
+      }
+
+      for (const link of links) {
+        // ★ 边的两端必须有一端是当前节点。
+        //   ★★ 比较前要**归一化表 id** ——
+        //   关系层里表边的终点写的是 `db:<key>`，
+        //   而中心节点是 `table:<key>` —— 不归一化就永远匹配不上，
+        //   表中心会变成一个孤零零的节点。
+        const linkFrom = normalizeTableId(link.from);
+        const linkTo = normalizeTableId(link.to);
+
+        let otherId: string;
+        let direction: 'out' | 'in';
+        if (linkFrom === cur.id) {
+          otherId = linkTo;
+          direction = 'out';
+        } else if (linkTo === cur.id) {
+          otherId = linkFrom;
+          direction = 'in';
+        } else {
+          continue;
+        }
+
+        // ── 表边 ──
+        //   表边的形态是「代码单元 ↔ table:<key>」，
+        //   但有些扫描器写的是「代码单元 ↔ 表名」——
+        //   两种都要归一到 `table:<key>` 形态。
+        let neighborId = otherId;
+        if (link.kind === 'table') {
+          const tableKey = link.tableKey;
+          if (!tableKey) continue;
+          neighborId = `table:${tableKey}`;
+        }
+
+        const otherNode = resolve(neighborId);
+        if (!otherNode) continue;
+
+        if (!nodes.has(otherNode.id)) {
+          nodes.set(otherNode.id, { ...otherNode, depth: cur.depth + 1 });
+          next.push({ id: otherNode.id, depth: cur.depth + 1 });
+        }
+
+        // ★★★ 边的 from/to 保持**真实的引用方向** ——
+        //   UI 要按它画箭头（谁调谁）。
+        //   direction 只说明「相对中心是进还是出」。
+        //
+        //   入边（link.to === cur.id）：from = 邻居，to = 中心
+        //   出边（link.from === cur.id）：from = 中心，to = 邻居
+        const edgeFrom = direction === 'in' ? neighborId : cur.id;
+        const edgeTo = direction === 'in' ? cur.id : neighborId;
+        const edgeKey = `${edgeFrom}->${edgeTo}`;
+        if (!edgeKeys.has(edgeKey)) {
+          edgeKeys.add(edgeKey);
+          edges.push({
+            from: edgeFrom,
+            to: edgeTo,
+            kind: link.kind === 'table' ? 'table' : link.kind === 'http' ? 'http' : 'code',
+            via: link.via ?? link.note,
+            direction,
+          });
+        }
+      }
+    }
+    frontier = next;
+  }
+
+  // ══════════════════════════════════════════════════════════
+  // 补全入口 —— 单元 → 链路 → 入口
+  //
+  // ★ 关键：这是「往上找入口」的路径。
+  //   一个基础层的 Mapper 自己没有上游入口，
+  //   但它所在的链路有 —— 那个链路的入口就是它的「业务归属」。
+  // ══════════════════════════════════════════════════════════
+  const chainIdsOfCenter = chainsOfUnit.get(center.id) ?? [];
+  for (const chainId of chainIdsOfCenter) {
+    const entryId = entryOfChain.get(chainId);
+    if (!entryId) continue;
+    const entry = entryById.get(entryId);
+    if (!entry) continue;
+    const entryNodeId = `entry:${entryId}`;
+    if (nodes.has(entryNodeId)) continue;
+    // ★ v6：入口节点带上承载文件 —— 画布按文件折叠入口时用它做 key
+    const entryOwner = entry.ownerUnitId ? unitById.get(entry.ownerUnitId) : undefined;
+    nodes.set(entryNodeId, {
+      id: entryNodeId,
+      kind: 'entry',
+      label: entry.label,
+      file: entryOwner?.file,
+      depth: center.depth + 1,
+      layer: 'entry',
+      chainIds: [chainId],
+    });
+    const edgeKey = `${entryNodeId}->${center.id}`;
+    if (!edgeKeys.has(edgeKey)) {
+      edgeKeys.add(edgeKey);
+      edges.push({
+        from: entryNodeId,
+        to: center.id,
+        kind: 'http',
+        via: entry.path,
+        direction: 'in',
+      });
+    }
+  }
+
+  // ══════════════════════════════════════════════════════════
+  // ★★★ v11：**中心是功能层 / 基础层** —— 拉出整条链路
+  // ══════════════════════════════════════════════════════════
+  //
+  //   ★ 需求（用户原话）：
+  //     「选择某个功能层和基础层的方法时，
+  //       对应默认从左到右显示对应的入口层、功能层、基础层链路和对应关联的方法，
+  //       而不是当前选择某个基础层，最左侧还是对应基础层」
+  //
+  //   ★ 问题：
+  //     上面那段「补全入口」只把**入口节点**接进来 ——
+  //     画布上会出现「入口 → 基础层」，中间的**功能层整段缺失**。
+  //     而布局是按 TRUNK_ORDER 排的（entry → function → foundation），
+  //     所以选一个 Mapper 时，最左边是入口，Mapper 落在最右边 ——
+  //     **中间的功能层空洞了**。
+  //
+  //   ★ 解法：
+  //     中心在功能层/基础层时，把**它所在链路的所有层**都接进来，
+  //     并按链路的层序连边 —— 这样画布上就是完整的
+  //     「入口 → 功能 → 基础」三段链路。
+  //
+  //   ★ 为什么不能只靠 BFS：
+  //     BFS 走的是 `links`（文件级引用边）——
+  //     一个 Mapper 的入向引用边只有「谁引用了它」，
+  //     **不会**把中间的 Service 带进来（Service 引用 Mapper，
+  //     Mapper 不引用 Service —— 方向反了）。
+  if (center.kind === 'unit' && (center.layer === 'function' || center.layer === 'foundation')) {
+    for (const chain of chains) {
+      // ★ 只接「中心在这条链路上」的链路
+      const chainUnitIds = new Set(chain.layers.map((n) => n.unitId));
+      if (!chainUnitIds.has(center.id)) continue;
+
+      // ── 1) 接入链路上缺失的层单元 ──
+      for (const node of chain.layers) {
+        if (nodes.has(node.unitId)) continue;
+        const unit = unitById.get(node.unitId);
+        if (!unit) continue;
+        const info = methodInfoOf(node.unitId, [chain.id]);
+        nodes.set(node.unitId, {
+          id: node.unitId,
+          kind: 'unit',
+          label: displayName(unit),
+          file: unit.file,
+          layer: node.layer,
+          role: unit.role,
+          depth: center.depth + 1,
+          chainIds: chainsOfUnit.get(node.unitId),
+          method: info?.method ?? node.method,
+          siblings: info?.siblings ?? node.siblings,
+        });
+      }
+
+      // ── 2) 接入链路上的入口 ──
+      const entryId = entryOfChain.get(chain.id);
+      const entry = entryId ? entryById.get(entryId) : undefined;
+      const entryNodeId = entry ? `entry:${entry.id}` : null;
+      if (entry && entryNodeId && !nodes.has(entryNodeId)) {
+        const entryOwner = entry.ownerUnitId ? unitById.get(entry.ownerUnitId) : undefined;
+        nodes.set(entryNodeId, {
+          id: entryNodeId,
+          kind: 'entry',
+          label: entry.label,
+          file: entryOwner?.file,
+          layer: 'entry',
+          depth: center.depth + 1,
+          chainIds: [chain.id],
+        });
+      }
+
+      // ── 3) 按**层序**连边（不是按链路数组顺序） ──
+      //
+      //   ★ 为什么按层序：
+      //     链路的 `layers` 数组顺序是 BFS 的发现顺序，
+      //     不一定是「入口 → 功能 → 基础」的顺序。
+      //     画布按层分列 —— 边的方向必须和列的顺序一致，
+      //     否则会出现「箭头往回指」。
+      const byLayer = new Map<Layer, string[]>();
+      for (const node of chain.layers) {
+        if (!nodes.has(node.unitId)) continue;
+        const arr = byLayer.get(node.layer) ?? [];
+        arr.push(node.unitId);
+        byLayer.set(node.layer, arr);
+      }
+
+      const orderedLayers: Layer[] = ['entry', 'function', 'foundation'];
+      const layerGroups: string[][] = [];
+      for (const layer of orderedLayers) {
+        const ids = byLayer.get(layer);
+        if (ids?.length) layerGroups.push(ids);
+      }
+
+      // ★ 层内：按链路顺序串起来（第一个是这一层的「头」）
+      for (const ids of layerGroups) {
+        for (let i = 0; i + 1 < ids.length; i++) {
+          const edgeKey = `${ids[i]}->${ids[i + 1]}`;
+          if (edgeKeys.has(edgeKey)) continue;
+          edgeKeys.add(edgeKey);
+          edges.push({
+            from: ids[i]!,
+            to: ids[i + 1]!,
+            kind: 'code',
+            via: '链路',
+            direction: 'out',
+          });
+        }
+      }
+
+      // ★ 层间：上一层的头 → 下一层的头
+      for (let i = 0; i + 1 < layerGroups.length; i++) {
+        const from = layerGroups[i]![0]!;
+        const to = layerGroups[i + 1]![0]!;
+        const edgeKey = `${from}->${to}`;
+        if (edgeKeys.has(edgeKey)) continue;
+        edgeKeys.add(edgeKey);
+        edges.push({
+          from,
+          to,
+          kind: 'code',
+          via: '链路',
+          direction: 'out',
+        });
+      }
+
+      // ★ 入口 → 第一层
+      if (entryNodeId && layerGroups.length) {
+        const edgeKey = `${entryNodeId}->${layerGroups[0]![0]!}`;
+        if (!edgeKeys.has(edgeKey)) {
+          edgeKeys.add(edgeKey);
+          edges.push({
+            from: entryNodeId,
+            to: layerGroups[0]![0]!,
+            kind: 'http',
+            via: entry?.path,
+            direction: 'out',
+          });
+        }
+      }
+    }
+  }
+
+  // ══════════════════════════════════════════════════════════
+  // ★ 入口 / 表 作为中心时 —— 顺着链路展开
+  //
+  //   一个入口的中心节点是 `entry:<id>`，
+  //   但链路里的单元 id 是裸 unitId —— 两边对不上，
+  //   所以要把「中心是入口」的链路显式接进来。
+  //
+  //   同理，表作为中心时要把「用到这张表的链路」接进来。
+  // ══════════════════════════════════════════════════════════
+  if (center.kind === 'entry') {
+    const entryId = center.id.slice('entry:'.length);
+    const chain = chains.find((c) => c.entryId === entryId);
+    if (chain) {
+      // ★ 入口节点本身 —— 挂上入口方法
+      const chainEntryMethod = chain.entryMethod;
+      if (chainEntryMethod && center.method === undefined) {
+        center.method = chainEntryMethod;
+      }
+
+      // ══════════════════════════════════════════════════════════
+      // ★★★ v8：入口中心 —— **入口节点和承载它的 Controller 合并成一个框**
+      //
+      //   ★ 问题：
+      //     链路的第一层（`layers[0]`）就是承载这个接口的 Controller，
+      //     它和中心入口节点**指向同一个文件、承载同一批方法** ——
+      //     画布上却画成两个框：
+      //       「GET /api/xxx/{id}」  +  「XxxController」
+      //     内容几乎一样，只是标签不同 —— 纯属冗余，还占地方。
+      //
+      //   ★ 做法：
+      //     承载这个接口的 Controller 作为**唯一的入口层框**，
+      //     路由串降级成它的副标题（想看时还在，但不抢主位）。
+      //     中心入口节点自己不再单独出现在画布上。
+      //
+      //   ★ 副作用（好的）：
+      //     切换同一个 Controller 的不同接口时，
+      //     这个框的 id 不变（还是 Controller 的 unitId）——
+      //     React 直接复用 DOM，只需要换高亮的方法，不用重排。
+      const ownerUnitId = entryById.get(entryId)?.ownerUnitId;
+
+      for (const node of chain.layers) {
+        const unit = unitById.get(node.unitId);
+        if (!unit) continue;
+        if (nodes.has(unit.id)) continue;
+        // ★ 方法维度 —— 这个文件在链路上代表哪个方法
+        const info = methodInfoOf(node.unitId, [chain.id]);
+
+        // ★★★ v8：承载入口的 Controller —— 合并入口信息
+        const isOwner = node.unitId === ownerUnitId;
+        const routeSub = isOwner
+          ? `← ${center.label}` // 路由串降级成副标题
+          : undefined;
+
+        nodes.set(unit.id, {
+          id: unit.id,
+          kind: 'unit',
+          label: displayName(unit),
+          file: unit.file,
+          // ★ 副标题 = 文件路径；承载入口时再叠上路由串
+          sub: isOwner ? `${unit.file}\n${routeSub}` : unit.file,
+          layer: node.layer,
+          role: unit.role,
+          depth: center.depth + 1,
+          chainIds: chainsOfUnit.get(unit.id),
+          method: info?.method ?? node.method,
+          siblings: info?.siblings ?? node.siblings,
+        });
+        const edgeKey = `${center.id}->${unit.id}`;
+        if (!edgeKeys.has(edgeKey)) {
+          edgeKeys.add(edgeKey);
+          edges.push({
+            from: center.id,
+            to: unit.id,
+            kind: 'code',
+            via: '链路',
+            direction: 'out',
+          });
+        }
+      }
+
+      // ★★★ v8：把中心入口节点从画布上摘掉 ——
+      //   它的内容（承载文件 + 方法）已经并进 Controller 框了。
+      //
+      //   ★ 但**边**要改指 —— 原边是 `entry:<id> -> Controller`，
+      //     现在入口框没了，边得指向「替代它的那一层」。
+      //
+      //   ★ 留一个 fallback：如果这条链路上找不到承载 Controller
+      //     （比如入口没有 ownerUnitId），就把入口节点放回去，
+      //     免得画布上一个节点都没有。
+      if (ownerUnitId && nodes.has(ownerUnitId)) {
+        nodes.delete(center.id);
+        // 边改指：所有原本指向中心入口的边 → 改指 Controller
+        for (const e of edges) {
+          if (e.from === center.id) {
+            e.from = ownerUnitId;
+          } else if (e.to === center.id) {
+            e.to = ownerUnitId;
+          }
+        }
+      }
+    }
+  }
+  if (center.kind === 'table') {
+    // ★ 表 → 用到它的单元（表边的另一端）
+    for (const link of links) {
+      if (link.kind !== 'table' || link.tableKey !== center.tableKey) continue;
+      // ★ 两边都要归一化 —— 关系层的表边写的是 `db:<key>`，
+      //   中心节点是 `table:<key>`。不归一化就取错了「代码那一端」。
+      const linkFrom = normalizeTableId(link.from);
+      const linkTo = normalizeTableId(link.to);
+      const codeSide = linkFrom === center.id ? linkTo : linkFrom;
+      const unit = unitById.get(codeSide);
+      if (!unit) continue;
+      if (nodes.has(unit.id)) continue;
+      nodes.set(unit.id, {
+        id: unit.id,
+        kind: 'unit',
+        label: displayName(unit),
+        file: unit.file,
+        layer: unit.role.layer,
+        role: unit.role,
+        depth: center.depth + 1,
+        chainIds: chainsOfUnit.get(unit.id),
+      });
+      const edgeKey = `${unit.id}->${center.id}`;
+      if (!edgeKeys.has(edgeKey)) {
+        edgeKeys.add(edgeKey);
+        edges.push({
+          from: unit.id,
+          to: center.id,
+          kind: 'table',
+          via: link.via ?? link.note,
+          direction: 'in',
+        });
+      }
+    }
+
+    // ★★★ 表中心 → 往上追整条链路。
+    //
+    //   需求原文：「选择某个数据体，就显示有用到数据体的对应的入口、
+    //   功能、基础层的整个链路」。
+    //
+    //   所以不能只停在「哪个 Mapper 用了这张表」——
+    //   还要顺着链路补上 Service / Controller / 入口，
+    //   否则用户看到的是一张表和一个 Mapper，看不出业务全貌。
+    //
+    //   做法：把「用到这张表的单元」所在的链路整条接进来。
+    for (const chain of chains) {
+      // ★ 链路上必须**有人用了这张表** —— 否则接进来的是无关链路。
+      //
+      //   ★★ 注意：不能只看「链路 layers 里有没有那个精确的单元」。
+      //   表边的两端常常是 **PO / Entity**（`AgentConversationPO`），
+      //   而链路 layers 里放的是 **Mapper**（`AgentConversationMapper`）——
+      //   两者不在同一层，但业务上是同一条线。
+      //
+      //   所以判据放宽成：**链路的任何单元**（layers + next 图）
+      //   都可能「用」这张表 —— 只要它的调用链能到达用表的单元。
+      const chainUnitIds = new Set<string>();
+      for (const node of chain.layers) chainUnitIds.add(node.unitId);
+
+      const touchesTable = links.some((l) => {
+        if (l.kind !== 'table' || l.tableKey !== center.tableKey) return false;
+        // ★ 表边的「代码端」可能是 PO —— 它常常不在链路的 layers 里，
+        //   但链路上有人间接用了它。
+        const codeSide = l.from.startsWith('db:') || l.from.startsWith('table:') ? l.to : l.from;
+        if (chainUnitIds.has(codeSide)) return true;
+        // ★ 兜底：链路上有单元**同名族**（PO ↔ Mapper 那种关系）
+        //   —— 用「去掉常见后缀后同名」来认亲。
+        const simple = codeSide.split(':').pop() ?? codeSide;
+        if (!simple) return false;
+        const base = simple.replace(/(PO|Entity|Bean|Model|Record|DO)$/, '');
+        if (!base) return false;
+        for (const id of chainUnitIds) {
+          const other = (id.split(':').pop() ?? id).replace(/(PO|Entity|Bean|Model|Record|DO)$/, '');
+          if (other === base || other.startsWith(base)) return true;
+        }
+        return false;
+      });
+      if (!touchesTable) continue;
+
+      const entryId = entryOfChain.get(chain.id);
+      const entry = entryId ? entryById.get(entryId) : undefined;
+      const entryNodeId = entry ? `entry:${entry.id}` : null;
+
+      // ★ 先放入口（链路的头）
+      if (entry && entryNodeId && !nodes.has(entryNodeId)) {
+        // ★ v6：带上承载文件 —— 画布按文件折叠入口时用它做 key
+        const entryOwner = entry.ownerUnitId ? unitById.get(entry.ownerUnitId) : undefined;
+        nodes.set(entryNodeId, {
+          id: entryNodeId,
+          kind: 'entry',
+          label: entry.label,
+          file: entryOwner?.file,
+          layer: 'entry',
+          depth: center.depth + 1,
+          chainIds: [chain.id],
+        });
+      }
+
+      // ★ 再放链路上的单元
+      for (const node of chain.layers) {
+        const unit = unitById.get(node.unitId);
+        if (!unit) continue;
+        if (nodes.has(unit.id)) continue;
+        // ★ 方法维度
+        const info = methodInfoOf(node.unitId, [chain.id]);
+        nodes.set(unit.id, {
+          id: unit.id,
+          kind: 'unit',
+          label: displayName(unit),
+          file: unit.file,
+          layer: node.layer,
+          role: unit.role,
+          depth: center.depth + 1,
+          chainIds: chainsOfUnit.get(unit.id),
+          method: info?.method ?? node.method,
+          siblings: info?.siblings ?? node.siblings,
+        });
+      }
+
+      // ★ 连边：入口 → 链路第一层；相邻层之间连起来
+      const layerIds = chain.layers
+        .map((n) => n.unitId)
+        .filter((id) => unitById.has(id));
+      if (entry && entryNodeId && layerIds.length) {
+        const edgeKey = `${entryNodeId}->${layerIds[0]}`;
+        if (!edgeKeys.has(edgeKey)) {
+          edgeKeys.add(edgeKey);
+          edges.push({
+            from: entryNodeId,
+            to: layerIds[0]!,
+            kind: 'http',
+            via: entry.path,
+            direction: 'in',
+          });
+        }
+      }
+      for (let i = 0; i + 1 < layerIds.length; i++) {
+        const edgeKey = `${layerIds[i]}->${layerIds[i + 1]}`;
+        if (!edgeKeys.has(edgeKey)) {
+          edgeKeys.add(edgeKey);
+          edges.push({
+            from: layerIds[i]!,
+            to: layerIds[i + 1]!,
+            kind: 'code',
+            via: '链路',
+            direction: 'out',
+          });
+        }
+      }
+    }
+  }
+
+  // ══════════════════════════════════════════════════════════
+  // ★★★ v9：方法级边 —— 「A.foo() 调了 B.bar()」
+  // ══════════════════════════════════════════════════════════
+  //
+  //   ★ 需求：
+  //     「功能层对应关联的基础层的代码文件和方法有什么」
+  //     —— 光知道「Service 依赖 Mapper」不够，
+  //     要知道「**这个 Service 方法**查了**那个 Mapper 方法**」。
+  //
+  //   ★ 做法：
+  //     链路的 `methodEdges` 里有方法级的调用边。
+  //     把它们翻译成「单元 → 单元」的边，并在边上标出方法名。
+  //
+  //   ★ 只画**跨层**的（功能层 → 基础层 / 功能层 → 功能层）——
+  //     同层内的方法互调画出来会变成一团乱麻。
+  for (const chain of chains) {
+    for (const me of chain.methodEdges ?? []) {
+      // ★★★ v12：精简档不画方法级边 ——
+      //   方法级边是「完整」档才该出现的信息密度。
+      if (!shows.methodEdges) continue;
+      const fromParsed = parseMethodIdOf(me.from);
+      const toParsed = parseMethodIdOf(me.to);
+      if (!fromParsed || !toParsed) continue;
+      // ★ 两端都必须在画布上
+      if (!nodes.has(fromParsed.unitId) || !nodes.has(toParsed.unitId)) continue;
+      // ★ 跨层才画
+      const fromLayer = nodes.get(fromParsed.unitId)!.layer;
+      const toLayer = nodes.get(toParsed.unitId)!.layer;
+      if (fromLayer === toLayer) continue;
+
+      const edgeKey = `${fromParsed.unitId}->${toParsed.unitId}#${fromParsed.name}.${toParsed.name}`;
+      if (edgeKeys.has(edgeKey)) continue;
+      edgeKeys.add(edgeKey);
+      edges.push({
+        from: fromParsed.unitId,
+        to: toParsed.unitId,
+        kind: 'code',
+        via: `${fromParsed.name}() → ${toParsed.name}()`,
+        direction: 'out',
+        method: { from: fromParsed.name, to: toParsed.name },
+      });
+    }
+  }
+
+  // ══════════════════════════════════════════════════════════
+  // ★★★ v12：**方法兜底** —— 单元没有链路方法时，用它自己的方法
+  // ══════════════════════════════════════════════════════════
+  //
+  //   ★ 问题（用户反馈）：
+  //     「存在某些功能层的比如 AgentModelRuntime 和基础层的 Mapper 等，
+  //       只显示对应的关联代码文件，没有显示关联的方法」
+  //
+  //   ★ 根因：
+  //     链路的 `method` 是**从调用路径反推**出来的 ——
+  //     一个单元只有在「确实被调用链经过」时才有链路方法。
+  //     但下面这些单元天然不在调用路径上：
+  //       · 数据体（`AgentModelRuntime` —— Lombok @Data 的 POJO）
+  //       · 没有上游调用者的工具类（`RbacChecker`）
+  //     它们的方法就一个都显示不出来 —— 只剩一个空文件框。
+  //
+  //   ★ 解法：
+  //     链路方法**优先**；没有的话，回退到单元**自己声明的方法**
+  //     （含扫描器合成的继承方法，如 BaseMapper 的 selectList 等）。
+  //     第一个方法当「代表方法」（高亮），其余当「同文件其它方法」。
+  for (const node of nodes.values()) {
+    if (node.kind !== 'unit') continue;
+    const unit = unitById.get(node.id);
+    const methods = unit?.methods ?? [];
+    if (!methods.length) continue;
+
+    // ★ 已有链路方法 —— 只补齐缺失的「其它方法」
+    if (node.method) {
+      if (!node.siblings?.length) {
+        node.siblings = methods
+          .filter((m) => m.name !== node.method!.name)
+          .map((m, i) => methodRefOf(unit!, m, { role: 'sibling', order: i }));
+      }
+      continue;
+    }
+
+    // ★ 没有链路方法 —— 整个文件框降级成「自己的方法列表」
+    const refs = methods.map((m, i) => methodRefOf(unit!, m, { role: 'sibling', order: i }));
+    node.method = { ...refs[0]!, role: 'chain' };
+    node.siblings = refs.slice(1);
+  }
+
+  // ══════════════════════════════════════════════════════════
+  // ★★★ v12：中心所在链路 —— **按中心的种类分别求**
+  // ══════════════════════════════════════════════════════════
+  //
+  //   ★ 原来的 bug（用户反馈：「入口层的方法要显示对应 DTO」）：
+  //     挂载点收集靠 `chainsOfUnit.get(center.id)`，
+  //     而 `chainsOfUnit` 是用 **unitId** 建的索引。
+  //
+  //     入口中心的 id 是 `entry:<id>` —— 查不到 → 所有链路全被跳过
+  //     → `mounts` 是 undefined → **数据体和支撑层一个都不显示**。
+  //
+  //   ★ 三种中心的查法不同：
+  //     单元中心 —— `chainsOfUnit.get(unitId)`
+  //     入口中心 —— 链路上的 `entryId` 等于入口 id
+  //     表中心   —— 没法直接查（表是链路的产物），由前面的分支单独处理
+  const centerChainIds: string[] = (() => {
+    if (center.kind === 'entry') {
+      // ★ 入口中心 —— 直接按 entryId 找链路
+      const entryId = center.id.slice('entry:'.length);
+      return chains.filter((c) => c.entryId === entryId).map((c) => c.id);
+    }
+    if (center.kind === 'table') {
+      // ★ 表中心 —— 走「用到这张表的链路」（上面已处理），这里不重复
+      return [];
+    }
+    return chainsOfUnit.get(center.id) ?? [];
+  })();
+
+  // ══════════════════════════════════════════════════════════
+  // ★★★ v12：把挂载点涉及的单元**补进视图**
+  // ══════════════════════════════════════════════════════════
+  //
+  //   ★ 为什么必须补：
+  //     挂载点的两端（数据体的 from/to、支撑层的 host）
+  //     已经在视图里了，但**挂载的对象本身**
+  //     （`AgentChatRequest` / `AgentConversationConverter`）
+  //     常常不在 —— 入口中心尤其明显：
+  //     链路的 `layers` 只有三层主干的单元，数据体是**单独**存放的。
+  //
+  //   ★ 少了这一步 → `visibleIds.has(m.unitId)` 永远 false
+  //     → 挂载点被过滤掉 → 数据体 / 支撑层在画布上根本不出现。
+  //
+  // ★ 放在「分组」之前 —— 分组要按 role.category 把它们
+  //   分到「数据体层」/「支撑层」两组去。
+  //
+  // ★★★ v12：按**密度**门控 —— 节点和线必须成对出现/消失
+  //
+  //   ★ 旧实现（按跳数切）留下的裂缝：
+  //     depth=1 时 `AgentConversationPO` 已经作为节点出现，
+  //     却没有连线 —— 节点出现了、线没出现，用户看着莫名其妙。
+  //
+  //   ★ 这里按 domain 门控：
+  //     compact  —— 数据体和支撑层**都不加**
+  //     standard —— 只加数据体
+  //     full     —— 全加
+  for (const chain of chains) {
+    if (!centerChainIds.includes(chain.id)) continue;
+    for (const m of chain.mounts ?? []) {
+      // ★ 密度门控 —— 数据体 / 支撑层分别开关
+      if (m.domain === 'data' && !shows.data) continue;
+      if (m.domain === 'support' && !shows.support) continue;
+      if (nodes.has(m.unitId)) continue;
+      const unit = unitById.get(m.unitId);
+      if (!unit) continue;
+      nodes.set(m.unitId, {
+        id: unit.id,
+        kind: 'unit',
+        label: displayName(unit),
+        file: unit.file,
+        // ★ 数据体 / 支撑层不占主干层 —— `role.layer` 是 undefined
+        layer: unit.role.layer,
+        role: unit.role,
+        depth: center.depth + 1,
+        chainIds: chainsOfUnit.get(unit.id),
+      });
+    }
+  }
+
+  // ══════════════════════════════════════════════════════════
+  // 分组 —— 按层归拢
+  // ══════════════════════════════════════════════════════════
+  const all = [...nodes.values()];
+  const groups: RelationView['groups'] = [];
+
+  // ══════════════════════════════════════════════════════════
+  // ★ v10：分组 —— 入口层 → 功能层 → 基础层 → 数据体层 → 支撑层
+  // ══════════════════════════════════════════════════════════
+  //
+  //   ★ v4：'ui' / 'request' 已取消 —— 前端归入功能层 / 基础层
+  //
+  //   ★★★ v10 关键：数据体和支撑层必须**分开** ★★★
+  //
+  //   旧实现用 `layer === undefined` 一锅端 → 标签写死「数据结构」，
+  //   于是 `Step4Converter`（工具）和 `NoticePO`（数据体）混在一组 ❌
+  //
+  //   ★ 怎么区分：
+  //     role.category === 'data'    → 数据体层
+  //     role.category === 'support' && !role.layer → 支撑层
+  //
+  //     ★ 注意基础层的 category 也是 'support'（foundationRole 这么构造的），
+  //       所以支撑层的判据必须**同时**要求 `!role.layer`。
+  const layerOrder: (Layer | undefined)[] = ['entry', 'function', 'foundation', undefined];
+
+  for (const layer of layerOrder) {
+    const inLayer = all.filter((n) => n.layer === layer && n.id !== center.id);
+    if (!inLayer.length) continue;
+
+    if (layer === undefined) {
+      // ★ 把「无层」的节点拆成数据体层 / 支撑层两组
+      const dataNodes = inLayer.filter((n) => n.role?.category === 'data');
+      const supportNodes = inLayer.filter(
+        (n) => n.role?.category === 'support' && !n.role?.layer,
+      );
+      // ★ 不属于这两类的（比如没带 role 的）→ 归到数据体组，不丢节点
+      const rest = inLayer.filter(
+        (n) => n.role?.category !== 'data' && !(n.role?.category === 'support' && !n.role?.layer),
+      );
+      if (dataNodes.length || rest.length) {
+        groups.push({
+          layer: undefined,
+          label: '数据体层',
+          nodes: [...dataNodes, ...rest].sort(byLabel),
+        });
+      }
+      if (supportNodes.length) {
+        groups.push({
+          layer: undefined,
+          label: '支撑层',
+          nodes: supportNodes.sort(byLabel),
+        });
+      }
+      continue;
+    }
+
+    groups.push({
+      layer,
+      label: RELATION_LAYER_LABEL[layer as Layer],
+      nodes: inLayer.sort(byLabel),
+    });
+  }
+
+  // ══════════════════════════════════════════════════════════
+  // 结果
+  // ══════════════════════════════════════════════════════════
+  const tableNodes = all.filter((n) => n.kind === 'table');
+  const entryNodes = all.filter((n) => n.kind === 'entry');
+
+  // ══════════════════════════════════════════════════════════
+  // ★★★ v10：横切挂载点 —— 只保留**两端都在视图里**的
+  // ══════════════════════════════════════════════════════════
+  //
+  //   ★ 判据：
+  //     支撑层 —— `host` 在视图里
+  //     数据体 —— `from` 和 `to` **都在**视图里
+  //       （只挂一半的话画布上找不到另一端，没法画「中间」）
+  //
+  //   ★ 来源：中心节点所在的链路 ——
+  //     挂载点是链路的属性，跨链路的挂载没有意义。
+  const visibleIds = new Set(all.map((n) => n.id));
+  const mounts: RelationMount[] = [];
+  const seenMounts = new Set<string>();
+
+  for (const chain of chains) {
+    // ★ 只取中心节点所在的链路
+    if (!centerChainIds.includes(chain.id)) continue;
+
+    for (const m of chain.mounts ?? []) {
+      // ★★★ v12：密度门控 —— 与「补进视图」的逻辑保持一致
+      //   （节点和线成对出现/消失）
+      if (m.domain === 'data' && !shows.data) continue;
+      if (m.domain === 'support' && !shows.support) continue;
+      if (m.domain === 'support') {
+        if (!m.host || !visibleIds.has(m.host)) continue;
+      } else {
+        if (!m.from || !m.to) continue;
+        if (!visibleIds.has(m.from) || !visibleIds.has(m.to)) continue;
+      }
+      // ★ 挂载的单元本身也要在视图里
+      if (!visibleIds.has(m.unitId)) continue;
+
+      const key = `${m.domain}:${m.unitId}:${m.host ?? ''}:${m.from ?? ''}:${m.to ?? ''}`;
+      if (seenMounts.has(key)) continue;
+      seenMounts.add(key);
+
+      // ★★★ v12：给数据体挂载点补上「哪个方法带进来的」。
+      //
+      //   ★ 用户要的是「create(DTO) 里显示对应 DTO 是什么，
+      //     然后一条线链接到 DTO 的 UNIT 对象」——
+      //     所以这条线要能回答「哪个方法用到了这个数据体」。
+      //
+      //   ★ 判据（保守，宁缺毋滥）：
+      //     上游单元的方法里，**参数类型**命中这个数据体的名字。
+      const fromMethod =
+        m.domain === 'data' && m.from
+          ? methodUsingType(unitById.get(m.from), m.unitId, unitById)
+          : undefined;
+      const toMethod =
+        m.domain === 'data' && m.to
+          ? methodUsingType(unitById.get(m.to), m.unitId, unitById)
+          : undefined;
+
+      // ★★★ v12：支撑层也补「宿主是哪个方法用它的」。
+      //
+      //   ★ 支撑层的判据不同 —— 它不是「参数类型」，
+      //     而是「方法体里调用了它的方法」：
+      //       `AgentConversationService.list()` 调了
+      //       `AgentConversationConverter.toVOList()` → 转换器挂在 list() 上。
+      const hostMethod =
+        m.domain === 'support' && m.host
+          ? methodCallingType(unitById.get(m.host), m.unitId, unitById)
+          : undefined;
+
+      mounts.push({
+        unitId: m.unitId,
+        domain: m.domain,
+        host: m.host,
+        from: m.from,
+        to: m.to,
+        kind: m.kind,
+        via: m.via,
+        fromMethod,
+        toMethod,
+        hostMethod,
+      });
+    }
+  }
+
+  return {
+    center,
+    nodes: all.sort((a, b) => a.depth - b.depth || byLabel(a, b)),
+    edges,
+    groups,
+    tables: tableNodes.sort(byLabel),
+    entries: entryNodes.sort(byLabel),
+    mounts: mounts.length ? mounts : undefined,
+  };
+}
+
+// ══════════════════════════════════════════════════════════
+// 辅助
+// ══════════════════════════════════════════════════════════
+
+/**
+ * ★ 解析中心节点。
+ *
+ * ★ id 的三种形态：
+ *   `entry:<entryId>` → 入口
+ *   `table:<key>`     → 表
+ *   `db:<key>`        → 表（关系层用的形态）
+ *   其它              → 代码单元
+ */
+function resolveCenter(
+  centerId: string,
+  ctx: {
+    unitById: Map<string, CodeUnit>;
+    entryById: Map<string, Entry>;
+    tableByKey: Map<string, { key: string; columns?: unknown[] }>;
+    chainsOfUnit: Map<string, string[]>;
+    entryOfChain: Map<string, string>;
+    entries: Entry[];
+    /** ★ 表边的表名 —— 没有 tbls 快照时的兜底 */
+    tableKeysFromLinks?: Set<string>;
+    /** ★ v5：方法信息查找 */
+    methodInfoOf?: (
+      unitId: string,
+      chainIds: string[] | undefined,
+    ) => { method?: MethodRef; siblings?: MethodRef[] } | undefined;
+  },
+): RelationNode | null {
+  // ★ 表中心 —— 两种 id 形态都认：
+  //   `table:<key>`  前端选的
+  //   `db:<key>`     关系层写出来的（links 里的表边用的是这个）
+  const tableKey = tableKeyOf(centerId);
+  if (tableKey !== null) {
+    const snap = ctx.tableByKey.get(tableKey);
+    // ★ 表必须有依据 —— 要么 tbls 快照里有结构，
+    //   要么关系层里确实有指向它的边。
+    //   否则返回 null（点一个不存在的表得到空视图，看起来像 bug）。
+    const known =
+      snap !== undefined || (ctx.tableKeysFromLinks?.has(tableKey) ?? false);
+    if (!known) return null;
+    return {
+      id: `table:${tableKey}`,
+      kind: 'table',
+      label: tableKey,
+      tableKey,
+      depth: 0,
+      columnCount: snap?.columns?.length ?? 0,
+    };
+  }
+
+  if (centerId.startsWith('entry:')) {
+    const entryId = centerId.slice('entry:'.length);
+    const entry = ctx.entryById.get(entryId);
+    if (!entry) return null;
+    // ★★★ v6：带上**承载文件** —— 承载这个接口的 Controller / router 文件。
+    //
+    //   ★ 用途有二：
+    //     ① UI 头部显示「RoleController」而不是冗余的路由串
+    //     ② 画布按文件折叠入口时用它做分组 key
+    const owner = entry.ownerUnitId ? ctx.unitById.get(entry.ownerUnitId) : undefined;
+    return {
+      id: centerId,
+      kind: 'entry',
+      label: entry.label,
+      file: owner?.file,
+      depth: 0,
+      layer: 'entry',
+      chainIds: [entryId],
+    };
+  }
+
+  const unit = ctx.unitById.get(centerId);
+  if (!unit) return null;
+  // ★ v5：方法维度 —— 中心单元在链路上代表哪个方法
+  const unitChainIds = ctx.chainsOfUnit.get(unit.id);
+  const info = ctx.methodInfoOf?.(unit.id, unitChainIds);
+  return {
+    id: unit.id,
+    kind: 'unit',
+    label: displayName(unit),
+    file: unit.file,
+    depth: 0,
+    layer: unit.role.layer,
+    role: unit.role,
+    chainIds: unitChainIds,
+    method: info?.method,
+    siblings: info?.siblings,
+  };
+}
+
+/**
+ * ★ 解析一个邻居节点。
+ *
+ * ★ 三种可能：
+ *   · 代码单元（id 直接命中）
+ *   · 入口（id 直接命中 entries）
+ *   · 表（`table:<key>`）—— 表边的另一端
+ */
+function resolveNode(
+  id: string,
+  ctx: {
+    unitById: Map<string, CodeUnit>;
+    entryById: Map<string, Entry>;
+    tableByKey: Map<string, { key: string; columns?: unknown[] }>;
+    chainsOfUnit: Map<string, string[]>;
+    entryOfChain: Map<string, string>;
+    /** ★ v5：方法信息查找 */
+    methodInfoOf?: (
+      unitId: string,
+      chainIds: string[] | undefined,
+    ) => { method?: MethodRef; siblings?: MethodRef[] } | undefined;
+  },
+): RelationNode | null {
+  const unit = ctx.unitById.get(id);
+  if (unit) {
+    // ★ v5：方法维度 —— 这个单元在链路上代表哪个方法
+    const chainIds = ctx.chainsOfUnit.get(unit.id);
+    const info = ctx.methodInfoOf?.(unit.id, chainIds);
+    return {
+      id: unit.id,
+      kind: 'unit',
+      label: displayName(unit),
+      file: unit.file,
+      depth: 0,
+      layer: unit.role.layer,
+      role: unit.role,
+      chainIds,
+      method: info?.method,
+      siblings: info?.siblings,
+    };
+  }
+
+  const entry = ctx.entryById.get(id);
+  if (entry) {
+    // ★ v6：带上承载文件 —— 画布按文件折叠入口时用它做 key
+    const entryOwner = entry.ownerUnitId ? ctx.unitById.get(entry.ownerUnitId) : undefined;
+    return {
+      id: `entry:${entry.id}`,
+      kind: 'entry',
+      label: entry.label,
+      file: entryOwner?.file,
+      depth: 0,
+      layer: 'entry',
+      chainIds: [entry.id],
+    };
+  }
+
+  // ★ 表节点 —— 表边的终点用的是 `table:<key>` / `db:<key>` 两种形态，
+  //   统一归一成 `table:<key>`。
+  const tableKey = tableKeyOf(id);
+  if (tableKey !== null) {
+    const snap = ctx.tableByKey.get(tableKey);
+    return {
+      id: `table:${tableKey}`,
+      kind: 'table',
+      label: tableKey,
+      tableKey,
+      depth: 0,
+      columnCount: snap?.columns?.length ?? 0,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * ★ id 里的表名 —— 认两种前缀。
+ *
+ *   `table:<key>`  —— 前端选节点时用
+ *   `db:<key>`     —— 关系层（links）写出来的表边终点
+ *
+ *   两种形态都归一到**裸表名**。
+ */
+function tableKeyOf(id: string): string | null {
+  if (id.startsWith('table:')) return id.slice('table:'.length);
+  if (id.startsWith('db:')) return id.slice('db:'.length);
+  return null;
+}
+
+/**
+ * ★ 归一化表 id —— `db:<key>` → `table:<key>`，其它原样返回。
+ *
+ *   关系层写表边时用的是 `db:<key>`，
+ *   而节点 id 统一用 `table:<key>` —— 两边必须对齐才能比。
+ */
+function normalizeTableId(id: string): string {
+  const key = tableKeyOf(id);
+  return key === null ? id : `table:${key}`;
+}
+
+/**
+ * ★ 拆方法 id —— `<unitId>#<methodName>` → `{ unitId, name }`。
+ *
+ * ★ 单元 id 里没有 `#`，所以第一个 `#` 就是分隔处。
+ */
+function parseMethodIdOf(id: string): { unitId: string; name: string } | null {
+  const hash = id.indexOf('#');
+  if (hash === -1) return null;
+  const unitId = id.slice(0, hash);
+  const name = id.slice(hash + 1);
+  if (!unitId || !name) return null;
+  return { unitId, name };
+}
+
+/**
+ * ★★★ v12：找出「哪个方法的参数用到了这个数据体」。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * 为什么要有这个
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   用户的原话：
+ *   「入口层的方法比如 create(DTO) 中还要显示对应 DTO 是什么，
+ *     然后一条线路在画布中链接对应的 DTO 的 UNIT 对象」
+ *
+ *   光有「Service → DTO → Mapper」的位置线，
+ *   用户看不出「**哪个方法**把这个 DTO 带进来的」。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★ 判据（保守 —— 宁可不给，不给错的）
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   1. 方法的**参数类型**里出现了这个数据体的**简单名**
+ *      （`AgentChatRequest` ← 参数 `AgentChatRequest request`）
+ *   2. 或者方法的**返回类型**就是它
+ *      （`list(): AgentConversationVO`）
+ *
+ *   ★ 不猜「大概是用到了」——
+ *     猜错的话线上会指向一个不相干的方法，比不标更糟。
+ */
+function methodUsingType(
+  unit: CodeUnit | undefined,
+  dataUnitId: string,
+  unitById: Map<string, CodeUnit>,
+): string | undefined {
+  if (!unit) return undefined;
+  const dataUnit = unitById.get(dataUnitId);
+  if (!dataUnit) return undefined;
+  const simple = simpleNameOf(dataUnit.fqn ?? dataUnit.id);
+  if (!simple) return undefined;
+
+  for (const m of unit.methods ?? []) {
+    // ★ 参数命中
+    for (const p of m.params ?? []) {
+      const t = p.type ?? '';
+      if (!t) continue;
+      // ★ 类型里出现这个简单名（`List<AgentChatRequest>` 也算）
+      if (new RegExp(`\\b${escapeRegExp(simple)}\\b`).test(t)) return m.name;
+    }
+    // ★ 返回类型命中
+    const ret = m.returns ?? '';
+    if (ret && new RegExp(`\\b${escapeRegExp(simple)}\\b`).test(ret)) return m.name;
+  }
+  return undefined;
+}
+
+/**
+ * ★★★ v12：找出「宿主是哪个方法用到了这个支撑对象」。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★ 支撑层的判据和数据体不一样
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   数据体 —— 看**参数类型**（`create(AgentChatRequest)`）
+ *   支撑层 —— 看**方法体里的调用**（`list()` 调了 `converter.toVOList()`）
+ *
+ *   ★ 保守判据：
+ *     方法的 `calls` 里，接收者类型命中这个支撑对象的简单名。
+ *
+ * @param unit 宿主单元
+ * @param supportUnitId 支撑对象 id
+ * @param unitById 单元索引
+ * @returns 方法名；找不到返回 undefined
+ */
+function methodCallingType(
+  unit: CodeUnit | undefined,
+  supportUnitId: string,
+  unitById: Map<string, CodeUnit>,
+): string | undefined {
+  if (!unit) return undefined;
+  const supportUnit = unitById.get(supportUnitId);
+  if (!supportUnit) return undefined;
+  const simple = simpleNameOf(supportUnit.fqn ?? supportUnit.id);
+  if (!simple) return undefined;
+
+  for (const m of unit.methods ?? []) {
+    for (const c of m.calls ?? []) {
+      // ★ 接收者类型命中
+      if (c.receiver && new RegExp(`\\b${escapeRegExp(simple)}\\b`).test(c.receiver)) {
+        return m.name;
+      }
+      // ★ 或者调用原串里提到了它（`AgentConversationConverter.toVOList()`）
+      if (c.raw && new RegExp(`\\b${escapeRegExp(simple)}\\b`).test(c.raw)) {
+        return m.name;
+      }
+    }
+  }
+  return undefined;
+}
+
+/** ★ 正则转义 —— 类名里可能有 `$`（内部类）。 */
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** ★ 取简单名 —— `com.x.AgentChatRequest` → `AgentChatRequest`。 */
+function simpleNameOf(fqn: string): string | undefined {
+  const seg = fqn.split('.').pop();
+  return seg?.trim() || undefined;
+}
+
+/** ★ 排序 —— 先按名。 */
+function byLabel(a: RelationNode, b: RelationNode): number {
+  return a.label.localeCompare(b.label);
+}
+
+/**
+ * ★ 方法签名摘要 —— `list(RoleQuery): List<RoleVO>`。
+ *
+ *   与 taxonomy/methodEdges.ts 的 methodSignature 保持一致
+ *   （复制一份，理由同 displayName —— views 层不依赖 taxonomy 层）。
+ */
+function methodSignatureOf(m: MethodSig): string {
+  const params = (m.params ?? []).map((p) => p.type || p.name).join(', ');
+  const ret = m.returns ? `: ${m.returns}` : '';
+  return `${m.name}(${params})${ret}`;
+}
+
+/**
+ * ★ 把单元里的方法签名转成 `MethodRef`。
+ *
+ *   方法 id 用 `<unitId>#<methodName>` ——
+ *   和画布上双击方法行传出来的 id 完全一致，
+ *   所以「双击画布方法 → 树里定位到那个方法」能对上。
+ */
+function methodRefOf(
+  unit: CodeUnit,
+  m: MethodSig,
+  opts: { role?: MethodRef['role']; order?: number } = {},
+): MethodRef {
+  return {
+    id: `${unit.id}#${m.name}`,
+    name: m.name,
+    unitId: unit.id,
+    signature: methodSignatureOf(m),
+    order: opts.order,
+    role: opts.role,
+  };
+}
+
+/**
+ * ★ 单元显示名 —— 与 taxonomy/chains.ts 的 displayName 保持一致。
+ *
+ *   复制一份而不是跨模块 import —— views 层不该依赖 taxonomy 层的实现细节。
+ *   （两边各自演化时更好改。）
+ */
+export function displayName(unit: CodeUnit): string {
+  if (unit.stack !== 'python') {
+    return unit.fqn.split('.').pop() ?? unit.fqn;
+  }
+  const parts = unit.file.split('/').filter(Boolean);
+  const file = parts[parts.length - 1] ?? unit.file;
+  const name = file.replace(/\.py$/, '');
+  const parent = parts.length >= 2 ? parts[parts.length - 2] : undefined;
+  if (!parent || parent === '__init__' || parent === 'src') return name;
+  return `${parent}/${name}`;
+}

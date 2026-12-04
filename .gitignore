@@ -1,0 +1,81 @@
+# ===== 依赖 ===== #
+node_modules/
+.pnpm-store/
+.yarn/
+.yarn/cache
+.yarn/install-state.gz
+
+# ===== 构建产物 ===== #
+dist/
+build/
+out/
+lib/
+*.tsbuildinfo
+.turbo/
+.cache/
+.next/
+.nuxt/
+.vite/
+coverage/
+*.vsix
+
+# ===== 运行时 / 临时 ===== #
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.pids/
+*.pid
+*.seed
+tmp/
+temp/
+.temp/
+
+# ===== 本地环境与密钥 ===== #
+.env
+.env.*
+!.env.example
+*.local
+
+# ===== 编辑器 / IDE ===== #
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+!.vscode/launch.json
+!.vscode/tasks.json
+.idea/
+.cursor/
+*.code-workspace
+
+# ===== 系统文件 ===== #
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# ===== Harness 运行时数据（本地生成，不入库） ===== #
+# 工作区扫描产物（facts / links / domains / connections / db）
+**/ecp/
+!ecp/.gitkeep
+# Harness home（daemon、workspaces 注册表、sqlite）
+.ecp-home/
+*.db
+*.sqlite
+*.sqlite3
+
+# ===== 本地临时脚本 ===== #
+_tmp/
+_tmp_*
+*.tmp
+*.bak
+*.orig
+
+# ===== 调试 / 一次性排错脚本（core 下 _d*.mjs、_diag*.ts、_i*.mjs 等） ===== #
+core/_d*.mjs
+core/_i*.mjs
+core/_diag*.ts

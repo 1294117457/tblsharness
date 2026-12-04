@@ -1,0 +1,673 @@
+import { z } from 'zod';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { createHarness, type Harness } from '../../kernel/harness.js';
+import { resolveWorkspaceRoot } from '../cli/serve.js';
+
+/**
+ * ③ 号暴露方式 —— MCP Server。
+ *
+ * ★ 为什么需要 MCP：
+ *   IDE（Cursor / VSCode）里 Agent 通过 MCP 拿工具。
+ *   MCP 相比裸 HTTP 的优势是**自描述**：
+ *   工具名 + 参数 schema + 描述会被 IDE 自动读出来，
+ *   Agent 不需要额外的文档就知道能调什么。
+ *
+ * ★ 设计取舍：
+ *   - 只暴露「读 + 派生」类能力，不暴露会改数据的操作
+ *     （scan 会写 facts.json，但它只是重新生成派生产物，不破坏人写的内容）；
+ *   - 不暴露本机 UI 动作（picker 之类）—— 那些是 GUI 的事，不是 Agent 的事；
+ *   - 所有实现都在 kernel/ 里，这里只是把方法包成 tool。
+ */
+
+export interface McpServerOptions {
+  /** 工作区目录；不传则用注册表里的最近打开项 */
+  root?: string;
+  /** 是否包含会写派生文件的工具（scan / project） */
+  includeWriteTools?: boolean;
+}
+
+/** 创建 MCP Server（不启动传输）。 */
+export function createMcpServer(options: McpServerOptions = {}): {
+  server: McpServer;
+  harness: Harness;
+} {
+  const root = options.root ?? process.cwd();
+  const harness = createHarness(root);
+
+  const server = new McpServer(
+    { name: 'ecp', version: '0.1.0' },
+    {
+      capabilities: { tools: {} },
+      instructions:
+        'ECP 工程上下文协议内核。' +
+        '★ 推荐冷启动流程：先 ecp_context 拿模块上下文包，再 ecp_search / ecp_units 深挖。' +
+        'ecp_status 看工作区总览，ecp_drift 看一致性问题。',
+    },
+  );
+
+  registerTools(server, harness, options.includeWriteTools ?? true);
+  return { server, harness };
+}
+
+/** 注册所有工具。 */
+function registerTools(server: McpServer, harness: Harness, includeWrite: boolean): void {
+  // ── 上下文包（Agent 冷启动入口）──
+  server.registerTool(
+    'ecp_context',
+    {
+      title: '获取模块上下文包',
+      description:
+        '★ Agent 冷启动入口。返回指定模块的完整上下文：摘要、路由、表结构、代码单元、需求、漂移。' +
+        '拿到这个包就不用再逐个翻代码了。',
+      inputSchema: {
+        moduleId: z.string().describe('模块 id（如 account、user）'),
+      },
+    },
+    async ({ moduleId }) => {
+      try {
+        const pkg = await harness.context(moduleId);
+        return { content: [{ type: 'text' as const, text: JSON.stringify(pkg, null, 2) }] };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: 'text' as const, text: `生成上下文包失败：${(err as Error).message}` }],
+        };
+      }
+    },
+  );
+
+  // ── 工作区总览 ──
+  server.registerTool(
+    'ecp_status',
+    {
+      title: '工作区总览',
+      description: '返回工作区的统计概览：工程数、模块数、表数、路由数、代码单元数、需求状态。',
+      inputSchema: {},
+    },
+    async () => {
+      const status = await harness.status();
+      return { content: [{ type: 'text' as const, text: JSON.stringify(status, null, 2) }] };
+    },
+  );
+
+  // ── 模块列表 ──
+  server.registerTool(
+    'ecp_modules',
+    {
+      title: '列出模块',
+      description: '列出工作区里的所有业务模块及其状态、摘要、路由数、表数。',
+      inputSchema: {},
+    },
+    async () => {
+      const modules = await harness.listModules();
+      return { content: [{ type: 'text' as const, text: JSON.stringify(modules, null, 2) }] };
+    },
+  );
+
+  // ── 代码单元查询 ──
+  server.registerTool(
+    'ecp_units',
+    {
+      title: '查询代码单元',
+      description:
+        '查询代码单元（Controller / Service / Repository / DTO 等），可按工程或模块过滤。' +
+        '返回每个单元的类名、方法、字段、路由、表引用。',
+      inputSchema: {
+        projectId: z.string().optional().describe('工程 id 过滤'),
+        moduleId: z.string().optional().describe('模块 id 过滤'),
+        keyword: z.string().optional().describe('按类名/路径关键字过滤'),
+      },
+    },
+    async ({ projectId, moduleId, keyword }) => {
+      let units = await harness.listUnits({ projectId, moduleId });
+      if (keyword) {
+        const kw = keyword.toLowerCase();
+        units = units.filter(
+          (u) =>
+            u.fqn.toLowerCase().includes(kw) ||
+            u.file.toLowerCase().includes(kw) ||
+            (u.methods ?? []).some((m) => m.name.toLowerCase().includes(kw)),
+        );
+      }
+      return { content: [{ type: 'text' as const, text: JSON.stringify(units, null, 2) }] };
+    },
+  );
+
+  // ── 搜索 ──
+  server.registerTool(
+    'ecp_search',
+    {
+      title: '搜索工程上下文',
+      description: '跨工程/模块/代码/表/需求搜索。适合「不知道在哪个模块」的场景。',
+      inputSchema: {
+        query: z.string().describe('搜索关键词'),
+      },
+    },
+    async ({ query }) => {
+      const hits = await harness.search(query);
+      return { content: [{ type: 'text' as const, text: JSON.stringify(hits, null, 2) }] };
+    },
+  );
+
+  // ── 事实层 ──
+  server.registerTool(
+    'ecp_facts',
+    {
+      title: '读取事实层',
+      description:
+        '返回完整 facts.json（结构化扫描真相）：所有代码单元、路由、表引用、模块归属。' +
+        '数据量大，建议先用 ecp_context 或 ecp_units 缩小范围。',
+      inputSchema: {},
+    },
+    async () => {
+      const facts = await harness.facts();
+      return { content: [{ type: 'text' as const, text: JSON.stringify(facts, null, 2) }] };
+    },
+  );
+
+  // ── 交互边图 ──
+  server.registerTool(
+    'ecp_graph',
+    {
+      title: '模块交互边图',
+      description: '返回模块之间的依赖边：表归属、代码引用、HTTP 调用。用于理解耦合关系。',
+      inputSchema: {},
+    },
+    async () => {
+      const graph = await harness.graph();
+      return { content: [{ type: 'text' as const, text: JSON.stringify(graph, null, 2) }] };
+    },
+  );
+
+  // ── 一致性校验 ──
+  server.registerTool(
+    'ecp_drift',
+    {
+      title: '一致性校验（漂移）',
+      description:
+        '检查工程现状与数据库/模块声明是否一致：孤儿表、主表重复认领、模块缺摘要、需求过期等。' +
+        '适合在写代码前先跑一遍，知道哪里已经烂了。',
+      inputSchema: {
+        rules: z.array(z.string()).optional().describe('只跑这些规则'),
+      },
+    },
+    async ({ rules }) => {
+      const drifts = await harness.check(rules?.length ? { rules } : {});
+      return { content: [{ type: 'text' as const, text: JSON.stringify(drifts, null, 2) }] };
+    },
+  );
+
+  // ── 数据库表结构 ──
+  server.registerTool(
+    'ecp_tables',
+    {
+      title: '数据库表结构',
+      description:
+        '返回 tbls 快照里的表结构（列、类型、主键、外键）。' +
+        '★ 这是「代码说的」和「数据库实际有的」的对照依据。',
+      inputSchema: {
+        dbId: z.string().optional().describe('数据库 id；不传则返回全部'),
+      },
+    },
+    async ({ dbId }) => {
+      const dbs = await harness.listDatabases();
+      if (!dbs.length) {
+        return { content: [{ type: 'text' as const, text: '工作区里还没有配置数据库连接。' }] };
+      }
+      const targets = dbId ? dbs.filter((d) => d.id === dbId) : dbs;
+      const out: unknown[] = [];
+      for (const db of targets) {
+        try {
+          out.push({ id: db.id, name: db.name, snapshot: await harness.databaseSnapshot(db.id) });
+        } catch (err) {
+          out.push({ id: db.id, name: db.name, error: (err as Error).message });
+        }
+      }
+      return { content: [{ type: 'text' as const, text: JSON.stringify(out, null, 2) }] };
+    },
+  );
+
+  // ── 需求 ──
+  server.registerTool(
+    'ecp_requirements',
+    {
+      title: '列出需求',
+      description: '列出工作区的需求条目（人写 + Agent 分析），含状态与负责人。',
+      inputSchema: {
+        status: z.string().optional().describe('按状态过滤'),
+      },
+    },
+    async ({ status }) => {
+      const reqs = await harness.listRequirements(status ? { status: status as never } : {});
+      return { content: [{ type: 'text' as const, text: JSON.stringify(reqs, null, 2) }] };
+    },
+  );
+
+  if (!includeWrite) return;
+  // ══════════════════════════════════════════════════════════
+  // 粗分类（taxonomy）—— Agent 规划领域前的输入
+  // ══════════════════════════════════════════════════════════
+
+  server.registerTool(
+    'ecp_taxonomy',
+    {
+      title: '候选域（粗分类主产出）',
+      description:
+        '★ Agent 做领域规划前的**主要输入**。默认返回「候选域」——' +
+        '**每个工程内部**按链路（入口→业务→持久）聚类出的业务域候选，通常每个工程 3-8 个。\n' +
+        '每个候选域含：\n' +
+        '  - coverage：前端 / 后端 / 表 的覆盖数（★ 找缺口：只有前端没后端？只落库没接口？）\n' +
+        '  - internalLinkCount：组内关系边数（边多 = 成员联系紧密 = 更可能是真的一个域）\n' +
+        '  - confidence：置信度 0-1（边的密度 + 边强度 + 覆盖完整度）\n' +
+        '  - roles：成员角色画像（entrypoint / core / storage）\n' +
+        '  - chainIds：该域包含的链路（用 ecp_chains 深入看）\n' +
+        '  - tables：涉及的表\n' +
+        '★ 注意：**候选域不跨工程**。跨工程的对应关系（前端路由 ≡ 后端接口）' +
+        '通过 counterparts 表达，用 ecp_chains 看。\n' +
+        '★ 用法建议：\n' +
+        '  1. 先看 coverage 找缺口 —— 哪些域只做了一半？\n' +
+        '  2. 再看 confidence 判断哪些分组可信、哪些需要人工拆分\n' +
+        '  3. 确认后用 ecp_propose_domains 提交你的领域划分（可基于候选域，也可重新划分）\n' +
+        '★ 这些分组是**规则推导**的（不含语义判断），业务语义仍需 Agent 裁决。',
+      inputSchema: {
+        dimension: z
+          .string()
+          .optional()
+          .describe(
+            '只取某个维度。默认（不传）只返回 cluster 候选域；' +
+              '其它维度是「为什么这样分」的依据，需要时再取：' +
+              'stack / module / layer / package',
+          ),
+        includeUnits: z
+          .boolean()
+          .optional()
+          .describe('是否返回每个候选域的完整成员 id 列表（默认 false，只给摘要）'),
+      },
+    },
+    async ({ dimension, includeUnits }) => {
+      const taxonomy = await harness.taxonomy();
+
+      // ★ 不指定维度 → 只返回主维度（候选域），别把上百个证据组糊给 Agent
+      if (!dimension) {
+        const clusters = taxonomy.groups.filter((g) => g.dimension === 'cluster');
+        const groups = includeUnits
+          ? clusters
+          : clusters.map((g) => ({ ...g, unitIds: undefined }));
+        return {
+          content: [
+            {
+              type: 'text' as const,
+              text: JSON.stringify(
+                { dimension: 'cluster', groups, total: groups.length },
+                null,
+                2,
+              ),
+            },
+          ],
+        };
+      }
+
+      const groups = taxonomy.groups.filter((g) => g.dimension === dimension);
+      return {
+        content: [
+          {
+            type: 'text' as const,
+            text: JSON.stringify({ dimension, groups }, null, 2),
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerTool(
+    'ecp_group',
+    {
+      title: '分组详情',
+      description:
+        '查看某个粗分类分组的详情：包含的代码单元、路由、表。' +
+        '★ 深入某个分组时用这个。' +
+        '  候选域用 cluster/xxx 的 id（先从 ecp_taxonomy 拿到）；' +
+        '  其它维度用 backend/java、backend/module/attribution-agent 这类 id。',
+      inputSchema: {
+        groupId: z.string().describe('分组 id（如 cluster/xxx 或 backend/module/attribution-agent）'),
+        includeUnits: z.boolean().optional().describe('是否返回完整单元列表（默认 false，只给摘要）'),
+      },
+    },
+    async ({ groupId, includeUnits }) => {
+      const taxonomy = await harness.taxonomy();
+      const group = taxonomy.groups.find((g) => g.id === groupId);
+      if (!group) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text' as const,
+              text: `找不到分组 ${groupId}。可用分组：${taxonomy.groups.map((g) => g.id).join(', ')}`,
+            },
+          ],
+        };
+      }
+      if (!includeUnits) {
+        return { content: [{ type: 'text' as const, text: JSON.stringify(group, null, 2) }] };
+      }
+
+      // 展开单元
+      const facts = await harness.facts();
+      const allUnits = facts.units ?? [];
+
+      // ★ 候选域有精确的成员 id 列表 —— 直接用，别再用路径前缀猜
+      if (group.dimension === 'cluster' && group.unitIds?.length) {
+        const ids = new Set(group.unitIds);
+        const inGroup = allUnits.filter((u) => ids.has(u.id));
+        return {
+          content: [
+            {
+              type: 'text' as const,
+              text: JSON.stringify({ group, units: inGroup }, null, 2),
+            },
+          ],
+        };
+      }
+
+      const units = allUnits.filter((u) => u.projectId === group.projectId);
+      // 用 group.path 前缀筛
+      const inGroup = units.filter((u) => u.file.startsWith(group.path));
+      return {
+        content: [
+          {
+            type: 'text' as const,
+            text: JSON.stringify({ group, units: inGroup }, null, 2),
+          },
+        ],
+      };
+    },
+  );
+
+  // ══════════════════════════════════════════════════════════
+  // 入口 / 链路 —— 分类的核心抓手
+  // ══════════════════════════════════════════════════════════
+
+  server.registerTool(
+    'ecp_entries',
+    {
+      title: '入口（分类抓手）',
+      description:
+        '★ 返回所有「入口」—— 一个对外暴露的功能点。\n' +
+        '  - role=route    前端路由（Vue Router / React Router…）\n' +
+        '  - role=endpoint 后端接口（@RequestMapping / @router.get…）\n' +
+        '★ 技术栈无关：前端路由和后端接口语义对齐，' +
+        '通过 counterparts 表达「同一个功能的两个实现」。\n' +
+        '★ 分类围绕入口展开 —— 一个 Controller 有 6 个接口就是 6 个入口。',
+      inputSchema: {
+        projectId: z.string().optional().describe('只看某个工程'),
+        kind: z.string().optional().describe('只看某种入口（http / rpc / mq / cli / schedule…）'),
+      },
+    },
+    async ({ projectId, kind }) => {
+      const facts = await harness.facts();
+      let entries = facts.entries ?? [];
+      if (projectId) entries = entries.filter((e) => e.projectId === projectId);
+      if (kind) entries = entries.filter((e) => e.kind === kind);
+      return {
+        content: [{ type: 'text' as const, text: JSON.stringify(entries, null, 2) }],
+      };
+    },
+  );
+
+  server.registerTool(
+    'ecp_chains',
+    {
+      title: '实现链路',
+      description:
+        '★ 返回纵向实现链路 —— 每个入口的完整落地路径：\n' +
+        '  后端：entry（接口层）→ business（业务层）→ persistence（持久层）→ entity（实体层）\n' +
+        '  前端：entry（路由）→ ui（界面层）→ client（请求层）\n' +
+        '★ satellites 是**旁挂单元**（RedisClient / 工具类 / MQ）—— ' +
+        '它们不在主链路上，但被链路引用，所以挂在链路上。\n' +
+        '★ counterparts 是跨技术栈对应（前端路由 ≡ 后端接口）。\n' +
+        '★ 看懂一个功能怎么实现 → 用这个；做粗分类 → 用 ecp_taxonomy。',
+      inputSchema: {
+        projectId: z.string().optional().describe('只看某个工程'),
+        chainId: z.string().optional().describe('只看某条链路（精确 id）'),
+        stack: z.string().optional().describe('只看某技术栈的链路'),
+      },
+    },
+    async ({ projectId, chainId, stack }) => {
+      const facts = await harness.facts();
+      let chains = facts.chains ?? [];
+      if (projectId) chains = chains.filter((c) => c.projectId === projectId);
+      if (chainId) chains = chains.filter((c) => c.id === chainId);
+      if (stack) chains = chains.filter((c) => c.stack === stack);
+      return {
+        content: [{ type: 'text' as const, text: JSON.stringify(chains, null, 2) }],
+      };
+    },
+  );
+
+  // ══════════════════════════════════════════════════════════
+  // 关系边（links）—— 贯穿前后端数据库的连接线
+  // ══════════════════════════════════════════════════════════
+
+  server.registerTool(
+    'ecp_links',
+    {
+      title: '关系边',
+      description:
+        '返回关系边：前端↔后端（HTTP 路径匹配）、代码↔数据库表（ORM/MyBatis）、代码↔代码（引用）。' +
+        '★ 这是「贯穿前后端数据库」的连接线，Agent 靠它判断哪些单元属于同一业务。',
+      inputSchema: {
+        kind: z.string().optional().describe('只取某类：http / table / code'),
+        unitId: z.string().optional().describe('只看某个单元相关的边'),
+      },
+    },
+    async ({ kind, unitId }) => {
+      let links = await harness.links(kind ? { kind: kind as never } : undefined);
+      if (unitId) {
+        links = links.filter((l) => l.from === unitId || l.to === unitId);
+      }
+      return { content: [{ type: 'text' as const, text: JSON.stringify(links, null, 2) }] };
+    },
+  );
+
+  // ══════════════════════════════════════════════════════════
+  // 领域层（domains）—— Agent 写，人确认
+  // ══════════════════════════════════════════════════════════
+
+  server.registerTool(
+    'ecp_domains',
+    {
+      title: '领域划分',
+      description:
+        '读取领域划分（业务域）。领域是把前端、后端、数据库统一起来的语义单元。' +
+        '★ 若尚无划分，先用 ecp_taxonomy + ecp_links 做规划，再用 ecp_propose_domains 提交提案。',
+      inputSchema: {},
+    },
+    async () => {
+      const domains = await harness.listDomains();
+      return { content: [{ type: 'text' as const, text: JSON.stringify(domains, null, 2) }] };
+    },
+  );
+
+  server.registerTool(
+    'ecp_domain_view',
+    {
+      title: '领域视图（前后端数据库三合一）',
+      description:
+        '★ 返回某个领域的三合一视图：前端哪些文件、后端哪些文件、涉及哪些表、' +
+        '以及前��→后端→表的跨链证据。人和 Agent 都能直接看懂这个业务全貌。',
+      inputSchema: {
+        domainId: z.string().describe('领域 id（如 auth）'),
+      },
+    },
+    async ({ domainId }) => {
+      const view = await harness.domainView(domainId);
+      if (!view) {
+        return {
+          isError: true,
+          content: [{ type: 'text' as const, text: `找不到领域 ${domainId}。` }],
+        };
+      }
+      return { content: [{ type: 'text' as const, text: JSON.stringify(view, null, 2) }] };
+    },
+  );
+
+  server.registerTool(
+    'ecp_propose_domains',
+    {
+      title: '提交领域划分提案',
+      description:
+        '★ Agent 规划领域后调用。**只写草稿，不生效** —— 需要人（或 ecp_apply_domains）确认。' +
+        '每个领域应给出：id、名称、成员单元 id、涉及的表、以及为什么这么划分（rationale）。',
+      inputSchema: {
+        domains: z
+          .array(
+            z.object({
+              id: z.string().describe('领域 id（如 auth）'),
+              name: z.string().optional().describe('显示名'),
+              summary: z.string().optional().describe('一句话职责'),
+              purpose: z.string().optional().describe('业务目的'),
+              members: z
+                .array(
+                  z.object({
+                    unitId: z.string().describe('代码单元 id'),
+                    file: z.string().describe('相对工程根的文件路径'),
+                    stack: z.string().optional().describe('java/python/vue/react'),
+                    projectId: z.string().optional(),
+                    role: z.string().optional().describe('primary / secondary'),
+                  }),
+                )
+                .describe('领域成员（代码单元）'),
+              tables: z.array(z.string()).optional().describe('涉及的表 key'),
+              rationale: z.string().optional().describe('划分理由 —— 人靠它判断对不对'),
+              evidence: z.array(z.string()).optional().describe('支撑证据（路由、链接）'),
+            }),
+          )
+          .describe('领域划分方案'),
+      },
+    },
+    async ({ domains }) => {
+      try {
+        const index = await harness.proposeDomains(domains as never);
+        return {
+          content: [
+            {
+              type: 'text' as const,
+              text: JSON.stringify(
+                {
+                  applied: false,
+                  message: '提案已保存（草稿）。确认无误后调用 ecp_apply_domains 生效。',
+                  proposals: index.proposals?.map((d) => ({
+                    id: d.id,
+                    name: d.name,
+                    members: d.members.length,
+                    tables: d.tables?.length ?? 0,
+                  })),
+                },
+                null,
+                2,
+              ),
+            },
+          ],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: 'text' as const, text: `提交提案失败：${(err as Error).message}` }],
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    'ecp_apply_domains',
+    {
+      title: '应用领域划分提案',
+      description:
+        '把提案变成生效的领域划分（写入 ecp/domains.json）。' +
+        '★ 只有在人确认提案无误后才调用。历史版本靠 git 追踪，可回滚。',
+      inputSchema: {
+        confirmedBy: z.string().optional().describe('确认人：human 或 agent（默认 agent）'),
+      },
+    },
+    async ({ confirmedBy }) => {
+      const domains = await harness.applyDomains((confirmedBy as 'human' | 'agent') ?? 'agent');
+      return {
+        content: [
+          {
+            type: 'text' as const,
+            text: JSON.stringify(
+              { applied: true, domains: domains.map((d) => ({ id: d.id, members: d.members.length })) },
+              null,
+              2,
+            ),
+          },
+        ],
+      };
+    },
+  );
+
+  // ── 扫描（会写 facts.json）──
+  server.registerTool(
+    'ecp_scan',
+    {
+      title: '扫描工程',
+      description:
+        '重新扫描工作区里的工程，刷新 facts.json。' +
+        '只写派生文件（ecp/facts.json），不会覆盖人写的需求和规范。',
+      inputSchema: {
+        projects: z.array(z.string()).optional().describe('只扫这些工程 id'),
+        stacks: z.array(z.string()).optional().describe('只扫这些技术栈（java/python/vue）'),
+      },
+    },
+    async ({ projects, stacks }) => {
+      try {
+        const facts = await harness.scan({
+          projects,
+          stacks: stacks as never,
+        });
+        return {
+          content: [
+            {
+              type: 'text' as const,
+              text: JSON.stringify(
+                {
+                  units: facts.units?.length ?? 0,
+                  projects: (facts.projects ?? []).map((p) => ({
+                    id: p.id,
+                    units: p.unitCount,
+                    routes: p.routeCount,
+                    tables: p.tableCount,
+                    errors: p.errors,
+                  })),
+                },
+                null,
+                2,
+              ),
+            },
+          ],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: 'text' as const, text: `扫描失败：${(err as Error).message}` }],
+        };
+      }
+    },
+  );
+}
+
+/**
+ * 启动 MCP Server（stdio 传输）。
+ *
+ * ★ IDE 通过 stdio 启动这个进程，所以：
+ *   - stdout 只能输出协议消息，日志必须走 stderr；
+ *   - 必须先解析工作区，再开始服务。
+ */
+export async function startMcpServer(options: McpServerOptions = {}): Promise<void> {
+  const root = options.root ?? (await resolveWorkspaceRoot());
+  const { server } = createMcpServer({ ...options, root });
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+  console.error(`[ecp] MCP server ready (workspace: ${root})`);
+}

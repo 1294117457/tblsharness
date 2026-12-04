@@ -1,0 +1,452 @@
+import type { Chain, CodeUnit, Entry, Stack, WorkspaceConfig } from '../ir/index.js';
+import type {
+  Link,
+  TaxonomyDimension,
+  TaxonomyDimensionDef,
+  TaxonomyGroup,
+  TaxonomyIndex,
+} from '../ir/link.js';
+import { buildCandidateDomains } from './domains.js';
+
+/**
+ * 粗分类引擎 —— 多维度、正交的分组。
+ *
+ * ★ 核心原则：**不含任何语义判断**。
+ *   全部靠路径/文件名/关系边等确定性依据，置信度 100%。
+ *   语义划分交给 Agent（见 domain/ 层）。
+ *
+ * ★ 为什么是「多维度正交」而不是一棵树：
+ *   技术栈（java/vue/python）、工程模块（maven module）、分层（controller/service）、
+ *   包路径 —— 这四个切面互相独立，一个单元在每个切面都有归属。
+ *   Agent 做领域规划时，需要同时看到所有切面才能交叉判断。
+ *
+ * ★★ 主维度是 `cluster`（候选域）：
+ *   其余维度（stack/module/layer/package）是**证据来源**，
+ *   用来解释「为什么这些单元被归到一起」，但默认折叠。
+ *   粗分类的产出不是「一棵更细的目录树」，而是「几个可讨论的业务域候选」。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★ v2 语义：候选域**按工程分组**
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   v1 —— 全工作区所有单元一起做连通分量 → 域跨工程（15 个全局域）
+ *   v2 —— ★ 每个工程独立分域 → 域不跨工程
+ *
+ *   跨工程的对应关系（前端路由 ≡ 后端接口）由 `counterparts` 表达，
+ *   在画布视图里做视觉对齐，**不参与合并**。
+ */
+
+/** 默认维度定义。 */
+export const DEFAULT_DIMENSIONS: TaxonomyDimensionDef[] = [
+  {
+    id: 'cluster',
+    label: '候选域',
+    enabled: true,
+    primary: true,
+    hint: '每个工程内部的链路聚类。粗分类的主要产出。',
+  },
+  { id: 'stack', label: '技术栈', enabled: true, hint: '工程 × 语言。' },
+  { id: 'module', label: '工程模块', enabled: true, hint: 'Maven 子模块 / 前端 features。' },
+  { id: 'layer', label: '分层', enabled: true, hint: '入口层 / 业务层 / 持久层 / 界面层…' },
+  {
+    id: 'package',
+    label: '包路径',
+    enabled: true,
+    depth: 3,
+    hint: '包路径前缀。与工程模块高度重叠，默认折叠。',
+  },
+];
+
+/** 通用分层关键词（按路径段）。 */
+const LAYER_KEYWORDS: Record<string, string[]> = {
+  controller: ['controller', 'controllers', 'web', 'rest', 'endpoints'],
+  service: ['service', 'services', 'usecase', 'biz', 'business'],
+  repository: ['repository', 'repositories', 'mapper', 'mappers', 'dao', 'persistence'],
+  po: ['entity', 'entities', 'po', 'model', 'models', 'domain'],
+  request: ['dto', 'request', 'req', 'command', 'cmd', 'query', 'param'],
+  response: ['vo', 'response', 'resp', 'result'],
+  config: ['config', 'configuration', 'conf', 'setting', 'settings'],
+  api: ['api', 'apis', 'request'],
+  view: ['views', 'view', 'pages', 'page'],
+  component: ['components', 'component', 'widgets'],
+  store: ['stores', 'store', 'state', 'pinia', 'vuex'],
+  composable: ['composables', 'composable', 'hooks'],
+  router: ['routers', 'router', 'routes'],
+  support: ['common', 'utils', 'util', 'helpers', 'shared', 'client'],
+};
+
+/**
+ * 构建粗分类。
+ */
+export function buildTaxonomy(
+  units: CodeUnit[],
+  config: WorkspaceConfig,
+  options: {
+    dimensions?: TaxonomyDimensionDef[];
+    /** ★ 关系边 —— cluster 维度必需 */
+    links?: Link[];
+    /** ★ 入口 —— cluster 维度必需 */
+    entries?: Entry[];
+    /** ★ 链路 —— cluster 维度必需 */
+    chains?: Chain[];
+  } = {},
+): TaxonomyIndex {
+  const dimensions = options.dimensions ?? DEFAULT_DIMENSIONS;
+  const groups: TaxonomyGroup[] = [];
+
+  for (const dim of dimensions) {
+    if (dim.enabled === false) continue;
+    switch (dim.id) {
+      case 'cluster':
+        // ★ 主维度 —— 每个工程内部的链路聚类
+        groups.push(
+          ...buildCandidateDomains({
+            units,
+            chains: options.chains ?? [],
+            entries: options.entries ?? [],
+            links: options.links ?? [],
+            config,
+          }).groups,
+        );
+        break;
+      case 'stack':
+        groups.push(...groupByStack(units, config));
+        break;
+      case 'module':
+        groups.push(...groupByModule(units, config));
+        break;
+      case 'layer':
+        groups.push(...groupByLayer(units, config));
+        break;
+      case 'package':
+        groups.push(...groupByPackage(units, config, dim.depth ?? 3));
+        break;
+    }
+  }
+
+  // 排序：主维度排前面（且按组内单元数降序），其余维度按 id 排
+  const primaryDims = new Set(
+    dimensions.filter((d) => d.primary !== false && d.id === 'cluster').map((d) => d.id),
+  );
+  groups.sort((a, b) => {
+    const pa = primaryDims.has(a.dimension) ? 0 : 1;
+    const pb = primaryDims.has(b.dimension) ? 0 : 1;
+    if (pa !== pb) return pa - pb;
+    if (pa === 0) {
+      // 主维度内：先按工程，再按单元数降序
+      if (a.projectId !== b.projectId) return (a.projectId ?? '').localeCompare(b.projectId ?? '');
+      return b.unitCount - a.unitCount;
+    }
+    return a.id.localeCompare(b.id);
+  });
+
+  return {
+    version: 1,
+    generatedAt: new Date().toISOString(),
+    dimensions,
+    groups,
+  };
+}
+
+/** 按技术栈分组。 */
+function groupByStack(units: CodeUnit[], config: WorkspaceConfig): TaxonomyGroup[] {
+  const byStack = new Map<Stack, CodeUnit[]>();
+  for (const unit of units) {
+    const arr = byStack.get(unit.stack) ?? [];
+    arr.push(unit);
+    byStack.set(unit.stack, arr);
+  }
+  const groups: TaxonomyGroup[] = [];
+  for (const [stack, stackUnits] of byStack) {
+    const projectIds = [...new Set(stackUnits.map((u) => u.projectId))];
+    for (const projectId of projectIds) {
+      const inProject = stackUnits.filter((u) => u.projectId === projectId);
+      const project = config.projects.find((p) => p.id === projectId);
+      groups.push(
+        makeGroup({
+          id: `${projectId}/${stack}`,
+          dimension: 'stack',
+          label: `${project?.name ?? projectId} · ${stack}`,
+          path: project?.path ?? projectId,
+          projectId,
+          stack,
+          units: inProject,
+        }),
+      );
+    }
+  }
+  return groups;
+}
+
+/** 按工程内模块分组（Maven module / 前端 features / Python package）。 */
+function groupByModule(units: CodeUnit[], config: WorkspaceConfig): TaxonomyGroup[] {
+  const groups: TaxonomyGroup[] = [];
+  for (const project of config.projects) {
+    const projectUnits = units.filter((u) => u.projectId === project.id);
+    if (!projectUnits.length) continue;
+
+    const buckets = new Map<string, CodeUnit[]>();
+    for (const unit of projectUnits) {
+      const key = moduleKeyOf(unit.file, project.path);
+      const arr = buckets.get(key) ?? [];
+      arr.push(unit);
+      buckets.set(key, arr);
+    }
+    for (const [key, bucketUnits] of buckets) {
+      groups.push(
+        makeGroup({
+          id: `${project.id}/module/${key}`,
+          dimension: 'module',
+          label: key,
+          path: joinPath(project.path, key),
+          projectId: project.id,
+          stack: bucketUnits[0]?.stack,
+          units: bucketUnits,
+        }),
+      );
+    }
+  }
+  return groups;
+}
+
+/**
+ * ★ 按链路分层分组 —— 技术栈无关。
+ *
+ *   入口层 / 业务层 / 持久层 / 实体层 / 界面层 / 请求层
+ */
+function groupByLayer(units: CodeUnit[], config: WorkspaceConfig): TaxonomyGroup[] {
+  const groups: TaxonomyGroup[] = [];
+  const byProjectLayer = new Map<
+    string,
+    { projectId: string; stack: Stack; layer: string; units: CodeUnit[] }
+  >();
+
+  for (const unit of units) {
+    const layer = detectLayer(unit);
+    if (!layer) continue;
+    const key = `${unit.projectId}/${layer}`;
+    const entry = byProjectLayer.get(key) ?? {
+      projectId: unit.projectId,
+      stack: unit.stack,
+      layer,
+      units: [],
+    };
+    entry.units.push(unit);
+    byProjectLayer.set(key, entry);
+  }
+
+  for (const [key, entry] of byProjectLayer) {
+    const project = config.projects.find((p) => p.id === entry.projectId);
+    groups.push(
+      makeGroup({
+        id: key,
+        dimension: 'layer',
+        label: `${project?.name ?? entry.projectId} · ${entry.layer}`,
+        path: project?.path ?? entry.projectId,
+        projectId: entry.projectId,
+        stack: entry.stack,
+        units: entry.units,
+      }),
+    );
+  }
+  return groups;
+}
+
+/** 按包路径前缀分组。 */
+function groupByPackage(
+  units: CodeUnit[],
+  config: WorkspaceConfig,
+  depth: number,
+): TaxonomyGroup[] {
+  const groups: TaxonomyGroup[] = [];
+  const buckets = new Map<
+    string,
+    { projectId: string; stack: Stack; path: string; units: CodeUnit[] }
+  >();
+
+  for (const unit of units) {
+    const project = config.projects.find((p) => p.id === unit.projectId);
+    const pkg = packagePrefix(unit.file, project?.path ?? '', unit.stack, depth);
+    if (!pkg) continue;
+    const key = `${unit.projectId}/package/${pkg}`;
+    const entry = buckets.get(key) ?? {
+      projectId: unit.projectId,
+      stack: unit.stack,
+      path: pkg,
+      units: [],
+    };
+    entry.units.push(unit);
+    buckets.set(key, entry);
+  }
+
+  for (const [key, entry] of buckets) {
+    const project = config.projects.find((p) => p.id === entry.projectId);
+    groups.push(
+      makeGroup({
+        id: key,
+        dimension: 'package',
+        label: entry.path,
+        path: joinPath(project?.path ?? entry.projectId, entry.path),
+        projectId: entry.projectId,
+        stack: entry.stack,
+        units: entry.units,
+      }),
+    );
+  }
+  return groups;
+}
+
+// ════════════════════════════════════════════════════════════
+// 辅助
+// ════════════════════════════════════════════════════════════
+
+/** 造一个分组（含聚合统计）。 */
+function makeGroup(input: {
+  id: string;
+  dimension: TaxonomyDimension;
+  label: string;
+  path: string;
+  projectId?: string;
+  stack?: Stack;
+  units: CodeUnit[];
+}): TaxonomyGroup {
+  const breakdown: Record<string, number> = {};
+  let routeCount = 0;
+  const tables = new Set<string>();
+  for (const unit of input.units) {
+    breakdown[unit.kind] = (breakdown[unit.kind] ?? 0) + 1;
+    routeCount += unit.routes?.length ?? 0;
+    for (const t of unit.tables ?? []) tables.add(t.key);
+  }
+  return {
+    id: input.id,
+    dimension: input.dimension,
+    label: input.label,
+    path: input.path,
+    projectId: input.projectId,
+    stack: input.stack,
+    unitCount: input.units.length,
+    breakdown,
+    routeCount,
+    tableCount: tables.size,
+    tables: tables.size ? [...tables] : undefined,
+  };
+}
+
+/** 工程根下的第一层目录（Maven module / features）。 */
+function moduleKeyOf(file: string, projectPath: string): string {
+  const rel = stripProject(file, projectPath);
+  const segments = rel.split('/').filter(Boolean);
+  const skip = new Set([
+    'src',
+    'main',
+    'java',
+    'kotlin',
+    'resources',
+    'test',
+    'app',
+    'lib',
+    'server',
+    'client',
+  ]);
+  for (const seg of segments) {
+    if (skip.has(seg.toLowerCase())) continue;
+    return seg;
+  }
+  return segments[0] ?? '(root)';
+}
+
+/** 包路径前缀。 */
+function packagePrefix(file: string, projectPath: string, stack: Stack, depth: number): string {
+  const rel = stripProject(file, projectPath);
+  const segments = rel.split('/').filter(Boolean);
+  const markers: Record<string, string[]> = {
+    java: ['java', 'kotlin'],
+    python: ['python'],
+    vue: ['src', 'app'],
+    react: ['src', 'app'],
+  };
+  const marker = markers[stack] ?? ['src', 'app'];
+  let start = -1;
+  for (let i = 0; i < segments.length - 1; i++) {
+    if (marker.includes(segments[i]!.toLowerCase())) {
+      start = i + 1;
+      break;
+    }
+  }
+  const pkgSegments = start >= 0 ? segments.slice(start) : segments;
+  const dirs = pkgSegments.slice(0, -1);
+  if (!dirs.length) return '';
+  return dirs.slice(0, depth).join('/');
+}
+
+/** 去掉工程路径前缀。 */
+function stripProject(file: string, projectPath: string): string {
+  let rel = file;
+  const prefix = projectPath.replace(/^\.\//, '').replace(/\/$/, '');
+  if (prefix && rel.startsWith(prefix)) rel = rel.slice(prefix.length);
+  return rel.replace(/^\/+/, '');
+}
+
+/** 识别分层。 */
+function detectLayer(unit: CodeUnit): string | undefined {
+  const segments = unit.file.split('/').map((s) => s.toLowerCase());
+  const dict = LAYER_KEYWORDS;
+
+  for (const seg of segments.slice().reverse()) {
+    for (const [layer, keywords] of Object.entries(dict)) {
+      if (keywords.includes(seg)) return layer;
+    }
+  }
+
+  switch (unit.kind) {
+    case 'controller':
+    case 'router':
+      return 'controller';
+    case 'service':
+      return 'service';
+    case 'repository':
+      return 'repository';
+    case 'po':
+      return 'po';
+    case 'request':
+    case 'dto':
+      return 'request';
+    case 'response':
+      return 'response';
+    case 'config':
+      return 'config';
+    case 'view':
+      return 'view';
+    case 'component':
+      return 'component';
+    case 'api':
+      return 'api';
+    case 'store':
+      return 'store';
+    case 'composable':
+      return 'composable';
+    default:
+      return undefined;
+  }
+}
+
+/** 拼路径。 */
+function joinPath(base: string, sub: string): string {
+  if (!base) return sub;
+  if (!sub) return base;
+  return `${base.replace(/\/$/, '')}/${sub.replace(/^\//, '')}`;
+}
+
+/** 查分组。 */
+export function findGroup(taxonomy: TaxonomyIndex, id: string): TaxonomyGroup | undefined {
+  return taxonomy.groups.find((g) => g.id === id);
+}
+
+/** 按维度取分组。 */
+export function groupsByDimension(
+  taxonomy: TaxonomyIndex,
+  dim: TaxonomyDimension,
+): TaxonomyGroup[] {
+  return taxonomy.groups.filter((g) => g.dimension === dim);
+}

@@ -199,15 +199,18 @@ describe('v22 支撑层分组 —— 一个类一组，组内列方法', () => {
 //   它是**层间流动的载体**，不是链路上的一个环节。
 //   前四个是「工程由哪些层构成」（纵向分工），
 //   数据体是「层与层之间传什么」（横向载体）。
-describe('v23 分类顺序 —— 入口、功能、基础、支撑、数据体', () => {
+describe('v23 分类顺序 —— 入口、功能、基础、支撑、未分类、数据体', () => {
   it('分类数组的顺序就是约定的那一条', () => {
     const tree = buildProjectTree({ projectId: 'backend', units: [], entries: [] });
 
+    // ★★★ v25：新增「未分类」，放在支撑层与数据体之间 ——
+    //   它比数据体更需要用户注意力（「这些我们还不知道」）。
     expect(tree.categories.map((c) => c.category)).toEqual([
       'entry',
       'function',
       'foundation',
       'support',
+      'unclassified',
       'data',
     ]);
   });

@@ -49,8 +49,13 @@ export interface Role {
   supportKind?: SupportKind;
 }
 
-/** 单元类别 —— 「这是什么」。 */
-export type Category = 'data' | 'component' | 'support';
+/**
+ * 单元类别 —— 「这是什么」。
+ *
+ * ★ v25：新增 `unclassified` —— 规则判不出层归属的单元。
+ *   「宁缺毋滥」：判不出就进「未分类」目录，等 Agent 二次规划。
+ */
+export type Category = 'data' | 'component' | 'support' | 'unclassified';
 
 /**
  * ★ 链路层 —— 「在链路的哪一格」。

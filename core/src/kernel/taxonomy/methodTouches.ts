@@ -214,16 +214,76 @@ function simpleTypeName(type: string): string {
 }
 
 /**
+ * ★ 数据体种类 —— 「层间流动的数据载体」。
+ *
+ * ★ 与 `roles.ts` 的 `isPureDataCarrier` 保持一致 ——
+ *   同一个语义在两处判定，必须用同一张表，否则会打架。
+ *
+ * ★ v25：新增。用途 —— **数据体不是存储访问**。
+ *   `CollectLogPO` 有 `@TableName`，但它是「表的一行」，
+ *   不是「访问表的那个东西」。
+ */
+const DATA_KINDS: ReadonlySet<CodeUnit['kind']> = new Set([
+  'request',
+  'response',
+  'dto',
+  'vo',
+  'po',
+  'bo',
+]);
+
+/**
  * ★ 这个单元是不是「存储性的」。
  *
- * ★ 判据（与 `touches.ts` 的 `isStorageLike` 一致）：
- *   ① kind='repository'（@Mapper / @Repository 注解）
- *   ② 声明了表（@TableName / XML）
+ * ══════════════════════════════════════════════════════════════
+ * ★★★ v25：**数据载体不是存储访问** ★★★
+ * ══════════════════════════════════════════════════════════════
+ *
+ * ★ 病根（用户原话：「converter 应该不能为功能层而是支撑层」）：
+ *
+ *   旧判据 ② 是「声明了表（@TableName / XML）」——
+ *   而 `CollectLogPO` 恰好有 `@TableName("collect_log")`！
+ *
+ *   于是：
+ *     `CollectLogPO` → `isStorageLike` = true → 被当成「仓储」
+ *     → Converter 的 `toVO(po)` → `held: ['storage']`
+ *     → 「使用基础设施」→ 判成**功能层** ❌
+ *
+ *   ★ 但 PO 是**数据载体** —— 它是「表的一行」，
+ *     **不是访问表的那个东西**。访问表的是 Mapper / Repository。
+ *
+ *   ★ 实证：
+ *     `NoticePO`（@TableName）  → 数据体，不占层
+ *     `NoticeMapper`（@Mapper） → 基础层·存储 ✅
+ *
+ * ★ 所以判据 ② 必须**排除数据体**。
+ *
+ * ★ 保留判据 ② 是为了覆盖**纯 MyBatis XML**（没有 @Mapper 注解的 Mapper）
+ *   —— 那种情况确实只有「声明了表」这一个信号。
+ *
+ * @param unit 目标单元
  */
 function isStorageLike(unit: CodeUnit): boolean {
+  // ★ ① 架构契约 —— @Mapper / @Repository（不可纠正的事实）
   if (unit.kind === 'repository') return true;
+
+  // ★★★ v25：**数据载体排除** —— PO / VO / DTO / Request 不是存储访问 ★★★
+  //
+  //   `kind` 属于数据体种类 → 它是**层间流动的数据载体**，
+  //   它有 `@TableName` 只说明「它对应一张表」，
+  //   不说明「它在访问表」。
+  //
+  //   ★ 为什么用 `kind` 而不是 `role.category`：
+  //     方法级触达发生在**角色修正之前** ——
+  //     那时 `role.category` 可能还是 'support'（未定层）。
+  //     而 `kind` 是**扫描期就定死的**（来自注解），可靠。
+  if (DATA_KINDS.has(unit.kind)) return false;
+  if (unit.role.category === 'data') return false;
+
+  // ★ ② 声明了表（@TableName / XML）—— 覆盖纯 XML Mapper
   if ((unit.tables?.length ?? 0) > 0) return true;
-  // ★ 继承存储契约 —— `extends BaseMapper<X>`
+
+  // ★ ③ 继承存储契约 —— `extends BaseMapper<X>`
   for (const ref of unit.refs ?? []) {
     if (ref.note !== '继承') continue;
     if (/BaseMapper|BaseRepository|BaseDao|CrudRepository|JpaRepository/i.test(ref.target ?? '')) {

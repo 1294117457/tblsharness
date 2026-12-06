@@ -484,6 +484,27 @@ function topOf<T>(scores: Map<T, number>): T | undefined {
 }
 
 /**
+ * ★★★ 数据体种类 —— 「层间流动的数据载体」。
+ *
+ * ★ 与 `roles.ts` 的 `isPureDataCarrier`、
+ *   `methodTouches.ts` 的 `DATA_KINDS` 保持一致 ——
+ *   同一个语义在三处判定，必须用同一张表，否则会打架。
+ */
+const DATA_CARRIER_KINDS: ReadonlySet<CodeUnit['kind']> = new Set([
+  'request',
+  'response',
+  'dto',
+  'vo',
+  'po',
+  'bo',
+]);
+
+/** ★ 这个 kind 是不是数据体种类。 */
+function isDataCarrierKind(kind: CodeUnit['kind']): boolean {
+  return DATA_CARRIER_KINDS.has(kind);
+}
+
+/**
  * ★★★ 把方法级分类应用到单元上 —— 就地写入 `methodRoles` / `roleSummary`，
  *   并用汇总结果**校正**类级 `role`。
  *
@@ -518,6 +539,64 @@ export function applyMethodClassification(
     //   ★ 所以规则是：
     //     fact  → 永远保留（注解是硬事实）
     //     其它  → 用汇总结果覆盖（类级本来就该是方法级的汇总）
+    //
+    // ★★★ v25：**数据体永不覆盖** ★★★
+    //
+    //   ★ 问题（用户原话：「未分类/支撑层不要乱分类」）：
+    //     `CollectLogPO`（kind='po'）/ `CollectLogVO`（kind='response'）
+    //     扫描期已经判成 `data`（数据体，不占层）。
+    //
+    //     但它们的方法全是 getter/setter ——
+    //     方法级判成「零外部依赖（纯计算）」→ 支撑层·util
+    //     → 汇总把类级 role 覆盖成 `support/util` ❌
+    //
+    //   ★ 为什么这是错的：
+    //     PO / VO / DTO 是**层间流动的数据载体**，
+    //     它们**不占层**，更不是「支撑层」。
+    //     判成支撑层会让画布上多出一堆假节点。
+    //
+    //   ★ 而且这是**语义倒退**：扫描期的 `data` 判定比方法汇总更可靠 ——
+    //     方法汇总看不出「这个类整体是数据载体」，只看单个方法。
+    //
+    //   ★ 与 `roles.ts` 的 `isPureDataCarrier` 一致 ——
+    //     同一个语义在两处判定，必须一致。
+    if (isDataCarrierKind(unit.kind)) {
+      continue;
+    }
+
+    // ══════════════════════════════════════════════════════════
+    // ★★★ v25：**纯支撑层的汇总，不能给「本来没结论」的类下结论** ★★★
+    // ══════════════════════════════════════════════════════════
+    //
+    //   ★ 问题：
+    //     一个什么线索都没有的类（没注解、没调用者、没资源），
+    //     它的方法全是「零外部依赖」→ 汇总判成 `support/util`
+    //     → 类被「扶正」成支撑层。
+    //
+    //   ★ 为什么这是错的：
+    //     「这个方法不依赖任何人」只能说明**这个方法**是纯计算，
+    //     说明不了**这个类**是工具类。
+    //
+    //     真正判它为工具类的证据是**类级**的：
+    //       · 名字像工具（`*Util` / `*Converter`）
+    //       · 注解声明了它（`@Component` + 无业务）
+    //       · 方法是 static 的（Java 工具类的典型形态）
+    //
+    //   ★ 「宁缺毋滥」：
+    //     没有类级证据 → 保持没结论 → 后面 `settleUnclassified` 归入未分类，
+    //     等 Agent 二次规划。而不是塞进支撑层冒充确定。
+    //
+    //   ★ 只挡「纯支撑层」——
+    //     入口 / 功能 / 基础的汇总**是**有意义的（方法真的在那一层干活的）。
+    if (
+      classRole.category === 'support' &&
+      !classRole.layer &&
+      unit.role.category === 'support' &&
+      unit.role.supportKind === 'unknown'
+    ) {
+      continue;
+    }
+
     if (unit.role.roleSource !== 'fact' && classRole.roleSource !== 'guess') {
       if (!sameRole(unit.role, classRole)) {
         unit.role = classRole;

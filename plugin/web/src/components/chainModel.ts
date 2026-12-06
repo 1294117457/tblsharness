@@ -274,6 +274,8 @@ export function edgeIndex(edges: ChainEdge[]): {
 export function roleClass(r: Role): string {
   if (r.layer) return r.layer;
   if (r.category === 'data') return 'data';
+  // ★★★ v25：未分类有自己的 CSS 类 —— 让用户一眼看出「这是待定的」
+  if (r.category === 'unclassified') return 'unclassified';
   return 'unknown';
 }
 
@@ -303,6 +305,8 @@ export function roleLabel(r: Role): string {
   }
   if (r.layer) return layerLabel(r.layer);
   if (r.category === 'data') return '数据结构';
+  // ★★★ v25：未分类 —— 明确说「未分类」，而不是含糊的「待定」
+  if (r.category === 'unclassified') return '未分类';
   return '待定';
 }
 

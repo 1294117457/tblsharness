@@ -27,6 +27,7 @@ import { buildChains } from '../taxonomy/chains.js';
 import { buildMethodEdges } from '../taxonomy/methodEdges.js';
 import { applyRoleRefinement } from '../taxonomy/roles.js';
 import { classifyMethods, applyMethodClassification } from '../taxonomy/methodRoles.js';
+import { settleUnclassified } from '../taxonomy/unclassified.js';
 import { createProfileContext } from '../taxonomy/profiles/index.js';
 import { mergeInterfaceImpls } from '../taxonomy/implMerge.js';
 import { foldImplsIntoInterfaces, redirectEntryOwners } from '../taxonomy/implFold.js';
@@ -516,6 +517,19 @@ export async function scanWorkspace(
     index: buildMethodTypeIndex(allUnits),
   });
   applyMethodClassification(allUnits, methodRoles);
+
+  // ══════════════════════════════════════════════════════════
+  // ★★★ v25：**未分类结算** —— 判不出的进「未分类」目录
+  // ══════════════════════════════════════════════════════════
+  //
+  //   ★ 必须在**所有判定路径之后**：
+  //     ① 扫描期（注解 / 名称）
+  //     ② 修正期（拓扑：`refineRoles`）
+  //     ③ 汇总期（方法投票：`applyMethodClassification`）
+  //
+  //   ★ 三条路径都没结论的，才是真的判不出来 ——
+  //     「宁缺毋滥」：不猜。
+  settleUnclassified(allUnits);
 
   // ── 链路（Chain）──
   //

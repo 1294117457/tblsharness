@@ -61,7 +61,7 @@ import type { CodeUnit, Entry, Role } from '../api/types';
  */
 
 /**
- * ★ 五大分类。
+ * ★ 六大分类。
  *
  * ══════════════════════════════════════════════════════════════
  * ★ v10：3 个链路层 + 2 个横切域
@@ -83,8 +83,28 @@ import type { CodeUnit, Entry, Role } from '../api/types';
  *
  *   ★ 现在它有自己的位置：既不属于三个链路层中的任何一层，
  *     又确实是工程的一部分 —— 独立成目录最诚实。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★ v25：新增 **未分类**
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   ★ 为什么需要：
+ *     用户原话「如果有存在可能分类不准的，不应该随意分类，
+ *       而是增加一个未分类目录，专门收纳分类规则无法分类的对象或者类等、
+ *       后续让 agent 来分类划分而不是乱分类，宁缺毋滥」
+ *
+ *   ★ 它是**诚实的空位**：
+ *     前面五个目录是「我们确定知道的」，
+ *     未分类是「我们不知道的」——
+ *     把「不知道」显式呈现，比塞进某个目录更有价值。
  */
-export type TreeCategory = 'entry' | 'function' | 'foundation' | 'data' | 'support';
+export type TreeCategory =
+  | 'entry'
+  | 'function'
+  | 'foundation'
+  | 'data'
+  | 'support'
+  | 'unclassified';
 
 /**
  * ★ 分类的显示名与顺序。
@@ -98,6 +118,14 @@ export type TreeCategory = 'entry' | 'function' | 'foundation' | 'data' | 'suppo
  *     前四个分类是「工程由哪些层构成」（纵向的分工），
  *     数据体是「层与层之间传什么」（横向的载体）——
  *     放在最后才符合「先看骨架、再看数据」的阅读顺序。
+ *
+ * ★★★ v25：**未分类放在数据体之前** ★★★
+ *
+ *   ★ 为什么它排在数据体前面：
+ *     数据体是「已知的、确定的」——
+ *     PO/VO/DTO 我们很清楚它们是什么。
+ *     未分类是「不确定的、需要人来定」——
+ *     它更需要用户的注意力。
  *
  *   ★ 这张表是**顺序的唯一事实源** ——
  *     `buildProjectTree` 的分类数组按它生成，
@@ -132,6 +160,12 @@ export const CATEGORY_META: {
     label: '支撑层',
     hint: '横切支撑 —— 工具类 / 配置 / 公共组件',
     icon: '⬚',
+  },
+  {
+    category: 'unclassified',
+    label: '未分类',
+    hint: '规则判不出层归属 —— 等 Agent 结合工程设计二次规划',
+    icon: '?',
   },
   {
     category: 'data',
@@ -329,6 +363,23 @@ export function buildProjectTree(options: BuildTreeOptions): ProjectTree {
     (u) => u.role.category === 'support' && !u.role.layer && !isMergedImpl(u),
   );
 
+  // ══════════════════════════════════════════════════════════
+  // ★★★ v25：**未分类** —— 规则判不出层归属的单元
+  // ══════════════════════════════════════════════════════════
+  //
+  //   ★ 为什么单独一个目录：
+  //     用户原话「宁缺毋滥」——
+  //     判不出的单元**不该被塞进任何一个已有分类**，
+  //     它们应该诚实地待在一个「待定」目录里，
+  //     等 Agent 结合工程设计 + 人类意图二次规划。
+  //
+  //   ★ 它在树上是**可见的**（不是隐藏）：
+  //     「这个工程里有个东西，但我们不知道它在哪一层」——
+  //     这个信息本身对用户有价值。
+  const unclassifiedUnits = units.filter(
+    (u) => u.role.category === 'unclassified' && !isMergedImpl(u),
+  );
+
   // ── 表 ──
   const tableKeys = new Set<string>();
   for (const u of units) {
@@ -470,6 +521,11 @@ export function buildProjectTree(options: BuildTreeOptions): ProjectTree {
   const supportGroups = groupByUnit(supportUnits, 'support');
 
   // ══════════════════════════════════════════════════════════
+  // ⑤ 未分类 —— 按单元分组（等 Agent 二次规划）
+  // ══════════════════════════════════════════════════════════
+  const unclassifiedGroups = groupByUnit(unclassifiedUnits, 'unclassified');
+
+  // ══════════════════════════════════════════════════════════
   // ④ 数据体 —— 按归属者分组，附带表
   // ══════════════════════════════════════════════════════════
   const dataGroups = groupByOwner(dataUnits, ownersOf, unitById, poToTable);
@@ -505,6 +561,7 @@ export function buildProjectTree(options: BuildTreeOptions): ProjectTree {
     ['function', functionGroups],
     ['foundation', foundationGroups],
     ['support', supportGroups],
+    ['unclassified', unclassifiedGroups],
     ['data', dataGroups],
   ]);
   const countOf = new Map<TreeCategory, number>([
@@ -512,6 +569,7 @@ export function buildProjectTree(options: BuildTreeOptions): ProjectTree {
     ['function', functionUnits.length],
     ['foundation', foundationUnits.length],
     ['support', supportUnits.length],
+    ['unclassified', unclassifiedUnits.length],
     // ★ 数据体的计数 = 数据体单元 + 表（表归在数据体下）
     ['data', dataUnits.length + tableItems.length],
   ]);
@@ -940,6 +998,8 @@ function groupByOwner(
     if (u.role.layer === 'function') return '功能层';
     if (u.role.layer === 'foundation') return '基础层';
     if (u.role.category === 'support') return '支撑层';
+    // ★★★ v25：未分类 —— 明确标注，不含糊
+    if (u.role.category === 'unclassified') return '未分类';
     return '数据体';
   };
 

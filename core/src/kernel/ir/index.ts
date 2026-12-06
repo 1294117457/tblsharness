@@ -108,7 +108,36 @@ export type Category =
   /** 实现单元 —— Controller / Service / Mapper / Component（占层） */
   | 'component'
   /** 横切单元 —— Util / Config / Cache / MQ（占层或作周边） */
-  | 'support';
+  | 'support'
+  /**
+   * ★★★ v25：**未分类** —— 规则判不出层归属的单元。
+   *
+   * ══════════════════════════════════════════════════════════════
+   * ★ 为什么要有这一类（用户原话）
+   * ══════════════════════════════════════════════════════════════
+   *
+   *   「如果有存在可能分类不准的，不应该随意分类，
+   *     而是增加一个未分类目录，专门收纳分类规则无法分类的对象或者类等、
+   *     后续让 agent 来分类划分而不是乱分类，宁缺毋滥」
+   *
+   * ══════════════════════════════════════════════════════════════
+   * ★ 核心原则：**宁缺毋滥**
+   * ══════════════════════════════════════════════════════════════
+   *
+   *   ★ 为什么「猜一个错的」比「不判」更糟：
+   *     错的分类会**沉淀进事实层** ——
+   *     它会出现在链路上、出现在画布上、出现在 Agent 的上下文里，
+   *     影响下游的每一个判断，而且**没人知道它是错的**。
+   *
+   *     不判 → 它进「未分类」目录 → Agent 结合工程设计 + 人类意图二次规划。
+   *
+   * ★ 与 `support/unknown` 的区别：
+   *   `support/unknown` 是**判定过程**的中间态（还没定层）；
+   *   `unclassified` 是**判定结束后的最终结论**（确实定不了）。
+   *
+   * ★ 它没有 layer —— 因为「说不清在哪一层」正是它的定义。
+   */
+  | 'unclassified';
 
 /**
  * ★★★ 链路层 —— 「在链路的哪一格」。
@@ -243,7 +272,8 @@ export type FoundationKind = 'storage' | 'cache' | 'mq' | 'remote' | 'sdk';
 export function role(layer: Layer, source?: RoleSource): Role;
 export function role(category: Category, source?: RoleSource): Role;
 export function role(spec: Layer | Category, source?: RoleSource): Role {
-  if (spec === 'data' || spec === 'support' || spec === 'component') {
+  // ★★★ v25：`unclassified` 是**类别**，不是层 —— 它没有 layer。
+  if (spec === 'data' || spec === 'support' || spec === 'component' || spec === 'unclassified') {
     return source ? { category: spec, roleSource: source } : { category: spec };
   }
   return source
@@ -302,6 +332,40 @@ export function isFoundation(r: Role | undefined): boolean {
  */
 export function isData(r: Role | undefined): boolean {
   return r?.category === 'data';
+}
+
+/**
+ * ★★★ v25：**未分类角色** —— 「规则判不出层归属」。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★ 什么时候用
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   分类引擎把所有规则跑完之后，如果**仍然**没有结论 ——
+ *   那就是「确实判不出来」，而不是「还没判」。
+ *
+ *   ★ 核心原则：**宁缺毋滥**
+ *     猜一个错的，比不判更糟：
+ *     错的会沉淀进事实层，越积越乱。
+ *
+ *   ★ 它会被送到「未分类」目录，等 Agent 结合
+ *     工程设计 + 人类意图做二次规划。
+ *
+ * @param source 来源标记（默认 'guess' —— 它就是「兜底」的结论）
+ */
+export function unclassifiedRole(source: RoleSource = 'guess'): Role {
+  return { category: 'unclassified', roleSource: source };
+}
+
+/**
+ * ★★★ v25：判断一个角色是「未分类」。
+ *
+ * ★ 与 `isUnresolved` 的区别：
+ *   `isUnresolved` —— 判定**过程**的中间态（support/unknown，还能被 refineRoles 改）
+ *   `isUnclassified` —— 判定**结束后的结论**（真的定不了，进未分类目录）
+ */
+export function isUnclassified(r: Role | undefined): boolean {
+  return r?.category === 'unclassified';
 }
 
 /**

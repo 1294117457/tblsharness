@@ -313,6 +313,74 @@ export function displayName(unit: CodeUnit): string {
 }
 
 /**
+ * ★★★ v27：**入口框冗余判定** —— 「承载单元已有节点就别再立入口框」。
+ *
+ * ═══════════════════════════════════════════════════════════════════════
+ * ★ 为什么要有这个
+ *
+ *   用户的原话（v27）：
+ *     「实际只需要显示 `rc-node rc-layer-entry method`，
+ *       而 `rc-node rc-layer-entry entry` 这个去掉就好了」
+ *
+ *   ★ 画布上「入口框（路由串）」和「承载它的 Controller 方法框」
+ *     说的是**同一件事** ——「这个接口由这个方法实现」。
+ *     两个框挤在入口层同一列，是纯粹的冗余。
+ *
+ *   ★ 路由信息**不丢** —— v19 已经把路由串并进方法框的 `sub`：
+ *
+ *       `routeOf` 索引 → 方法节点的 `sub: routes.join('  ·  ')`
+ *
+ * ═══════════════════════════════════════════════════════════════════════
+ * ★ 判据
+ *
+ *   入口的**承载单元**（`entry.ownerUnitId`）在画布上已经有节点 → 入口框冗余。
+ *
+ *   ★ 为什么用「有没有节点」而不是「中心方法是不是这个 handler」：
+ *
+ *     v19 的判据是「中心方法 == 这个入口的 handler」——
+ *       只在「选入口层方法」时才命中。
+ *       选功能层/持久层方法时，上游的 `Controller#list` 是**另一个**方法，
+ *       老判据不命中 → 多出入口框 ❌
+ *
+ *     v27 换成「承载单元有没有节点」——
+ *       入口层 / 功能层 / 持久层**三种视角统一** ✅
+ *
+ *   ★ 唯一例外：**入口中心模式**（用户主动点了某个接口）。
+ *     那时入口框是**中心**，是唯一承载路由串的地方 —— 必须保留。
+ */
+export function isRedundantEntryNode(
+  nodes: Iterable<RelationNode>,
+  entry: Entry,
+  opts: { entryCenter?: unknown } = {},
+): boolean {
+  // ★ 入口中心模式 —— 入口框是中心，不算冗余
+  if (opts.entryCenter) return false;
+
+  const ownerUnitId = entry.ownerUnitId;
+  if (!ownerUnitId) return false;
+
+  for (const n of nodes) {
+    if (n.kind !== 'method' && n.kind !== 'unit') continue;
+    // ★ 方法节点的 id 是 `<unitId>#<method>` —— 要取前缀
+    const nodeUnitId = n.kind === 'method' ? methodUnitIdOf(n.id) : n.id;
+    // ★ 承载单元**已经有节点** → 入口框冗余
+    if (nodeUnitId === ownerUnitId) return true;
+  }
+  return false;
+}
+
+/**
+ * ★ 方法 id → 所属单元 id —— `PoolService#list` → `PoolService`。
+ *
+ *   方法 id 的格式是 `<unitId>#<method>`（可能带 `@arity`），
+ *   而 `unitId` 本身不含 `#` —— 取**最后一个** `#` 之前的部分。
+ */
+function methodUnitIdOf(methodId: string): string {
+  const idx = methodId.lastIndexOf('#');
+  return idx < 0 ? methodId : methodId.slice(0, idx);
+}
+
+/**
  * ★ 解析中心节点所需的上下文。
  */
 export interface CenterContext {

@@ -161,7 +161,37 @@ export function computeMethodTouches(
     //
     //   ★ 判据：目标单元**占层**（entry/function/foundation）
     //     且不是自己 —— 调自己不算跨单元依赖。
-    if (target.id !== unit.id && target.role.layer) {
+    //
+    //   ★★★ v27：**基础层不算「业务单元」** ★★★
+    //
+    //   ★ 病根（用户原话：「converter 应该不能为功能层而是支撑层」）：
+    //     `CollectorCatalog`（@Component，在 `service/support/` 包里）
+    //     只是包了一层远程调用 + 异常兜底 —— 它是**支撑层**的横切能力。
+    //
+    //     但它调 `CollectorClient`（基础层·远程）→
+    //       旧判据：目标占层 → `domain = true`
+    //       → 规则 ③「碰了别的业务单元（编排者）」→ 判成**功能层** ❌
+    //
+    //   ★ 为什么这是错的：
+    //     `domain` 的原意是「在**编排别人的业务逻辑**」——
+    //     业务逻辑住在**功能层**（Service）和**入口层**（Controller）。
+    //     基础层是**基础设施**（存储 / 远程 / 缓存）——
+    //     「用基础设施」是**使用**关系，不是**编排业务**关系。
+    //
+    //     ★ 实证：
+    //       `CollectorCatalog` → 调 `CollectorClient`（基础层）→ 支撑层 ✅
+    //       `CollectLogService` → 调 `CollectLogMapper`（基础层）
+    //                          → 但它有 `@Service`（事实）→ 功能层 ✅
+    //       `StockAnalysisService` → 调另一个 `*Service`（功能层）
+    //                                → 功能层 ✅
+    //
+    //   ★ 所以：只有调到**入口层/功能层**才算 domain；
+    //     调到基础层 → 由规则 ④「使用基础设施」处理（held → 功能层）。
+    if (
+      target.id !== unit.id &&
+      target.role.layer &&
+      (target.role.layer === 'entry' || target.role.layer === 'function')
+    ) {
       domain = true;
       evidence.push(`接收者 ${receiver} → 业务单元 ${target.role.layer}`);
     }

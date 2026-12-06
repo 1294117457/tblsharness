@@ -175,9 +175,17 @@ describe('buildRelations —— 以代码单元为中心', () => {
 
   it('★ 往上能找到入口（基础层 → 链路 → 入口）', () => {
     const v = buildRelations('p:java:com.x.PoolMapper', opts)!;
-    expect(v.entries.length).toBe(1);
-    expect(v.entries[0]!.label).toBe('GET /api/pools');
-    expect(v.entries[0]!.kind).toBe('entry');
+    // ★★★ v27：入口框**不立**了 ★★★
+    //   承载它的 Controller 已经在链路里 —— 入口框是冗余的。
+    expect(v.entries).toHaveLength(0);
+
+    // ★ 但入口层**在** —— 承载它的 Controller 框就是入口层的样子
+    const ctrl = v.nodes.find((n) => n.id === 'p:java:com.x.PoolController');
+    expect(ctrl).toBeDefined();
+    expect(ctrl!.layer).toBe('entry');
+
+    // ★ 路由串落在它的副标题上 —— 信息没丢
+    expect(ctrl!.sub).toContain('GET /api/pools');
   });
 
   it('★ 往下能找到表', () => {
@@ -750,8 +758,11 @@ describe('buildRelations —— 表 id 的两种形态', () => {
     // ★ 链路上的单元都在
     expect(ids).toContain('p:java:com.x.PoolService');
     expect(ids).toContain('p:java:com.x.PoolMapper');
-    // ★ 入口也在
-    expect(ids).toContain('entry:e1');
+    // ★★★ v27：入口框**不立**了 —— 承载它的 Controller 类框已在链路里 ★★★
+    //   入口层由 Controller 的框承载，路由串在它的副标题上。
+    expect(ids).not.toContain('entry:e1');
+    // ★ 入口层的 Controller 在（它就是入口层的样子）
+    expect(ids).toContain('p:java:com.x.PoolController');
     // ★ 分组里能看到各层
     const layers = v.groups.map((g) => g.layer);
     expect(layers).toContain('entry');

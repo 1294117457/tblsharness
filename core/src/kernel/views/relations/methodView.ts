@@ -8,6 +8,7 @@ import type { RelationDetail } from './detail.js';
 import { buildMethodMounts } from './mounts.js';
 import { buildMethodPath, methodRefsOf, parseMethodId } from './methodPath.js';
 import type { MethodPath } from './methodPath.js';
+import { isRedundantEntryNode } from './common.js';
 import { classifyMethodKind, type MethodKindContext } from '../../taxonomy/helper.js';
 
 /**
@@ -355,14 +356,32 @@ export function buildMethodView(options: BuildMethodViewOptions): RelationView |
   //     ③ 用户选的就是「这个方法」—— 他要的是**方法级**的链路，
   //        入口框在 depth 1，会把方法框往下挤一层。
   //
-  //   ★★ 判据 ★★
-  //     「路径上的这个 handler 方法 **就是中心方法**」→
-  //       它已经是中心框了，不需要再套一个入口框。
+  //   ★★ 判据 ★★（v27 改判据）
+  //     「这个入口的**承载单元**在画布上有没有方法框」→
+  //       有 → 入口框是冗余的，不建。
   //
-  //     ★ 但**其它**路径上的方法若是某个接口的 handler，
-  //       那个入口框**仍然要保留** ——
-  //       那是「上游还有别的入口调到了你」的信息，有价值。
-  const centerMethodName = parseMethodId(centerMethodId)?.name;
+  //   ★ v27 为什么改判据：
+  //     v19 的判据是「路径上的这个 handler 方法 **就是中心方法**」，
+  //     于是只在「选入口层方法」时才跳过。
+  //
+  //     ★ 用户新诉求（v27）：
+  //       「我从入口层选择某个方法也不会有多余 entry 框，
+  //         就是持久层和功能层」——
+  //       选功能层/持久层方法时，上游的 `Controller#list` 是**另一个**方法，
+  //       老判据不命中 → 画布上多出「GET /api/pools」入口框，
+  //       和入口层的 Controller 方法框**挤在同一列**，
+  //       两个框说的是**同一件事** —— 「这个接口由这个方法实现」。
+  //
+  //     ★ 新判据：只要**承载单元已有方法框**，入口框就冗余。
+  //       ① 选入口层方法   → 承载单元 = 中心所在单元 → 跳过 ✅
+  //       ② 选功能层方法   → 承载单元（Controller）在链路上有方法框 → 跳过 ✅
+  //       ③ 选持久层方法   → 同上 → 跳过 ✅
+  //
+  //   ★ 路由信息不丢 —— v19 已把路由串并进方法框的 `sub`。
+  //
+  //   ★ 但**其它**路径上的方法若是某个接口的 handler，
+  //     而它的承载单元**没有**方法框（罕见：handler 不在路径上），
+  //     那个入口框**仍然要保留** —— 那是唯一能看到路由的地方。
 
   for (const entry of entries) {
     if (!entry.ownerUnitId || !entry.handler) continue;
@@ -375,20 +394,16 @@ export function buildMethodView(options: BuildMethodViewOptions): RelationView |
     const handlerMethodId = findNodeByUnitAndName(nodes, entry.ownerUnitId, entry.handler);
     if (!handlerMethodId) continue;
 
-    // ★★★ v19：中心方法本身就是这个接口的 handler → **跳过入口框** ★★★
+    // ★★★ v27：承载单元已有节点 → **跳过入口框** ★★★
     //
-    //   ★ 两个条件都要满足：
-    //     ① **同一个单元** —— 不同单元的同名方法是两回事
-    //     ② **同一个方法名** —— 路径上的 id 可能带 arity（`#list@2`），
-    //        中心 id 是可读的（`#list`），比**方法名**才靠谱
-    const handlerName = parseMethodId(handlerMethodId)?.name;
-    const centerUnitId = parseMethodId(centerMethodId)?.unitId;
-    if (
-      !entryCenter &&
-      centerUnitId === entry.ownerUnitId &&
-      (handlerMethodId === centerMethodId ||
-        (centerMethodName !== undefined && centerMethodName === handlerName))
-    ) {
+    //   ★ 判据换成「承载单元有没有节点」——
+    //     而不是「中心方法是不是这个 handler」。
+    //
+    //   ★ 这样三种视角统一：
+    //     入口层 / 功能层 / 持久层 —— 都不再出现多余的入口框。
+    //
+    //   ★ 路由串不丢 —— v19 已把它并进方法框的 `sub`。
+    if (isRedundantEntryNode(nodes.values(), entry, { entryCenter })) {
       continue;
     }
 

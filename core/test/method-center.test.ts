@@ -386,43 +386,54 @@ describe('★ v16 双向遍历 —— 上游入口也要能看到', () => {
 //   上游遍历虽然走到了 `PoolController#list`，但入口框从没接进来。
 
 describe('★ v17 上游入口 —— 选功能层/基础层也要看到入口', () => {
-  it('★ 选**功能层方法** —— 入口节点要接进来', () => {
+  it('★ 选**功能层方法** —— 入口层的方法框在（但**没有**独立入口框）', () => {
     const v = buildRelations(`${SVC}#list`, opts)!;
     // ★ 上游的 Controller 方法在
     expect(v.nodes.map((n) => n.id)).toContain(`${CTRL}#list`);
-    // ★ ★ 入口节点也必须在
-    expect(v.entries.length).toBe(1);
-    expect(v.entries[0]!.id).toBe('entry:e-pools');
-    expect(v.entries[0]!.label).toBe('GET /api/pools');
+
+    // ★★★ v27：不再有独立的 `entry:<id>` 入口框 ★★★
+    //   入口框和承载它的 Controller 方法框说的是同一件事。
+    expect(v.entries).toHaveLength(0);
+    expect(v.nodes.some((n) => n.kind === 'entry')).toBe(false);
+    expect(v.nodes.some((n) => n.id.startsWith('entry:'))).toBe(false);
+
+    // ★ 但**路由串**并进了入口层方法框的副标题 —— 信息没丢
+    const ctrl = v.nodes.find((n) => n.id === `${CTRL}#list`)!;
+    expect(ctrl.sub).toContain('GET /api/pools');
   });
 
-  it('★ 选**基础层方法** —— 入口节点也要接进来', () => {
+  it('★ 选**基础层方法** —— 完整链路在，也没有独立入口框', () => {
     const v = buildRelations(`${MEMBER_MAPPER}#selectMemberCounts`, opts)!;
     // ★ 完整链路：Mapper ← Service ← Controller
     const ids = v.nodes.map((n) => n.id);
     expect(ids).toContain(`${SVC}#memberCounts`);
     expect(ids).toContain(`${SVC}#list`);
     expect(ids).toContain(`${CTRL}#list`);
-    // ★ ★ 入口节点在
-    expect(v.entries.length).toBe(1);
-    expect(v.entries[0]!.id).toBe('entry:e-pools');
+
+    // ★★★ v27：入口框被去掉了 ★★★
+    expect(v.entries).toHaveLength(0);
+    expect(v.nodes.some((n) => n.kind === 'entry')).toBe(false);
+
+    // ★ 路由串在入口层方法框的副标题上
+    const ctrl = v.nodes.find((n) => n.id === `${CTRL}#list`)!;
+    expect(ctrl.sub).toContain('GET /api/pools');
   });
 
-  it('★ 入口边要连到**真正的 handler 方法**（不是中心）', () => {
+  it('★ 入口层方法框和它下游的边**都连着**（链路没断）', () => {
     const v = buildRelations(`${SVC}#list`, opts)!;
+    // ★ Controller#list → Service#list 的边还在
     const edge = v.edges.find(
-      (e) => e.from === 'entry:e-pools' && e.to === `${CTRL}#list`,
+      (e) => e.from === `${CTRL}#list` && e.to === `${SVC}#list`,
     );
     expect(edge).toBeDefined();
-    expect(edge!.kind).toBe('http');
-    expect(edge!.direction).toBe('in');
-    expect(edge!.via).toBe('/api/pools');
+    expect(edge!.kind).toBe('code');
+    expect(edge!.direction).toBe('out');
   });
 
-  it('★ 选**基础层方法** —— 入口边同样连到 Controller 的 handler', () => {
+  it('★ 选**基础层方法** —— 上游的边同样连着', () => {
     const v = buildRelations(`${MEMBER_MAPPER}#selectMemberCounts`, opts)!;
     const edge = v.edges.find(
-      (e) => e.from === 'entry:e-pools' && e.to === `${CTRL}#list`,
+      (e) => e.from === `${CTRL}#list` && e.to === `${SVC}#list`,
     );
     expect(edge).toBeDefined();
   });
@@ -483,9 +494,10 @@ describe('★ v17 上游入口 —— 选功能层/基础层也要看到入口',
       },
     ];
     const v = buildRelations(`${SVC}#list`, { ...opts, units: units2, entries: entries2 })!;
-    // ★ 只有链路上的那个入口
-    expect(v.entries.length).toBe(1);
-    expect(v.entries[0]!.id).toBe('entry:e-pools');
+    // ★ v27：入口框一律不立 —— 链路上那个、链路外的那个都没有
+    expect(v.entries).toHaveLength(0);
+    // ★ 链路外的 Controller 不该出现在画布上
+    expect(v.nodes.map((n) => n.id)).not.toContain(`${OTHER_CTRL}#other`);
   });
 });
 

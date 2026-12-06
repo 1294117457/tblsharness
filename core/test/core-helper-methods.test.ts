@@ -92,7 +92,9 @@ const units: CodeUnit[] = [
     },
   ]),
   // ── 功能层 —— 2 个核心方法 + 4 个 private 辅助方法 ──
-  mkUnit(SVC, role('function'), 'service', [
+  //   ★ roleSource='fact' —— 真实扫描里 `@Service` 就是**注解事实**
+  //     （`roleOfClass` → 规则包 → `role('function', 'fact')`）。
+  mkUnit(SVC, role('function', 'fact'), 'service', [
     {
       name: 'listBars',
       params: [],

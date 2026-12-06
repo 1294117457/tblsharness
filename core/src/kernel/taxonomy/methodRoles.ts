@@ -282,18 +282,94 @@ function classifyMethod(
   const direct = touches.direct ?? [];
   const directKinds = direct.length;
 
-  // ★ 架构契约单元（Mapper / Repository）—— 它的方法天然是基础层
+  // ★★★ v27：**类级的层位事实** —— 注解说这个类在哪层 ★★★
   //
-  //   `NoticeMapper.selectById()` → 直接访问存储 → 基础层·存储
-  //   ★ 这是**类级**的架构事实（见设计文档「架构契约」），
-  //     应用到它的每一个方法上。
-  if (isArchitecturalContract(unit)) {
+  //   ★ 为什么需要这条：
+  //     一个 `@Service` 的类，它的所有方法**都属于功能层** ——
+  //     即使某个方法只调了个 Mapper（不碰别的 Service）。
+  //     那是**注解事实**，比拓扑推断强。
+  //
+  //   ★ 实证（Attribution_Analysis）：
+  //     `QuantConfigService`（@Service）→ 类级事实 = 功能层 ✅
+  //       · `listBars` 调远程客户端 → 功能层 ✅
+  //       · `listRows`（private helper）→ 辅助方法，不投票 ✅
+  //
+  //   ★ 为什么排除支撑层的事实：
+  //     `@Component` + `supportKind: 'util'` 的类里，
+  //     可能混着「真正在干活」的方法（比如 `@Component` 的 Service）。
+  //     支撑层不锁方法 —— 只有**占层**的事实才锁。
+  //
+  //   ★ 为什么排除入口层：
+  //     入口层的方法级判定靠**方法注解**（规则 ①-b）更准 ——
+  //     一个 `@RestController` 里的私有校验方法**不是**入口。
+  //     所以入口层走 ①-b，不走这条。
+  //
+  //   ★ 只认 `fact` —— `name` 来源的层位可以被拓扑纠正，
+  //     不能反过来锁死方法。
+  //
+  //   ★★★ v27：**辅助方法不被锁** ★★★
+  //
+  //   ★ 为什么：
+  //     一个 `@Service` 类里的 private 转换方法（`toVO` / `blankToNull`）
+  //     其实是**支撑层**的纯计算 —— 它不表达「这个类在做什么」。
+  //     类是干什么的，由**对外契约**（核心方法）决定。
+  //
+  //   ★ 实证：
+  //     `AttributionBoardServiceImpl`（@Service）
+  //       · `stocks`（public）  → 功能层 ✅
+  //       · `toVO`（private）   → 支撑层·util ✅
+  if (
+    unit.role.roleSource === 'fact' &&
+    unit.role.layer &&
+    unit.role.layer !== 'entry' &&
+    // ★ 辅助方法（语法级 private）走下面的规则自己判
+    !isSyntaxHelper(method)
+  ) {
     return {
-      layer: 'foundation',
-      foundationKind: 'storage',
+      layer: unit.role.layer,
+      foundationKind: unit.role.foundationKind,
+      supportKind: unit.role.supportKind,
       roleSource: 'fact',
       state: 'resolved',
-      evidence: ['架构契约（仓储）：访问存储是它的职责', ...evidence],
+      evidence: [`类级注解事实：${unit.role.layer}`, ...evidence],
+    };
+  }
+
+  // ★ 架构契约单元（Mapper / Repository / FeignClient）—— 它的方法天然是基础层
+  //
+  //   `NoticeMapper.selectById()`    → 直接访问存储 → 基础层·存储
+  //   `CollectorClient.services()`   → 对外发 HTTP   → 基础层·远程
+  //   ★ 这是**类级**的架构事实（见设计文档「架构契约」），
+  //     应用到它的每一个方法上。
+  //
+  //   ★★★ v27：**出站客户端也是架构契约** ★★★
+  //
+  //   ★ 病根（用户原话：「client 不应该为入口层而是基础层」）：
+  //     `CollectorClient` 的类级 role 是 `foundation/remote`（`@FeignClient` 事实），
+  //     但它的方法被下面的规则 ④ 判成了 `function` ——
+  //       `held: ['remote']` → 「在用基础层，非封装」→ 功能层 ❌
+  //
+  //   ★ 为什么这是错的：
+  //     Feign 客户端**本身就是**那个远程资源。
+  //     它不是「在用」远程 —— 它**是**远程访问的封装者。
+  //     和 Mapper 一样：它是**封装方**，不是**使用方**。
+  //
+  //   ★ 实证：
+  //     `NoticeMapper.selectById()`      → 基础层·存储 ✅（kind='repository'）
+  //     `CollectorClient.services()`     → 基础层·远程 ✅（应同上）
+  const contract = architecturalContractKind(unit);
+  if (contract) {
+    return {
+      layer: 'foundation',
+      foundationKind: contract,
+      roleSource: 'fact',
+      state: 'resolved',
+      evidence: [
+        contract === 'storage'
+          ? '架构契约（仓储）：访问存储是它的职责'
+          : '架构契约（出站客户端）：对外调用是它的职责',
+        ...evidence,
+      ],
     };
   }
 
@@ -425,18 +501,43 @@ function classifyMethod(
  * ★ 判据：
  *   ① `kind === 'repository'` —— 最可靠（来自 @Mapper / @Repository）
  *   ② 继承存储契约 —— `extends BaseMapper<X>`
+ *   ③ ★★★ v27：**类级 role 是 `foundation/remote`**（来自 `@FeignClient`）
+ *
+ * @returns 基础层子类；不是架构契约返回 undefined
  */
-function isArchitecturalContract(unit: CodeUnit): boolean {
-  if (unit.kind === 'repository') return true;
+function architecturalContractKind(unit: CodeUnit): FoundationKind | undefined {
+  // ★ ① 存储契约
+  if (unit.kind === 'repository') return 'storage';
   const simple = unit.fqn.split('.').pop() ?? unit.fqn;
-  if (/(Repository|Mapper|Dao|DAO)$/.test(simple)) return true;
+  if (/(Repository|Mapper|Dao|DAO)$/.test(simple)) return 'storage';
   for (const ref of unit.refs ?? []) {
     if (ref.note !== '继承') continue;
     if (/BaseMapper|BaseRepository|BaseDao|CrudRepository|JpaRepository/i.test(ref.target ?? '')) {
-      return true;
+      return 'storage';
     }
   }
-  return false;
+
+  // ★★★ v27：② **出站客户端** —— 基础层·远程 ★★★
+  //
+  //   ★ 判据用**类级 role**（`@FeignClient` 是注解事实 → roleSource='fact'）：
+  //     `category === 'component' && layer === 'foundation' && foundationKind === 'remote'`
+  //
+  //   ★ 为什么用 role 而不是名字：
+  //     `CollectorClient` / `FooApi` / `RemoteGateway` —— 名字形态太多，
+  //     而 `@FeignClient` 是**硬事实**：它的职责就是对外发 HTTP。
+  //
+  //   ★ 只认 fact —— `roleSource === 'name'` 的「猜出来的远程」不可靠，
+  //     那种情况让方法级规则自己去判。
+  if (
+    unit.role.category === 'component' &&
+    unit.role.layer === 'foundation' &&
+    unit.role.foundationKind === 'remote' &&
+    unit.role.roleSource === 'fact'
+  ) {
+    return 'remote';
+  }
+
+  return undefined;
 }
 
 /**

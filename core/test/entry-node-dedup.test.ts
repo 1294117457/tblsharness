@@ -143,19 +143,33 @@ describe('★ v20 入口层方法 —— 不再挂重复的入口框', () => {
     ).toBeDefined();
   });
 
-  it('★ 选**功能层**方法 —— 上游的入口框**仍然保留**', () => {
-    // ★ 减法只针对「中心方法**就是**那个 handler」的情况。
-    //   选功能层方法时，上游的 Controller#list 是**另一个**方法 ——
-    //   那个入口框有独立信息量（「上游还有别的入口调到了你」），必须保留。
+  it('★ v27：选**功能层**方法 —— 上游的入口框**也去掉了**', () => {
+    // ★ v27 减法 —— 入口框和承载它的 Controller 方法框说的是同一件事。
+    //   选功能层/持久层方法时，上游的 Controller#list 是**另一个**方法，
+    //   但入口框依然是冗余的 —— 路由串已经并进方法框的副标题。
     const v = buildRelations(`${SVC}#list`, opts)!;
 
-    // ★ 上游的入口框在
-    expect(v.entries.length).toBe(1);
-    expect(v.entries[0]!.id).toBe('entry:e-pools');
+    // ★ 上游的入口框**不在**了
+    expect(v.entries).toHaveLength(0);
+    expect(v.nodes.some((n) => n.kind === 'entry')).toBe(false);
 
-    // ★ 入口边连到真正的 handler
+    // ★ 但**入口层的方法框**在 —— 链路的上游还是看得见
+    const ctrl = v.nodes.find((n) => n.id === `${CTRL}#list`)!;
+    expect(ctrl).toBeDefined();
+    expect(ctrl.kind).toBe('method');
+    expect(ctrl.layer).toBe('entry');
+
+    // ★ 路由串并进了它的副标题 —— 信息没丢
+    expect(ctrl.sub).toContain('GET /api/pools');
+
+    // ★ 入口边也没了（端点不存在了）
     expect(
       v.edges.find((e) => e.from === 'entry:e-pools' && e.to === `${CTRL}#list`),
+    ).toBeUndefined();
+
+    // ★ 但 Controller → Service 的边还在 —— 链路没断
+    expect(
+      v.edges.find((e) => e.from === `${CTRL}#list` && e.to === `${SVC}#list`),
     ).toBeDefined();
   });
 

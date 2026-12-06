@@ -199,9 +199,20 @@ describe('★ v23 上游方向仍然完整', () => {
     const v = buildRelations(`${SVC}#list`, { ...opts, detail: 'chain' })!;
     const ids = v.nodes.map((n) => n.id);
     expect(ids).toContain(`${CTRL}#list`);
-    // ★ 入口框接进来了
-    expect(v.entries.length).toBeGreaterThan(0);
-    expect(v.entries.map((e) => e.id)).toContain('entry:e-pools');
+
+    // ★★★ v27：入口框**不接进来**了 ★★★
+    //   入口层由 Controller 的**方法框**承载，路由串在它的副标题上。
+    expect(v.entries).toHaveLength(0);
+    expect(v.nodes.some((n) => n.kind === 'entry')).toBe(false);
+
+    // ★ 上游的方向没丢 —— Controller#list → Service#list 的边还在
+    expect(
+      v.edges.find((e) => e.from === `${CTRL}#list` && e.to === `${SVC}#list`),
+    ).toBeDefined();
+
+    // ★ 路由串在入口层方法框的副标题上
+    const ctrl = v.nodes.find((n) => n.id === `${CTRL}#list`)!;
+    expect(ctrl.sub).toContain('GET /api/pools');
   });
 
   it('★ 选基础层方法 —— 能看到完整上游链路', () => {
@@ -212,5 +223,8 @@ describe('★ v23 上游方向仍然完整', () => {
     const ids = v.nodes.map((n) => n.id);
     expect(ids).toContain(`${SVC}#list`);
     expect(ids).toContain(`${CTRL}#list`);
+
+    // ★ v27：同样没有独立入口框
+    expect(v.entries).toHaveLength(0);
   });
 });

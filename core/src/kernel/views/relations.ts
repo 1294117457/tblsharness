@@ -7,6 +7,7 @@ import { DETAIL_RULES, detailFromLegacy } from './relations/detail.js';
 import type { RelationGranularity } from './relations/granularity.js';
 import { buildMethodView } from './relations/methodView.js';
 import { isAccessorMethod } from './relations/common.js';
+import { isRedundantEntryNode } from './relations/common.js';
 
 export type { RelationDetail } from './relations/detail.js';
 export { DETAIL_RULES, DETAIL_HINT, DETAIL_LABEL, detailFromLegacy } from './relations/detail.js';
@@ -461,6 +462,18 @@ export function buildRelations(
   const unitById = new Map(units.map((u) => [u.id, u]));
   const entryById = new Map(entries.map((e) => [e.id, e]));
   const tableByKey = new Map(tables.map((t) => [t.key, t]));
+
+  // ★★★ v27：**承载单元 → 它实现的路由串** ★★★
+  //
+  //   ★ 入口框被去掉后，路由信息要落在承载单元的副标题上 ——
+  //     否则用户就看不到「这个类对外暴露了哪些接口」。
+  const entriesOfOwner = new Map<string, string[]>();
+  for (const e of entries) {
+    if (!e.ownerUnitId) continue;
+    const arr = entriesOfOwner.get(e.ownerUnitId) ?? [];
+    arr.push(e.label);
+    entriesOfOwner.set(e.ownerUnitId, arr);
+  }
 
   // ── 单元 → 它出现在哪些链路上 ──
   const chainsOfUnit = new Map<string, string[]>();
@@ -977,6 +990,17 @@ export function buildRelations(
     if (!entry) continue;
     const entryNodeId = `entry:${entryId}`;
     if (nodes.has(entryNodeId)) continue;
+    // ★★★ v27：承载单元已有节点 → **不立入口框** ★★★
+    //
+    //   ★ 入口框和承载它的 Controller 框说的是同一件事。
+    //   ★ 路由串并进承载节点的 `sub` —— 信息不丢。
+    //
+    //   ★ 判据要**两处**都看：
+    //     ① 画布上已有节点
+    //     ② 这条链路的 layers 里含承载单元（还没放上画布 —— 下面那步才放）
+    const chainOfEntry = chains.find((c) => c.id === chainId);
+    const ownerInChain = !!chainOfEntry?.layers.some((n) => n.unitId === entry.ownerUnitId);
+    if (ownerInChain || isRedundantEntryNode(nodes.values(), entry)) continue;
     // ★ v6：入口节点带上承载文件 —— 画布按文件折叠入口时用它做 key
     const entryOwner = entry.ownerUnitId ? unitById.get(entry.ownerUnitId) : undefined;
     nodes.set(entryNodeId, {
@@ -1034,16 +1058,34 @@ export function buildRelations(
       if (!chainUnitIds.has(center.id)) continue;
 
       // ── 1) 接入链路上缺失的层单元 ──
+      //
+      //   ★★★ v27：承载入口的单元要带上**路由串** ★★★
+      //   （入口框被去掉了，路由信息要落在承载单元的副标题上）
+      const chainEntryId = entryOfChain.get(chain.id);
+      const chainEntry = chainEntryId ? entryById.get(chainEntryId) : undefined;
+      const chainOwnerUnitId = chainEntry?.ownerUnitId;
+
       for (const node of chain.layers) {
         if (nodes.has(node.unitId)) continue;
         const unit = unitById.get(node.unitId);
         if (!unit) continue;
         const info = methodInfoOf(node.unitId, [chain.id]);
+
+        // ★ v27：承载入口的单元 → 副标题叠上路由串
+        const isOwner = node.unitId === chainOwnerUnitId;
+        const ownerRoutes = isOwner
+          ? entriesOfOwner.get(node.unitId) ?? []
+          : [];
+        const sub = ownerRoutes.length
+          ? `${unit.file}\n${ownerRoutes.join('  ·  ')}`
+          : unit.file;
+
         nodes.set(node.unitId, {
           id: node.unitId,
           kind: 'unit',
           label: displayName(unit),
           file: unit.file,
+          sub,
           layer: node.layer,
           role: unit.role,
           depth: center.depth + 1,
@@ -1057,7 +1099,14 @@ export function buildRelations(
       const entryId = entryOfChain.get(chain.id);
       const entry = entryId ? entryById.get(entryId) : undefined;
       const entryNodeId = entry ? `entry:${entry.id}` : null;
-      if (entry && entryNodeId && !nodes.has(entryNodeId)) {
+      if (
+        entry &&
+        entryNodeId &&
+        !nodes.has(entryNodeId) &&
+        // ★★★ v27：承载单元已有节点 → **不立入口框** ★★★
+        //   （不能 `continue` —— 后面还要按层序连边）
+        !isRedundantEntryNode(nodes.values(), entry)
+      ) {
         const entryOwner = entry.ownerUnitId ? unitById.get(entry.ownerUnitId) : undefined;
         nodes.set(entryNodeId, {
           id: entryNodeId,
@@ -1325,22 +1374,13 @@ export function buildRelations(
       const entry = entryId ? entryById.get(entryId) : undefined;
       const entryNodeId = entry ? `entry:${entry.id}` : null;
 
-      // ★ 先放入口（链路的头）
-      if (entry && entryNodeId && !nodes.has(entryNodeId)) {
-        // ★ v6：带上承载文件 —— 画布按文件折叠入口时用它做 key
-        const entryOwner = entry.ownerUnitId ? unitById.get(entry.ownerUnitId) : undefined;
-        nodes.set(entryNodeId, {
-          id: entryNodeId,
-          kind: 'entry',
-          label: entry.label,
-          file: entryOwner?.file,
-          layer: 'entry',
-          depth: center.depth + 1,
-          chainIds: [chain.id],
-        });
-      }
-
-      // ★ 再放链路上的单元
+      // ★★★ v27：**先放链路上的单元**，再决定要不要立入口框 ★★★
+      //
+      //   ★ 为什么顺序重要：
+      //     冗余判据是「承载单元在画布上有没有节点」。
+      //     如果先立入口框，那时单元还没放进来 → 判据永远不命中 ❌
+      //
+      //   ★ 放单元
       for (const node of chain.layers) {
         const unit = unitById.get(node.unitId);
         if (!unit) continue;
@@ -1361,11 +1401,35 @@ export function buildRelations(
         });
       }
 
+      // ★ 再放入口（链路的头）——
+      //   ★★★ v27：承载单元已有节点 → **不立入口框** ★★★
+      //   （入口框和承载它的 Controller 框说的是同一件事）
+      if (
+        entry &&
+        entryNodeId &&
+        !nodes.has(entryNodeId) &&
+        !isRedundantEntryNode(nodes.values(), entry)
+      ) {
+        // ★ v6：带上承载文件 —— 画布按文件折叠入口时用它做 key
+        const entryOwner = entry.ownerUnitId ? unitById.get(entry.ownerUnitId) : undefined;
+        nodes.set(entryNodeId, {
+          id: entryNodeId,
+          kind: 'entry',
+          label: entry.label,
+          file: entryOwner?.file,
+          layer: 'entry',
+          depth: center.depth + 1,
+          chainIds: [chain.id],
+        });
+      }
+
       // ★ 连边：入口 → 链路第一层；相邻层之间连起来
       const layerIds = chain.layers
         .map((n) => n.unitId)
         .filter((id) => unitById.has(id));
-      if (entry && entryNodeId && layerIds.length) {
+      // ★★★ v27：入口框**没立**时（承载单元已有节点）→ 不连入口边 ★★★
+      //   否则边的端点不存在 → 悬空引用。
+      if (entry && entryNodeId && nodes.has(entryNodeId) && layerIds.length) {
         const edgeKey = `${entryNodeId}->${layerIds[0]}`;
         if (!edgeKeys.has(edgeKey)) {
           edgeKeys.add(edgeKey);
@@ -1556,6 +1620,26 @@ export function buildRelations(
         chainIds: chainsOfUnit.get(unit.id),
       });
     }
+  }
+
+  // ══════════════════════════════════════════════════════════
+  // ★★★ v27：**路由串落到承载单元的副标题** ★★★
+  //
+  //   ★ 为什么要在最后统一做：
+  //     承载入口的 Controller 节点可能被**任何一步**加进来
+  //     （BFS / v11 链路 / 表链路）——
+  //     每一步都判断「要不要加路由串」会漏。
+  //     最后统一补一遍，谁都不会漏。
+  //
+  //   ★ 为什么要做：
+  //     v27 去掉了多余的入口框 —— 路由信息只能落在承载单元上，
+  //     否则用户就看不到「这个类对外暴露了哪些接口」。
+  for (const [ownerUnitId, routes] of entriesOfOwner) {
+    const node = nodes.get(ownerUnitId);
+    if (!node) continue;
+    if (node.sub?.includes(routes[0]!)) continue; // 已经有了
+    const routeLine = routes.join('  ·  ');
+    node.sub = node.sub ? `${node.sub}\n${routeLine}` : routeLine;
   }
 
   // ══════════════════════════════════════════════════════════

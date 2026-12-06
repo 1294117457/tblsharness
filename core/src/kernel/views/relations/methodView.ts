@@ -8,6 +8,7 @@ import type { RelationDetail } from './detail.js';
 import { buildMethodMounts } from './mounts.js';
 import { buildMethodPath, methodRefsOf, parseMethodId } from './methodPath.js';
 import type { MethodPath } from './methodPath.js';
+import { classifyMethodKind, type MethodKindContext } from '../../taxonomy/helper.js';
 
 /**
  * ★★★ v16：**方法中心的关联视图** —— 「一个方法一个框」。
@@ -118,11 +119,31 @@ export function buildMethodView(options: BuildMethodViewOptions): RelationView |
   // ══════════════════════════════════════════════════════════
   // 1) 方法级双向链路
   // ══════════════════════════════════════════════════════════
+  //
+  //   ★★★ v26：**辅助方法重定向** —— 「点辅助方法 → 显示核心方法的链路」
+  //
+  //   ★ 用户原话：
+  //     「点击某个辅助方法时，实际显示辅助方法关联的**核心方法的链路**」
+  //
+  //   ★ 判定「谁是辅助方法」需要方法级边 ——
+  //     这里正好有 `methodEdges` 和 `units`。
+  const helperCtx: MethodKindContext = { units, methodEdges: methodEdges as never };
+
+  /** 判定一个方法是核心还是辅助。 */
+  const helperKindOf = (unitId: string, methodName: string): 'core' | 'helper' => {
+    const unit = unitById.get(unitId);
+    if (!unit) return 'core';
+    const sig = (unit.methods ?? []).find((m) => m.name === methodName);
+    if (!sig) return 'core';
+    return classifyMethodKind(sig, unit, helperCtx);
+  };
+
   const path = buildMethodPath({
     centerMethodId,
     units,
     methodEdges: methodEdges as never,
     maxDepth,
+    helperKindOf,
   });
   if (!path) return undefined;
 
@@ -252,7 +273,10 @@ export function buildMethodView(options: BuildMethodViewOptions): RelationView |
       // ★ v16.2：所属类的显示名 —— UI 展示「类包含着方法」用
       classLabel: unitName(unit),
       // ★ 同单元的其它方法 —— 供 UI 下拉切换，不作为节点
-      siblings: siblingsOf(unit, ref),
+      //
+      //   ★★★ v26：传入 `helperKindOf` —— 辅助方法标上 `helper: true`，
+      //     UI 据此区分显示效果（淡显 / 折叠到「内部方法」）。
+      siblings: siblingsOf(unit, ref, helperKindOf),
       // ★ v16.2：屏障节点标成 'injected' 之外的第三态 ——
       //   'chain'    = 链路的业务环节
       //   'barrier'  = 共享横切设施（环境，不是环节）
@@ -507,15 +531,26 @@ export function buildMethodView(options: BuildMethodViewOptions): RelationView |
       }
     }
   } else {
+    // ★★★ v26：中心框用**实际中心**（可能是重定向后的核心方法）
+    //
+    //   ★ 用户点的是辅助方法 `listRows`，
+    //     但画布中心应该是 `listBars`（它俩在同一个类框里，
+    //     高亮的是 listBars）。
+    const effectiveId = path.effectiveCenterId ?? centerMethodId;
+    const effectiveParsed = parseMethodId(effectiveId);
+    const effectiveUnit = effectiveParsed
+      ? unitById.get(effectiveParsed.unitId)
+      : centerUnit;
+
     center = {
-      id: centerMethodId,
+      id: effectiveId,
       kind: 'method',
-      label: centerUnit ? unitName(centerUnit) : centerMethodId,
-      file: centerUnit?.file,
-      layer: centerUnit?.role.layer,
-      role: centerUnit?.role,
+      label: effectiveUnit ? unitName(effectiveUnit) : effectiveId,
+      file: effectiveUnit?.file,
+      layer: effectiveUnit?.role.layer,
+      role: effectiveUnit?.role,
       depth: 0,
-      method: refs.get(centerMethodId),
+      method: refs.get(effectiveId),
       trunk: 'chain',
       direction: 'down',
     };
@@ -679,14 +714,32 @@ function resolveDepUnit(
   return undefined;
 }
 
-/** 同单元的其它方法 —— 供 UI 下拉切换。 */
-function siblingsOf(unit: CodeUnit, ref: MethodRef | undefined): MethodRef[] | undefined {
+/**
+ * ★ 同单元的其它方法 —— 供 UI 下拉切换。
+ *
+ * ★★★ v26：**区分核心方法 / 辅助方法** ★★★
+ *
+ *   ★ 用户原话：
+ *     「工程目录和画布中对应类中的方法**显示效果也不同**」
+ *
+ *   ★ 辅助方法标上 `helper: true`，
+ *     让 UI 能把它画成淡显 / 加「内部」标记 / 折叠到单独分组。
+ *
+ *   ★ 判据由调用方传入（`helperKindOf`）——
+ *     它需要方法级边（看谁调了我），而 `siblingsOf` 自己没有。
+ */
+function siblingsOf(
+  unit: CodeUnit,
+  ref: MethodRef | undefined,
+  helperKindOf?: (unitId: string, methodName: string) => 'core' | 'helper',
+): MethodRef[] | undefined {
   const methods = unit.methods ?? [];
   if (methods.length <= 1) return undefined;
   const out: MethodRef[] = [];
   methods.forEach((m, i) => {
     if (m.name === ref?.name) return;
     const arity = m.params?.length ?? 0;
+    const isHelper = helperKindOf?.(unit.id, m.name) === 'helper';
     out.push({
       // ★★★ v17：视图层 id 用可读形式（与 path.methodIds 一致）
       id: `${unit.id}#${m.name}`,
@@ -698,6 +751,8 @@ function siblingsOf(unit: CodeUnit, ref: MethodRef | undefined): MethodRef[] | u
       }`,
       order: i,
       role: 'sibling',
+      // ★★★ v26：辅助方法标记 —— UI 靠它区分显示效果
+      helper: isHelper || undefined,
     });
   });
   return out.length ? out : undefined;

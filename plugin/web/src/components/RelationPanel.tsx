@@ -291,6 +291,8 @@ export function RelationPanel({
                   params: paramsOf(n.method.signature),
                   // ★ v8：源文件里的位置 —— 高亮方法放回原位
                   order: n.method.order,
+                  // ★★★ v26：辅助方法标记
+                  helper: n.method.helper,
                 },
               ]
             : []),
@@ -303,6 +305,8 @@ export function RelationPanel({
             params: paramsOf(s.signature),
             // ★ v8：源文件里的位置
             order: s.order,
+            // ★★★ v26：辅助方法标记 —— UI 据此淡显
+            helper: s.helper,
           })),
         ],
         // ★★★ v21：**字段** —— 数据体框里显示的字段 ★★★

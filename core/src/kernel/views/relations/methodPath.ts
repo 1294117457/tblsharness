@@ -85,6 +85,30 @@ export interface MethodPathEdge {
 export interface MethodPath {
   /** 中心方法 id */
   centerMethodId: string;
+  /**
+   * ★★★ v26：**重定向来源** —— 「用户点的其实是辅助方法」。
+   *
+   *   ★ 场景（用户原话）：
+   *     「点击某个辅助方法时，实际显示辅助方法关联的**核心方法的链路**」
+   *
+   *   ★ `QuantConfigService#listRows`（private 辅助方法）→
+   *     实际显示的是 `listBars` / `listFactors` 的链路。
+   *
+   *   ★ 这个字段记录「原始请求的方法 id」，
+   *     让 UI 能提示「你点的是辅助方法，这里是它的核心方法链路」。
+   *
+   *   undefined = 没发生重定向（用户点的就是核心方法）。
+   */
+  redirectedFrom?: string;
+  /**
+   * ★★★ v26：**重定向到的核心方法** —— 「实际作为中心的方法」。
+   *
+   *   ★ 辅助方法可能有**多个**核心调用者
+   *     （`listRows` 被 `listBars` / `listFactors` / `listComputors` … 调）。
+   *   ★ 这时选**最靠上游**的那个当唯一中心 ——
+   *     否则同时展开 5 条链路，又变成噪声了。
+   */
+  effectiveCenterId?: string;
   /** 走到的所有方法 id（含中心） */
   methodIds: Set<string>;
   /** 方法 id → 距离中心的跳数 */
@@ -189,6 +213,19 @@ export interface BuildMethodPathOptions {
    *     **挂载点 ≠ 路径节点**。
    */
   isBarrier?: (unitId: string) => boolean;
+  /**
+   * ★★★ v26：**辅助方法重定向** —— 「点辅助方法 → 显示核心方法的链路」。
+   *
+   *   ★ 用户原话：
+   *     「点击某个辅助方法时，实际显示辅助方法关联的**核心方法的链路**」
+   *
+   *   ★ 判定「谁是辅助方法」需要方法级边（看谁调了我），
+   *     所以由调用方（`buildMethodView`）传进来：
+   *     它已经有 `methodEdges` 和 `units` 了。
+   *
+   *   ★ 不传 = 不做重定向（保持原行为）。
+   */
+  helperKindOf?: (unitId: string, methodName: string) => 'core' | 'helper';
 }
 
 /**
@@ -466,6 +503,56 @@ export function buildMethodPath(options: BuildMethodPathOptions): MethodPath | u
   }
 
   // ══════════════════════════════════════════════════════════
+  // ★★★ v26：**辅助方法重定向** —— 「点辅助方法 → 显示核心方法的链路」
+  // ══════════════════════════════════════════════════════════
+  //
+  //   ★ 用户原话：
+  //     「点击某个辅助方法时，实际显示辅助方法关联的**核心方法的链路**」
+  //
+  //   ★ 真实案例（QuantConfigService）：
+  //
+  //     private listRows(...)      ← 用户点的（辅助方法）
+  //       ↑ 被调
+  //     public listBars()         ← 核心方法（对外契约）
+  //       ↓ 调
+  //     QuantClient#configBars    ← 基础层·远程
+  //
+  //   ★ 点 `listRows` 时想看的是下面那条链，
+  //     而不是 `listRows` 自己那个「拆信封」的小链路。
+  //
+  //   ★★★ 为什么选「最靠上游」的那个核心方法当唯一中心 ★★★
+  //
+  //     `listRows` 被 5 个核心方法调用：
+  //       listBars / listFactors / listComputors
+  //       listBarFactors / listFactorComputors
+  //
+  //     ★ 全部展开 → 同时显示 5 条链路 → 又变成噪声了 ❌
+  //     ★ 只选一个 → 用户可能点开的是「不是我关心的那条」⚠️
+  //
+  //   ★ 解法：选**层序最靠上游**的那个
+  //     （`LAYER_RANK` 越小 = 越靠入口）。
+  //     这样链路的「上端」始终连着入口层，符合「入口→功能→基础」的直觉。
+  //
+  //   ★ 全部核心调用者**层序相同**时（比如都在功能层），
+  //     取**方法 id 字典序最小**的 —— 保证稳定、可复现。
+  const redirectedFrom = options.helperKindOf
+    ? resolveHelperRedirect({
+        centerMethodId,
+        parsed,
+        unitById,
+        methodEdges,
+        helperKindOf: options.helperKindOf,
+        callerRanks,
+      })
+    : undefined;
+
+  // ★ 实际作为 BFS 起点的中心
+  const effectiveCenterId = redirectedFrom?.effectiveCenterId ?? centerMethodId;
+  const effectiveParsed = redirectedFrom
+    ? parseMethodId(effectiveCenterId)!
+    : parsed;
+
+  // ══════════════════════════════════════════════════════════
   // 2) BFS —— 双向 + 语义屏障
   // ══════════════════════════════════════════════════════════
   //
@@ -476,10 +563,10 @@ export function buildMethodPath(options: BuildMethodPathOptions): MethodPath | u
   //   但**不能从它继续展开** ——
   //   否则「谁调用了 UserContext.requireUserId」
   //   会把全工程 13 个 controller 方法都拉进来。
-  const methodIds = new Set<string>([centerMethodId]);
-  const depthOf = new Map<string, number>([[centerMethodId, 0]]);
-  const directionOf = new Map<string, MethodDirection>([[centerMethodId, 'down']]);
-  const unitOf = new Map<string, string>([[centerMethodId, parsed.unitId]]);
+  const methodIds = new Set<string>([effectiveCenterId]);
+  const depthOf = new Map<string, number>([[effectiveCenterId, 0]]);
+  const directionOf = new Map<string, MethodDirection>([[effectiveCenterId, 'down']]);
+  const unitOf = new Map<string, string>([[effectiveCenterId, effectiveParsed.unitId]]);
   const edges: MethodPathEdge[] = [];
   const seenEdgeKeys = new Set<string>();
 
@@ -747,7 +834,7 @@ function isUpstreamWorthy(
     }
   };
 
-  let frontier: string[] = [centerMethodId];
+  let frontier: string[] = [effectiveCenterId];
   let depth = 0;
   while (frontier.length && depth < maxDepth) {
     const next: string[] = [];
@@ -786,10 +873,10 @@ function isUpstreamWorthy(
 
       // ★ 上游优先 —— 链路的语义是「入口 → 功能 → 基础」的瀑布，
       //   有限预算要优先保证「这个方法是被谁调的」可见。
-      if (includeUpstream && (curDir === 'up' || cur === centerMethodId)) {
+      if (includeUpstream && (curDir === 'up' || cur === effectiveCenterId)) {
         expand(inByMethod.get(cur) ?? [], (e) => e.from, 'up', depth);
       }
-      if (includeDownstream && (curDir === 'down' || cur === centerMethodId)) {
+      if (includeDownstream && (curDir === 'down' || cur === effectiveCenterId)) {
         expand(outByFrom.get(cur) ?? [], (e) => e.to, 'down', depth);
       }
     }
@@ -804,6 +891,9 @@ function isUpstreamWorthy(
 
   return {
     centerMethodId,
+    // ★★★ v26：重定向信息 —— 「你点的是辅助方法，这是它的核心方法链路」
+    redirectedFrom: redirectedFrom?.redirectedFrom,
+    effectiveCenterId: redirectedFrom?.effectiveCenterId,
     methodIds,
     depthOf,
     directionOf,
@@ -812,6 +902,97 @@ function isUpstreamWorthy(
     barrierUnits,
     sourceEdges: methodEdges,
   };
+}
+
+/**
+ * ★★★ v26：**辅助方法 → 核心方法** 的中心重定向。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★ 流程
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   ① 中心方法是不是辅助方法？ —— 不是 → 不重定向
+ *   ② 找它的**核心调用者**（调了它的核心方法）
+ *   ③ 在核心调用者里选**层序最靠上游**的那个当新中心
+ *      —— 同层序时取方法 id 字典序最小（稳定、可复现）
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★ 为什么选「最靠上游」的那个
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   `listRows` 被 5 个核心方法调用，全在功能层。
+ *   ★ 全展开 → 5 条链路 → 噪声 ❌
+ *   ★ 选一个 → 至少有一条「完整」的链（入口→功能→基础）✅
+ *
+ *   ★ 层序用 `LAYER_RANK`（entry=0 / function=1 / foundation=2）：
+ *     如果某个核心调用者在**入口层**（比如 Controller 里的私有方法），
+ *     选它 → 链路能一路走到入口。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★ 兜底
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   找不到核心调用者（孤儿辅助方法）→ **不重定向**，
+ *   仍然按原方法建链 —— 宁可显示原样，也不要空画布。
+ */
+function resolveHelperRedirect(args: {
+  centerMethodId: string;
+  parsed: { unitId: string; name: string; arity: number };
+  unitById: Map<string, CodeUnit>;
+  methodEdges: MethodEdge[];
+  helperKindOf: (unitId: string, methodName: string) => 'core' | 'helper';
+  callerRanks: Map<string, number[]>;
+}): { redirectedFrom: string; effectiveCenterId: string } | undefined {
+  const { centerMethodId, parsed, unitById, methodEdges, helperKindOf, callerRanks } = args;
+
+  // ── ① 是不是辅助方法？ ──
+  if (helperKindOf(parsed.unitId, parsed.name) !== 'helper') return undefined;
+
+  // ── ② 找核心调用者 ──
+  const coreCallers = new Map<string, string>(); // methodId → unitId
+  for (const e of methodEdges) {
+    if (e.via === 'fallback') continue;
+
+    const callee = splitMethodId(e.to);
+    if (!callee || callee.unitId !== parsed.unitId || callee.name !== parsed.name) {
+      continue;
+    }
+
+    const caller = splitMethodId(e.from);
+    if (!caller) continue;
+    // ★ 调辅助方法的人不能也是辅助方法（往上再找一层）
+    if (helperKindOf(caller.unitId, caller.name) !== 'core') continue;
+
+    coreCallers.set(`${caller.unitId}#${caller.name}`, caller.unitId);
+  }
+
+  if (coreCallers.size === 0) return undefined;
+
+  // ── ③ 选「最靠上游」的那个 ──
+  //
+  //   ★ 层序：自己有层 → 用自己的；
+  //     无层（支撑层）→ 用「谁调它」推出来的有效层序。
+  const rankOf = (unitId: string): number => {
+    const u = unitById.get(unitId);
+    if (u?.role.layer) return LAYER_RANK[u.role.layer]!;
+    const ranks = callerRanks.get(unitId);
+    return ranks?.length ? Math.min(...ranks) : Number.MAX_SAFE_INTEGER;
+  };
+
+  const sorted = [...coreCallers.keys()].sort((a, b) => {
+    const ra = rankOf(coreCallers.get(a)!);
+    const rb = rankOf(coreCallers.get(b)!);
+    if (ra !== rb) return ra - rb;
+    // ★ 同层序 → 字典序（稳定）
+    return a.localeCompare(b);
+  });
+
+  const effectiveCenterId = sorted[0]!;
+
+  // ★ 兜底：如果重定向到的就是自己（不该发生，但保险）
+  if (effectiveCenterId === centerMethodId) return undefined;
+
+  return { redirectedFrom: centerMethodId, effectiveCenterId };
 }
 
 /**
@@ -834,7 +1015,15 @@ export function methodRefsOf(
     const sig = (unit.methods ?? []).find((m) => m.name === parsed.name);
     out.set(
       mid,
-      buildRef(unit, sig ?? { name: parsed.name, params: [] }, mid === path.centerMethodId),
+      buildRef(
+        unit,
+        sig ?? { name: parsed.name, params: [] },
+        // ★★★ v26：active = **实际中心**
+        //
+        //   ★ 辅助方法被重定向时，
+        //     真正的高亮是「核心方法」而不是用户点的那个辅助方法。
+        mid === (path.effectiveCenterId ?? path.centerMethodId),
+      ),
     );
   }
   return out;

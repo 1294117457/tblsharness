@@ -13,6 +13,7 @@ import { METHOD_ROLE_WEIGHT, foundationRole, role, supportRole } from '../ir/ind
 import type { ProfileContext } from './profiles/types.js';
 import { buildTypeIndex, type TypeIndex } from './methodEdges.js';
 import { computeMethodTouches } from './methodTouches.js';
+import { hasBehavioralAnnotation } from './helper.js';
 
 /**
  * ════════════════════════════════════════════════════════════
@@ -104,7 +105,61 @@ export function classifyMethods(options: ClassifyMethodsOptions): Map<string, Re
       //   它们不表达「这个类在做什么」，参与投票会污染汇总。
       if (m.annotations?.includes('inherited')) continue;
 
-      table[m.name] = classifyMethod(m, unit, index, ctx, entryHandlers);
+      // ★★★ v26：**辅助方法不参与分类** ★★★
+      //
+      //   ★ 问题（用户原话：「首先区分入口、功能、持久层中的
+      //     **辅助方法**和**核心方法**」）：
+      //
+      //     `QuantConfigServiceImpl` 里有 4 个 private 辅助方法：
+      //       listRows / saveOne / invokeVoid / blankToNull
+      //
+      //     它们全是「拆信封」「判空」——零外部依赖 →
+      //     方法级判成**支撑层**（纯计算）→ 参与类级投票。
+      //
+      //   ★ 后果：
+      //     `listRows`（1 个）+ `saveOne`（1 个）+ `invokeVoid`（1 个）
+      //       = 3 个支撑层方法（权重 1×3 = 3）
+      //     `listBars` / `listFactors` / `saveBar` … = 12 个功能层方法
+      //       （权重 2×12 = 24）
+      //
+      //     → 汇总判成功能层 ✅（这次没翻车）
+      //
+      //     但换个类：
+      //       3 个 private 纯计算 helper + 1 个 public 基础层方法
+      //       → 支撑层 3 分 vs 基础层 3 分 → **平票**
+      //       → `topOf` 取先遇到的 → 可能判成支撑层 ❌
+      //
+      //   ★ 根本问题：**辅助方法不表达「这个类在做什么」**。
+      //     类是干什么的，由**对外契约**（核心方法）决定，
+      //     不该由「顺手写的内部小工具」投票决定。
+      //
+      //   ★★★ v26 修正：**分类照做，但不投票** ★★★
+      //
+      //     ★ 之前（v26 初版）我直接把辅助方法**踢出**分类表 ——
+      //       错了：那会让 `methodRoles['toVO']` 整个消失，
+      //       下游查不到它的分类（v24 回归测试就红了）。
+      //
+      //     ★ 正确做法：
+      //       ① 照样分类（它是什么层，仍然是有效信息）
+      //       ② 标上 `helper: true`
+      //       ③ 汇总投票时**跳过**它（见 `summarizeMethodRoles`）
+      //
+      //     ★ 这样两个需求同时满足：
+      //       · 「辅助方法是支撑层」→ 查得到 ✅
+      //       · 「辅助方法不干扰类级判定」→ 不投票 ✅
+      //
+      //   ★ 判据用**语法事实**（`private`），不用拓扑推断 ——
+      //     因为 `classifyMethods` 跑在方法级边生成**之前**，
+      //     拿不到「谁调了我」。
+      //
+      //   ★ 保守策略：只排除**语法明确**的 private。
+      //     「只被同类调用」这种拓扑推断留给 `helper.ts` 的
+      //     `classifyMethodKind`（它有方法边可用）。
+      const isHelper = isSyntaxHelper(m);
+
+      const cls = classifyMethod(m, unit, index, ctx, entryHandlers);
+      // ★ 标上「这是辅助方法」—— 汇总时不投票，但分类信息保留
+      table[m.name] = isHelper ? { ...cls, helper: true } : cls;
     }
 
     if (Object.keys(table).length) {
@@ -113,6 +168,60 @@ export function classifyMethods(options: ClassifyMethodsOptions): Map<string, Re
   }
 
   return result;
+}
+
+/**
+ * ★★★ v26：**语法级的辅助方法** —— 「源码里就写着它是私有的」。
+ *
+ * ★ 判据（两条全满足）：
+ *   ① `visibility === 'private'`
+ *   ② **没有「行为性注解」** —— 行为性注解 = 被框架点名的
+ *      （`@GetMapping` / `@Override` / `@Transactional` / `@PostConstruct` …）
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★★★ v26 修正：不是「任何注解」，而是「行为性注解」 ★★★
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   ★ 真实案例（Attribution_Analysis · QuantConfigServiceImpl）：
+ *
+ *     @SuppressWarnings("unchecked")
+ *     private List<Map<String, Object>> listRows(...) { ... }   ← 辅助方法
+ *
+ *     @SuppressWarnings("unchecked")
+ *     private Map<String, Object> saveOne(...) { ... }         ← 辅助方法
+ *
+ *   ★ 这两个都是**辅助方法** ——
+ *     但它们带 `@SuppressWarnings`，所以「任何注解 → 核心方法」的
+ *     粗判据会把它们漏掉 ❌
+ *
+ *   ★ `@SuppressWarnings` 是**编译器提示**（关掉警告），
+ *     不是**行为声明**（这个方法该被谁调、什么时候调）。
+ *     它不影响方法的角色 ❌
+ *
+ *   ★ 所以判据改成：**只看行为性注解**。
+ *     编译器提示 / 文档 / 标记类注解 → 一律忽略。
+ *
+ * ★ 为什么要防住行为性注解：
+ *   Spring 允许 `private` 的 handler 方法：
+ *
+ *     @RestController
+ *     class X {
+ *       @GetMapping("/x")
+ *       private String x() { ... }   ← private，但它是入口！
+ *     }
+ *
+ *   ★ 一刀切按 `private` 排除，会把入口方法踢出分类 ❌
+ *
+ * ★ 为什么不排除 `static`：
+ *   `private static` 的工具方法（`blankToNull`）**确实是**辅助方法 ——
+ *   它们不表达「这个类在做什么」，排除掉是对的。
+ */
+function isSyntaxHelper(method: MethodSig): boolean {
+  if (method.visibility !== 'private') return false;
+  // ★ 有**行为性注解** → 框架点名的，不是内部细节
+  //   （`@SuppressWarnings` 这类编译器提示不算 —— 见 helper.ts）
+  if (hasBehavioralAnnotation(method)) return false;
+  return true;
 }
 
 /**
@@ -401,6 +510,34 @@ export function summarizeMethodRoles(
 
   for (const r of Object.values(methodRoles)) {
     distribution[r.state]++;
+
+    // ★★★ v26：**辅助方法不参与投票** ★★★
+    //
+    //   ★ 为什么：
+    //     辅助方法（private 内部细节）**不表达「这个类在做什么」**。
+    //     类是干什么的，由**对外契约**（核心方法）决定。
+    //
+    //   ★ 真实案例（AttributionBoardServiceImpl）：
+    //     `private static toVO(AttributionStockRow row)` —— 纯字段搬运，
+    //     方法级判成**支撑层**（零资源、零业务依赖）。
+    //
+    //     ★ 如果它参与投票：
+    //       toVO（支撑层，权重 1）vs stocks（功能层，权重 2）
+    //       → 功能层胜 ✅（这次没翻车）
+    //
+    //     ★ 但换个类就危险：
+    //       3 个 private 纯计算 helper（3 分）
+    //       + 1 个 public 基础层方法（3 分）→ **平票**
+    //       → `topOf` 取先遇到的 → 可能判成支撑层 ❌
+    //
+    //   ★ 注意：它**仍然被计数**（distribution）——
+    //     因为它决定这个类能不能算「已分类」。
+    //     全是 unresolved → 类本身也是 unresolved → 进「其他」目录。
+    //
+    //   ★ 但**不加分**（layerScore / supportScore / totalScore）——
+    //     它对「这个类在哪一层」没有发言权。
+    if (r.helper) continue;
+
     if (r.state === 'unresolved' || r.state === 'conflicted') continue;
 
     const w = r.layer ? (METHOD_ROLE_WEIGHT[r.layer] ?? 1) : 1;

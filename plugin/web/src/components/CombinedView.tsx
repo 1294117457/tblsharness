@@ -589,11 +589,17 @@ function ItemRow({
       data-node-id={item.id}
       className={`cb-item ${selected ? 'selected' : ''} ${revealed ? 'revealed' : ''} cat-${
         item.category
-      } ${item.kind === 'method' ? 'cb-item-method' : ''}`}
+      } ${item.kind === 'method' ? 'cb-item-method' : ''} ${
+        // ★★★ v26：辅助方法 —— 淡显，和核心方法区分开
+        item.helper ? 'cb-item-helper' : ''
+      }`}
       onClick={onSelect}
       title={
         item.kind === 'method'
-          ? `${item.sub ?? item.label}  —— 属于 ${item.unitId ?? ''}`
+          ? `${item.sub ?? item.label}  —— 属于 ${item.unitId ?? ''}${
+              // ★ 辅助方法额外说明 —— 让用户知道点它会看到什么
+              item.helper ? '（辅助方法 · 点击显示核心方法的链路）' : ''
+            }`
           : item.handler
             ? `${item.sub ?? item.label}  →  ${item.handler}()`
             : (item.sub ?? item.label)
@@ -618,6 +624,8 @@ function ItemRow({
       {item.kind === 'method' && item.returns && (
         <span className="cb-item-returns">→ {item.returns}</span>
       )}
+      {/* ★★★ v26：辅助方法 —— 加个「内部」标记 */}
+      {item.helper && <span className="cb-item-tag">内部</span>}
     </button>
   );
 }

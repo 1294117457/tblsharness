@@ -233,6 +233,16 @@ export interface TreeItem {
    *   ★ 点击方法项时用它回到单元详情。
    */
   unitId?: string;
+  /**
+   * ★★★ v26：**这是辅助方法吗** —— 「它是内部细节，不是对外契约」。
+   *
+   *   ★ 用户原话：
+   *     「工程目录和画布中对应类中的方法**显示效果也不同**」
+   *
+   *   ★ 树里用它把辅助方法**淡显**，
+   *     和核心方法（正常亮度）在视觉上分开。
+   */
+  helper?: boolean;
 }
 
 /** 树里的一个分组（可折叠）。 */
@@ -722,6 +732,8 @@ function groupEntryUnits(
         layer: owner.role.layer,
         role: owner.role,
         category: 'entry',
+        // ★★★ v26：辅助方法标记（和功能层 / 基础层同口径）
+        helper: m.visibility === 'private' || m.internal === true ? true : undefined,
         unitId: owner.id,
       };
     });
@@ -845,6 +857,20 @@ function groupByUnit(units: CodeUnit[], category: TreeCategory = 'function'): Tr
         role: u.role,
         category,
         unitId: u.id,
+        // ★★★ v26：**辅助方法标记** —— 「它是内部细节，不是对外契约」
+        //
+        //   ★ 用户原话：
+        //     「工程目录和画布中对应类中的方法**显示效果也不同**」
+        //
+        //   ★ 树里用它把辅助方法**淡显**，
+        //     和核心方法（正常亮度）在视觉上分开。
+        //
+        //   ★ 判据（两条都算）：
+        //     ① `visibility === 'private'` —— 语法事实
+        //     ② `internal === true` —— 接口/实现合并后挂上来的实现细节
+        //
+        //   ★ web 插件不 import 内核实现，用这两层最稳的判据。
+        helper: m.visibility === 'private' || m.internal === true ? true : undefined,
       };
     });
 

@@ -337,8 +337,19 @@ function mergeMethods(ifaceMethods: MethodSig[], implMethods: MethodSig[]): Meth
   if (!ifaceMethods.length) return implMethods;
 
   const implNames = new Set(implMethods.map((m) => m.name));
+  const ifaceNames = new Set(ifaceMethods.map((m) => m.name));
+
   // ★ 实现类的方法全要（它才是真相）
-  const result: MethodSig[] = [...implMethods];
+  //
+  //   ★ v26：**实现独有的方法标成 `internal`** ——
+  //     它是「实现的细节」，不是「接口的契约」。
+  const result: MethodSig[] = implMethods.map((m) => {
+    // ★ 接口也声明了同名方法 → 那是**契约**，保留接口的可见性
+    if (ifaceNames.has(m.name)) return m;
+
+    // ★ 实现独有 —— 保留可见性 + 标记为实现细节
+    return { ...m, internal: true };
+  });
 
   // ★ 接口里独有的方法（实现里没有）—— 补上
   for (const m of ifaceMethods) {

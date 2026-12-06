@@ -153,6 +153,9 @@ export interface MethodCall {
   raw?: string;
 }
 
+/** 方法可见性 —— 「这个方法对外暴露吗」。 */
+export type MethodVisibility = 'public' | 'protected' | 'private';
+
 /** 方法签名。 */
 export interface MethodSig {
   name: string;
@@ -160,6 +163,22 @@ export interface MethodSig {
   returns?: string;
   async?: boolean;
   annotations?: string[];
+  /**
+   * ★★★ v26：**这是辅助方法吗** —— 「它是内部细节，不是对外契约」。
+   *
+   *   ★ 用户原话：
+   *     「工程目录和画布中对应类中的方法**显示效果也不同**」
+   *
+   *   ★ 缺省 = 核心方法（保守：别把契约藏起来）。
+   */
+  visibility?: MethodVisibility;
+  /**
+   * ★★★ v26：**这是「实现的细节」吗** —— 不是接口契约的一部分。
+   *
+   *   ★ 接口 / 实现合并后，接口上会挂着实现的 private 方法 ——
+   *     它们标了 `internal: true`。
+   */
+  internal?: boolean;
   /** ★★ 方法级出向调用 —— 「这个方法调了谁」 */
   calls?: MethodCall[];
 }
@@ -588,6 +607,16 @@ export interface MethodRef {
   order?: number;
   /** ★ 在链路中的角色 —— 参与链路 / 只是同文件的邻居 */
   role?: MethodRole;
+  /**
+   * ★★★ v26：**这是辅助方法吗** —— 「它是内部细节，不是对外契约」。
+   *
+   *   ★ 用户原话：
+   *     「首先区分入口、功能、持久层中的**辅助方法**和**核心方法**，
+   *       工程目录和画布中对应类中的方法显示效果也不同」
+   *
+   *   ★ 缺省 = 核心方法（保守：别把契约藏起来）。
+   */
+  helper?: boolean;
 }
 
 /** 方法在链路中的角色。 */

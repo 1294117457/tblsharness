@@ -1,4 +1,4 @@
-import type { MethodCall, MethodSig } from '../../ir/index.js';
+import type { MethodCall, MethodSig, MethodVisibility } from '../../ir/index.js';
 import { parseParams } from './params.js';
 import {
   CONTROL_KEYWORDS,
@@ -520,9 +520,41 @@ export function buildMethodSigs(
       params: parseParams(m.params),
       returns: unwrapType(m.returnType),
       annotations: m.annotations?.length ? m.annotations : undefined,
+      // ★★★ v26：**可见性** —— 「它对外暴露吗」
+      //
+      //   ★ 为什么要留这一手：
+      //     `private listRows(...)` 是**辅助方法**，
+      //     `public listBars()` 是**核心方法**（对外契约）。
+      //     两者在同一个类里，但语义完全相反。
+      //
+      //   ★ 之前 modifier 被抽到了却在组装时丢掉 ——
+      //     下游根本分不出谁是核心、谁是辅助。
+      visibility: visibilityOf(m.modifier),
       calls: calls.length ? calls : undefined,
     };
   });
+}
+
+/**
+ * ★★★ Java 访问修饰符 → 统一可见性。
+ *
+ * ★ 映射：
+ *   `public`   → `'public'`
+ *   `protected`→ `'protected'`
+ *   `private`  → `'private'`
+ *   其它/缺省  → `'public'`
+ *
+ * ★ 为什么缺省算 `public`：
+ *   保守假设 —— 宁可把一个方法当核心方法（多显示），
+ *   也别把一个真正的契约藏起来（少显示）。
+ *
+ * ★ 注意：接口方法没有访问修饰符（Java 默认 public）——
+ *   `extractMethods` 已经把它们的 modifier 设成了 `'public'` ✅
+ */
+function visibilityOf(modifier: string | undefined): MethodVisibility {
+  if (modifier === 'private') return 'private';
+  if (modifier === 'protected') return 'protected';
+  return 'public';
 }
 
 /**

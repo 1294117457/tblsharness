@@ -2974,6 +2974,31 @@ button.cb-group-head:hover { background: var(--panel2); }
   white-space: nowrap;
 }
 
+/* ==================================================================
+   v26: helper methods (auxiliary methods) -- visual separation
+   ------------------------------------------------------------------
+   User requirement: "the display effect of methods in the corresponding
+   classes differs between the project tree and the canvas".
+
+   Core methods  -> normal brightness (contract / public API)
+   Helper methods -> dimmed + tagged "internal" (implementation detail)
+   ================================================================== */
+.cb-item-helper {
+  opacity: .58;
+  border-left-color: rgba(127, 199, 255, .1);
+}
+.cb-item-helper .cb-item-label {
+  color: #8aa89a;
+  font-style: italic;
+}
+.cb-item-helper:hover {
+  opacity: 1;
+}
+.cb-item-helper .cb-item-signature,
+.cb-item-helper .cb-item-returns {
+  opacity: .7;
+}
+
 /* ?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T
    ???????
    ?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T */
@@ -3412,6 +3437,26 @@ button.cb-group-head:hover { background: var(--panel2); }
 .rc-method-sibling .rc-method-dot {
   background: currentColor;
   opacity: .5;
+}
+/* ==================================================================
+   v26: helper methods (auxiliary methods) -- visual separation
+   ------------------------------------------------------------------
+   User requirement: "the display effect of methods in the corresponding
+   classes differs between the project tree and the canvas".
+
+   Helper methods are implementation details (private / internal).
+   They get dimmed + italic so the user can tell at a glance
+   which entries are the real contract.
+   ================================================================== */
+.rc-method-helper {
+  font-style: italic;
+  opacity: .45;
+}
+.rc-method-helper .rc-method-name {
+  color: #8aa89a;
+}
+.rc-method-helper:hover {
+  opacity: .8;
 }
 /* ? ???? */
 .rc-method-more {

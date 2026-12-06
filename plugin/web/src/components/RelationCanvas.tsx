@@ -105,6 +105,16 @@ export interface CanvasMethod {
    *     否则高亮的每次都跳到第一位，用户的眼睛要重新找位置。
    */
   order?: number;
+  /**
+   * ★★★ v26：**这是辅助方法吗** —— 「它是内部细节，不是对外契约」。
+   *
+   *   ★ 用户原话：
+   *     「工程目录和画布中对应类中的方法**显示效果也不同**」
+   *
+   *   ★ 画布里用它把辅助方法**淡显**（斜体），
+   *     和核心方法在视觉上分开。
+   */
+  helper?: boolean;
 }
 
 /** 边的种类。 */
@@ -1183,7 +1193,10 @@ export function RelationCanvas({
                     {shown.map((m) => (
                       <div
                         key={m.id}
-                        className={`rc-method ${m.active ? 'rc-method-active' : 'rc-method-sibling'}`}
+                        className={`rc-method ${m.active ? 'rc-method-active' : 'rc-method-sibling'}${
+                          // ★★★ v26：辅助方法 —— 淡显 + 斜体，和核心方法区分开
+                          m.helper ? ' rc-method-helper' : ''
+                        }`}
                         // ★★★ v11：双击方法行 —— 让左边的树定位到**这个方法**
                         //
                         //   ★ 为什么要有这一层：

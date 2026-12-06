@@ -1,4 +1,10 @@
-import type { CodeUnit, HttpMethod, MethodCall, Route } from '../../ir/index.js';
+import type {
+  CodeUnit,
+  HttpMethod,
+  MethodCall,
+  MethodVisibility,
+  Route,
+} from '../../ir/index.js';
 import { indexOfTopLevel, splitTopLevel } from '../split.js';
 import { stripPythonCommentsAndStrings } from './utils.js';
 
@@ -161,6 +167,8 @@ export function extractMethods(source: string): {
   params: { name: string; type: string }[];
   returns?: string;
   async?: boolean;
+  /** ★★★ v26：可见性 —— `_` 前缀 = 私有 */
+  visibility?: MethodVisibility;
   /** ★ 方法体（缩进块）—— 用于抽方法级调用 */
   body: string;
   calls?: MethodCall[];
@@ -170,6 +178,7 @@ export function extractMethods(source: string): {
     params: { name: string; type: string }[];
     returns?: string;
     async?: boolean;
+    visibility?: MethodVisibility;
     body: string;
     calls?: MethodCall[];
   }[] = [];
@@ -205,6 +214,15 @@ export function extractMethods(source: string): {
       params,
       returns: m[4],
       async: isAsync,
+      // ★★★ v26：**可见性** —— Python 的私有约定是 `_` 前缀
+      //
+      //   `def _helper()`      → 私有（模块内可见）
+      //   `def __helper()`     → 私有（名字改写）
+      //   `def helper()`       → 公开
+      //
+      //   ★ 这是 Python 的**语言级约定**（PEP 8），
+      //     等价于 Java 的 `private` —— 用来分「辅助方法 vs 核心方法」。
+      visibility: name.startsWith('_') ? 'private' : 'public',
       body,
       calls: calls.length ? calls : undefined,
     });

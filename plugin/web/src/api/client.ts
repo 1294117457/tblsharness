@@ -15,6 +15,7 @@ import type {
   ModuleFact,
   PickResult,
   RelationDensity,
+  RelationDetail,
   Snapshot,
   Status,
   TableSnapshot,
@@ -148,9 +149,19 @@ export const api = {
    *   compact  精简 —— 只画主干三层 + 方法签名
    *   standard 标准 —— 主干 + 数据体 + 数据流转线
    *   full     完整 —— 再加上支撑层和全部挂载线
+   *
+   * ★★★ v23：detail = 显示层级（新的一轴，默认 flow）
+   *   chain  纯链路 —— 只有调用链
+   *   flow   数据流 —— + 数据体
+   *   dense  密集   —— + 数据体 + 工具，**仍一个方法一个框**
+   *   class  类级   —— 方法聚进类框
    */
-  relations: (centerId: string, density: RelationDensity = 'standard') =>
-    client.relations(centerId, density),
+  relations: (
+    centerId: string,
+    density: RelationDensity = 'standard',
+    showInjected = false,
+    detail?: RelationDetail,
+  ) => client.relations(centerId, density, showInjected, detail),
 
   // ── 关系层 ──
   links: (params?: { kind?: string; unitId?: string }) => client.links(params ?? {}),

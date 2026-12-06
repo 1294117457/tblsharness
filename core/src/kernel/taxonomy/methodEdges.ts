@@ -5,6 +5,7 @@ import type {
   MethodRef,
   MethodSig,
 } from '../ir/index.js';
+import { methodId } from '../ir/methodId.js';
 import type { Link } from '../ir/link.js';
 
 /**
@@ -49,20 +50,16 @@ import type { Link } from '../ir/link.js';
 // ════════════════════════════════════════════════════════════
 
 /**
- * ★ 方法 id —— `<unitId>#<methodName>`。
+ * ★ 方法 id —— `<unitId>#<methodName>@<arity>`。
  *
- * ★ 用 `#` 而不是 `:` —— `:` 已经是 unit id 的分隔符了。
+ * ★★★ v17：id 生成与解析**统一到 `ir/methodId.ts`** ★★★
+ *
+ *   之前这个契约散在 5 个模块各写一份 ——
+ *   改一处漏一处就会出现「边指向不存在的方法」。
+ *
+ * ★ 下面两个函数只做 re-export —— 保持既有 import 路径可用。
  */
-export function methodId(unitId: string, methodName: string): string {
-  return `${unitId}#${methodName}`;
-}
-
-/** 从方法 id 里拆出单元 id 和方法名。 */
-export function parseMethodId(id: string): { unitId: string; name: string } | null {
-  const idx = id.indexOf('#');
-  if (idx === -1) return null;
-  return { unitId: id.slice(0, idx), name: id.slice(idx + 1) };
-}
+export { methodId, parseMethodId } from '../ir/methodId.js';
 
 /** 方法签名摘要 —— `login(LoginReq): LoginResp`。 */
 export function methodSignature(m: MethodSig): string {
@@ -83,10 +80,25 @@ export function toMethodRef(
   m: MethodSig,
   opts: { active?: boolean; role?: MethodRef['role']; order?: number } = {},
 ): MethodRef {
+  const arity = m.params?.length ?? 0;
   return {
+    // ★★★ v17：方法 id 用**可读形式** ★★★
+    //
+    //   id = `<unitId>#<methodName>` —— 与画布 / 树定位一致。
+    //   arity 单独放在 `arity` 字段 —— 需要区分重载时读它，不靠 id 编码。
+    //
+    //   ★ 为什么不用 `<unitId>#<name>@<arity>` 当 id：
+    //     ① id 会出现在 UI 的 React key、树的锚点、边的 from/to ——
+    //        带 arity 会让「双击画布方法 → 树里定位」对不上
+    //     ② 重载在真实工程里罕见，而**读起来不直观**的代价是天天付
+    //
+    //   ★ 事实层里方法级边仍然是精确的 ——
+    //     `MethodEdge` 的 from/to 用可读 id，
+    //     而 `MethodRef.arity` 保留了参数个数信息。
     id: methodId(unit.id, m.name),
     name: m.name,
     unitId: unit.id,
+    arity,
     signature: methodSignature(m),
     active: opts.active,
     order: opts.order,
@@ -286,6 +298,21 @@ export function buildMethodEdges(options: BuildMethodEdgesOptions): MethodEdgeRe
     return ifaceId ? `${ifaceId}#${name}` : id;
   };
 
+  /**
+   * ★★★ v17：目标方法 id —— 可读形式 `<unitId>#<method>`。
+   *
+   * ★ 目标方法可能：
+   *   · 在目标单元里**声明**了 → 用它的名字
+   *   · 是**继承**来的（BaseMapper.selectList）→ 同上
+   *   · 完全找不到 → 同上
+   *
+   * ★ 参数个数不参与 id ——
+   *   `MethodRef.arity` 已经单独记录了它，
+   *   而 id 要保持可读（UI / 树定位都靠它）。
+   */
+  const targetMethodId = (target: CodeUnit, name: string): string =>
+    methodId(target.id, name);
+
   const addEdge = (
     from: string,
     to: string,
@@ -359,7 +386,7 @@ export function buildMethodEdges(options: BuildMethodEdgesOptions): MethodEdgeRe
             for (const mname of viaHelper) {
               addEdge(
                 fromId,
-                methodId(mapper.id, mname),
+                targetMethodId(mapper, mname),
                 0.85,
                 'resolved',
                 `实参 ${arg} → ${helper.fqn.split('.').pop()}.${call.target}() → ${mapper.fqn.split('.').pop()}.${mname}()`,
@@ -373,7 +400,7 @@ export function buildMethodEdges(options: BuildMethodEdgesOptions): MethodEdgeRe
           for (const mname of inherited) {
             addEdge(
               fromId,
-              methodId(mapper.id, mname),
+              targetMethodId(mapper, mname),
               0.5,
               'inferred',
               `实参 ${arg} → ${mapper.fqn.split('.').pop()} · 继承方法 ${mname}()`,
@@ -385,6 +412,52 @@ export function buildMethodEdges(options: BuildMethodEdgesOptions): MethodEdgeRe
         const receiverType = call.receiver ?? '';
         let target: CodeUnit | undefined;
         let how = '';
+
+        // ★★★ v14：**同类裸调用** —— `memberCounts(rows)`
+        //
+        //   ★ 问题：
+        //     Java 里同类的私有辅助方法**不需要接收者**：
+        //
+        //       Map<Long, Integer> counts = memberCounts(rows);
+        //                                  ↑ 裸调用
+        //
+        //     老逻辑只记**带接收者**的调用（`x.y()`）——
+        //     这条边整个丢了，方法级链子在「Service 内部」就断了，
+        //     `PoolMemberMapper.selectMemberCounts` 完全看不见。
+        //
+        //   ★ 解法：
+        //     扫描期已经判定好了（`self: true`）——
+        //     只有当调用名**恰好**是本类已声明的方法名时，
+        //     才会被标成「同类调用」。
+        //     于是这里直接：**目标就是本单元自己**。
+        //
+        //   ★ 置信度 0.95 —— 比「按类型猜接收者」还高，
+        //     因为名字完全匹配本类的声明。
+        if (call.self) {
+          const selfCandidates = (unit.methods ?? []).filter((x) => x.name === call.target);
+          if (selfCandidates.length === 1) {
+            addEdge(
+              fromId,
+              targetMethodId(unit, call.target),
+              0.95,
+              'resolved',
+              `同类调用 · 方法 ${call.target}()`,
+            );
+            continue;
+          }
+          if (selfCandidates.length > 1) {
+            for (const c of selfCandidates) {
+              addEdge(
+                fromId,
+                targetMethodId(unit, c.name),
+                0.6,
+                'inferred',
+                `同类调用 · 重载（${selfCandidates.length} 个同名方法）`,
+              );
+            }
+            continue;
+          }
+        }
 
         if (receiverType) {
           target = resolveType(receiverType, unit.projectId, index);
@@ -406,7 +479,7 @@ export function buildMethodEdges(options: BuildMethodEdgesOptions): MethodEdgeRe
           if (candidates.length === 1) {
             addEdge(
               fromId,
-              methodId(target.id, call.target),
+              targetMethodId(target, call.target),
               0.9,
               'resolved',
               how ? `${how} · 方法 ${call.target}()` : `方法 ${call.target}()`,
@@ -418,7 +491,7 @@ export function buildMethodEdges(options: BuildMethodEdgesOptions): MethodEdgeRe
             for (const c of candidates) {
               addEdge(
                 fromId,
-                methodId(target.id, c.name),
+                targetMethodId(target, c.name),
                 0.6,
                 'inferred',
                 `${how ?? '类型匹配'} · 重载（${candidates.length} 个同名方法）`,
@@ -451,7 +524,7 @@ export function buildMethodEdges(options: BuildMethodEdgesOptions): MethodEdgeRe
             if (implCandidates.length === 1) {
               addEdge(
                 fromId,
-                methodId(impl.id, call.target),
+                targetMethodId(impl, call.target),
                 0.8,
                 'resolved',
                 `${how ?? '类型匹配'} · 接口 ${simpleNameOf(target)} → 实现 ${simpleNameOf(impl)} · 方法 ${call.target}()`,
@@ -486,7 +559,7 @@ export function buildMethodEdges(options: BuildMethodEdgesOptions): MethodEdgeRe
           if (isInheritedMethodName(target, call.target, index)) {
             addEdge(
               fromId,
-              methodId(target.id, call.target),
+              targetMethodId(target, call.target),
               0.7,
               'inferred',
               `${how ?? '类型匹配'} · 继承方法 ${call.target}()（BaseMapper 提供）`,
@@ -506,7 +579,7 @@ export function buildMethodEdges(options: BuildMethodEdgesOptions): MethodEdgeRe
           if (toMethod) {
             addEdge(
               fromId,
-              methodId(fallback.target.id, toMethod.name),
+              targetMethodId(fallback.target, toMethod.name),
               0.3,
               'fallback',
               `文件级引用 · ${call.target}() 未解析到具体方法`,

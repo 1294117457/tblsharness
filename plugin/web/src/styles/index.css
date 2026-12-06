@@ -178,6 +178,45 @@ code { font-family: var(--mono); font-size: 12px; color: #b9d1ff; }
 /* ? ??????? ?? ?? / ?? / ?? / ??????? align-self ?? */
 .content > * { min-height: 0; }
 
+/* ═══════════════════════════════════════════════════════════════════════
+   ★★★ v20：工程视图（`.combined`）—— 左侧树**独立滚动**
+   ═══════════════════════════════════════════════════════════════════════
+
+   ★ 问题（用户原话）：「左侧工程目录不能滚动」
+
+   ★ 根因（实测的 computed style）：
+     .content          clientH=332  scrollH=401  overflowY=auto  ← **它成了滚动容器**
+     .combined         clientH=280  scrollH=381
+     .combined-tree    clientH=131  scrollH=131  overflowY=auto  ← 内容不够高，滚动条不出现
+
+   ★ 为什么：
+     `.content` 是 `overflow: auto` —— 页面级滚动。
+     `.combined` 是 `flex: 1` 但父级会滚动，于是它的**高度被压缩**，
+     `.combined-tree` 的 `height: 100%` 拿到的是一个被挤压的值；
+     而树内容本身（4 个折叠的工程行）只有 131px —— **比容器还矮**，
+     所以 `overflow-y: auto` 永远不触发。
+
+     ★ 浏览器也印证了这一点：只有一个滚动容器 —— `.content`。
+       （点工程树里的按钮时，Chrome 报 "Found 1 scroll container(s)"）
+
+   ★ 修法 —— **让 `.content` 不滚，让里面的人滚**：
+     ① `.content` 在工程视图下 `overflow: hidden`
+        —— 它的高度由 `.main` 的 flex 分配，**不再由内容撑开**。
+     ② `.combined` 拿到完整高度（`flex: 1` + `min-height: 0`）
+     ③ `.combined-tree` 拿到 grid 单元的完整高度 → 树内容比它高时**自己滚**
+     ④ `.combined-board` 同理（右侧关系面板独立滚）
+
+   ★ 为什么用 `:has()` 而不是加个 class：
+     `.content` 被**所有视图**共用 —— 领域 / 关系 / 模块 / 漂移
+     那些面板是普通文档流，需要 `.content` 自己滚。
+     所以只对「里面是 `.combined`」这一种情况改。
+   ═══════════════════════════════════════════════════════════════════════ */
+.content:has(> .combined) {
+  overflow: hidden;
+  /* ★ 高度由 flex 分配 —— 不再被内容撑开 */
+  height: 0;
+}
+
 .statusbar {
   display: flex;
   gap: 18px;
@@ -1485,7 +1524,7 @@ code { font-family: var(--mono); font-size: 12px; color: #b9d1ff; }
 
 /* .mx-entry .mx-col-label */
 .mx-entry .mx-col-label { color: #7fc7ff; }
-.mx-business .mx-col-label { color: #61dc97; }
+.mx-business .mx-col-label { color: #ff6b6b; }
 .mx-persistence .mx-col-label { color: #f5b942; }
 .mx-entity .mx-col-label { color: #3ddc97; }
 .mx-client .mx-col-label { color: #b9a6ff; }
@@ -1548,9 +1587,42 @@ code { font-family: var(--mono); font-size: 12px; color: #b9d1ff; }
   display: grid;
   gap: 8px;
   min-width: 0;
+  /* ★ v20：高度由 grid 单元决定 —— 内容比它高时**自己滚**
+   *
+   *   ★ 之前是 `height: 100%` ——
+   *     父级（`.content`）在滚的时候，这个 `100%` 拿到的是被压缩的值，
+   *     树的滚动条永远不出现（内容不够高）。
+   *
+   *   ★ 现在 `.content:has(> .combined)` 不滚了，
+   *     `.combined` 拿到完整高度，grid 单元把高度分给它 ——
+   *     `min-height: 0` 是 grid/flex 里能缩到内容以下的**必要条件**。
+   */
   height: 100%;
   min-height: 0;
   align-content: start;
+  /* ★★★ v20：**这一行是「树能滚」的关键** ★★★
+   *
+   *   ★ 问题（用户原话）：「左侧工程目录不能滚动」
+   *
+   *   ★ 根因（实测）：
+   *     `.cb-project` 有 `overflow: hidden`（为了圆角裁剪），
+   *     而 **grid 的 `auto` 行高**会把「有 overflow 的项」
+   *     当成**没有内在高度贡献** ——
+   *     于是每一行 `.cb-project` 只有 64px（只剩表头），
+   *     里面 27000px 的内容被**裁掉**，也滚不到。
+   *
+   *     实测：
+   *       .cb-project   clientH=64    scrollH=27633  overflow=hidden
+   *       .combined-tree clientH=280 scrollH=280    ← 没有可滚的高度
+   *
+   *   ★ 修法：`grid-auto-rows: max-content`
+   *     —— 行高**按内容的最大高度**算，
+   *     `overflow: hidden` 不再吃掉内在高度贡献。
+   *
+   *   ★ 实测效果：
+   *       .combined-tree  clientH=280  scrollH=34150  ← 能滚了
+   */
+  grid-auto-rows: max-content;
   overflow-y: auto;
   overflow-x: hidden;
   padding-right: 4px;
@@ -1874,7 +1946,7 @@ code { font-family: var(--mono); font-size: 12px; color: #b9d1ff; }
    ?? v3 ??????entry??????/ function???????/ foundation????????
        / ui??????/ request?????? */
 .cb-entry .cb-col-label { color: #7fc7ff; }
-.cb-function .cb-col-label { color: #61dc97; }
+.cb-function .cb-col-label { color: #ff6b6b; }
 .cb-foundation .cb-col-label { color: #f5b942; }
 .cb-request .cb-col-label { color: #b9a6ff; }
 .cb-ui .cb-col-label { color: #ff9d5c; }
@@ -2778,12 +2850,12 @@ button.cb-group-head:hover { background: var(--panel2); }
   width: 12px;
   text-align: center;
 }
-.cat-entry .cb-cat-icon { color: #7fc7ff; }
-.cat-function .cb-cat-icon { color: #61dc97; }
-.cat-foundation .cb-cat-icon { color: #f5b942; }
-.cat-data .cb-cat-icon { color: #3ddc97; }
+.cb-cat-icon.cat-entry { color: #7fc7ff; }
+.cb-cat-icon.cat-function { color: #ff6b6b; }
+.cb-cat-icon.cat-foundation { color: #f5b942; }
+.cb-cat-icon.cat-data { color: #3ddc97; }
 /* ? v10???? ?? ????????????? */
-.cat-support .cb-cat-icon { color: #b9a6ff; }
+.cb-cat-icon.cat-support { color: #b9a6ff; }
 
 /* ???? ????????? ???? */
 .cb-item {
@@ -2831,7 +2903,7 @@ button.cb-group-head:hover { background: var(--panel2); }
 }
 /* ?? ??????? ???? ?????????? */
 .cb-item.cat-entry { box-shadow: inset 2px 0 0 #7fc7ff; }
-.cb-item.cat-function { box-shadow: inset 2px 0 0 #61dc97; }
+.cb-item.cat-function { box-shadow: inset 2px 0 0 #ff6b6b; }
 .cb-item.cat-foundation { box-shadow: inset 2px 0 0 #f5b942; }
 .cb-item.cat-data { box-shadow: inset 2px 0 0 #3ddc97; }
 .cb-item.cat-support { box-shadow: inset 2px 0 0 #b9a6ff; }
@@ -2939,7 +3011,7 @@ button.cb-group-head:hover { background: var(--panel2); }
   color: var(--muted);
 }
 .rp-kind.entry { background: rgba(127, 199, 255, .16); color: #7fc7ff; }
-.rp-kind.unit { background: rgba(97, 220, 151, .16); color: #61dc97; }
+.rp-kind.unit { background: rgba(255, 107, 107, .16); color: #ff6b6b; }
 .rp-kind.table { background: rgba(245, 185, 66, .16); color: #f5b942; }
 .rp-title {
   margin: 0;
@@ -3067,7 +3139,7 @@ button.cb-group-head:hover { background: var(--panel2); }
 }
 .rp-group-label { font-size: 11px; font-weight: 650; }
 .rp-group-label.rp-layer-entry { color: #7fc7ff; }
-.rp-group-label.rp-layer-function { color: #61dc97; }
+.rp-group-label.rp-layer-function { color: #ff6b6b; }
 .rp-group-label.rp-layer-foundation { color: #f5b942; }
 .rp-group-label.rp-layer-ui { color: #ff9d5c; }
 .rp-group-label.rp-layer-request { color: #b9a6ff; }
@@ -3348,9 +3420,57 @@ button.cb-group-head:hover { background: var(--panel2); }
   font-style: italic;
   font-size: 9px;
 }
+/* ══════════════════════════════════════════════════════════
+   ★★★ v21：**字段行** —— 数据体框里的「槽位」
+   ══════════════════════════════════════════════════════════
+   ★ 字段和方法长得像（名字 + 类型），但语义不同：
+     · 方法 —— 行为（可调用）
+     · 字段 —— 形状（被动数据）
+   ★ 所以用**方形**的点（方法是圆点），
+     一眼能分出「这个框列的是字段，不是方法」。
+   ══════════════════════════════════════════════════════════ */
+.rc-node-fields {
+  border-top-color: rgba(120, 200, 255, .18);
+}
+.rc-field {
+  color: var(--fg);
+}
+.rc-field-dot {
+  flex: 0 0 auto;
+  width: 4px;
+  height: 4px;
+  border-radius: 1px;
+  background: currentColor;
+  opacity: .55;
+  align-self: center;
+}
+.rc-field-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.rc-field-type {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  opacity: .75;
+  font-style: italic;
+}
+/* ★ 必填标记 —— 一眼看出哪些字段是必传的 */
+.rc-field-req {
+  flex: 0 0 auto;
+  color: #7fc7ff;
+  font-weight: 700;
+}
 /* ?? ?????? */
 .rc-node.rc-layer-entry { border-left: 3px solid #7fc7ff; }
-.rc-node.rc-layer-function { border-left: 3px solid #61dc97; }
+.rc-node.rc-layer-function { border-left: 3px solid #ff6b6b; }
 .rc-node.rc-layer-foundation { border-left: 3px solid #f5b942; }
 .rc-node.rc-layer-ui { border-left: 3px solid #ff9d5c; }
 .rc-node.rc-layer-request { border-left: 3px solid #b9a6ff; }
@@ -3441,7 +3561,7 @@ button.cb-group-head:hover { background: var(--panel2); }
   vertical-align: middle;
 }
 .rc-legend-item.rc-layer-entry::before { background: #7fc7ff; }
-.rc-legend-item.rc-layer-function::before { background: #61dc97; }
+.rc-legend-item.rc-layer-function::before { background: #ff6b6b; }
 .rc-legend-item.rc-layer-foundation::before { background: #f5b942; }
 
 /* ??????????????????????????????????????????????????????????

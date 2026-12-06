@@ -268,6 +268,117 @@ function extractTables(source: string): NonNullable<CodeUnit['tables']> {
   return tables;
 }
 
+/**
+ * ★★★ v23：这个源文件**是不是声明了 `__tablename__`**。
+ *
+ * ★ 判据（三个条件都要满足）：
+ *
+ *   ① `__tablename__` 出现在**赋值左侧** —— `__tablename__ = "stock"`
+ *      —— 而不是 `model.__tablename__`（读取别人的）
+ *
+ *   ② 那行**不在注释里** —— `# __tablename__ = "x"`
+ *
+ *   ③ 那行**不在字符串里** —— `"__tablename__ = 'x'"`
+ *
+ * ★ 为什么必须这么严（用户原话：「数据体中，我看到很多的 service 和 mapper」）：
+ *
+ *   实证（用户工程）：
+ *     · `collector/src/common/health_spec.py`
+ *       —— 注释里写「`model.__tablename__` 应该与 collect/model/*.py 保持一致」
+ *       —— 老判据把它判成数据体 ❌（它其实是一份**规格文档**）
+ *
+ *     · `quantor/tools/check_sources.py`
+ *       —— `tname = model.__tablename__` 只是**读别人的表名**
+ *       —— 老判据也把它判成数据体 ❌（它其实是一个**检查脚本**）
+ *
+ *   ★ 这两个都判错的话，「数据体层」里就混进了一堆 Service / 工具 ——
+ *     正是用户抱怨的「数据体里怎么有这么多 service 和 mapper」。
+ */
+function declaresTablename(source: string): boolean {
+  // ── 先把注释和字符串里的内容**抹掉**（保留换行，好定位行）──
+  const stripped = stripPythonCommentsAndStrings(source);
+
+  // ── 再找「赋值左侧」的 __tablename__ ──
+  //   `__tablename__ = "x"` / `__tablename__: str = "x"`
+  //   ★ 前面不能有 `.` —— `model.__tablename__ = ...` 是改别人的属性，不是声明
+  return /(?<![\w.])__tablename__\s*(?::[^=\n]+)?=/.test(stripped);
+}
+
+/**
+ * ★ 把 Python 源码里的**注释**和**字符串字面量**抹掉。
+ *
+ * ★ 目的：让「关键词是否出现在代码里」的判定不被注释/文档字符串干扰。
+ *
+ * ★ 做法（逐字符扫描）：
+ *   · `#` 到行尾 → 注释
+ *   · `"""` / `'''` → 文档字符串（多行）
+ *   · `"` / `'` → 普通字符串
+ *   · 其它字符原样保留（用空格替换，保持长度/行号）
+ */
+function stripPythonCommentsAndStrings(source: string): string {
+  let out = '';
+  let i = 0;
+  const n = source.length;
+
+  while (i < n) {
+    const ch = source[i]!;
+    const next = source[i + 1];
+
+    // ── 行注释 ──
+    if (ch === '#') {
+      while (i < n && source[i] !== '\n') {
+        out += source[i] === '\n' ? '\n' : ' ';
+        i++;
+      }
+      continue;
+    }
+
+    // ── 三引号（文档字符串）──
+    if ((ch === '"' || ch === "'") && next === ch && source[i + 2] === ch) {
+      const quote = ch.repeat(3);
+      out += '   ';
+      i += 3;
+      while (i < n) {
+        if (source.startsWith(quote, i)) {
+          out += '   ';
+          i += 3;
+          break;
+        }
+        out += source[i] === '\n' ? '\n' : ' ';
+        i++;
+      }
+      continue;
+    }
+
+    // ── 单行字符串 ──
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      out += ' ';
+      i++;
+      while (i < n) {
+        if (source[i] === '\\') {
+          out += '  ';
+          i += 2;
+          continue;
+        }
+        if (source[i] === quote) {
+          out += ' ';
+          i++;
+          break;
+        }
+        out += source[i] === '\n' ? '\n' : ' ';
+        i++;
+      }
+      continue;
+    }
+
+    out += ch;
+    i++;
+  }
+
+  return out;
+}
+
 /** 推 kind。 */
 /**
  * ★ 抽模块里定义的**主要类名**。
@@ -471,8 +582,24 @@ function roleOfPython(
   }
 
   // 3) 数据结构（实体）★ 语法级事实 —— __tablename__
+  //
+  // ★★★ v23：**必须是「声明」**，不能只是「提到」 ★★★
+  //
+  //   ★ 问题（用户原话）：
+  //     `__tablename__` 这个词出现在两种完全不同的位置：
+  //
+  //       ① **声明** —— `__tablename__ = "stock"`     → 它是数据体 ✅
+  //       ② **读取** —— `tname = model.__tablename__` → 它只是在读别人的表名 ❌
+  //       ③ **注释** —— 「`model.__tablename__` 应与 … 保持一致」 → 更不是 ❌
+  //
+  //   ★ 老判据 `/__tablename__/.test(source)` 把三种都算上了 ——
+  //     于是 `tools/check_sources.py`（一个检查脚本）
+  //     和 `common/health_spec.py`（一个文档模块）都被判成数据体 ❌
+  //
+  //   ★ 正确判据：**赋值形态** ——
+  //     `__tablename__` 出现在**赋值左侧**，且**不在注释/字符串里**。
   if (kind === 'po') return role('data', 'fact');
-  if (/__tablename__/.test(source)) return role('data', 'fact');
+  if (declaresTablename(source)) return role('data', 'fact');
 
   // 4) ★★★ 纯逻辑 / core 层 → 功能层
   //    「零 IO」是纯计算单元的**定义特征** —— 判据是「不碰任何资源」。

@@ -1,4 +1,4 @@
-﻿import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { role, type CodeUnit, type Route, type WorkspaceConfig } from '../src/kernel/ir/index.js';
 import type { Domain } from '../src/kernel/ir/link.js';
 import { buildLinks } from '../src/kernel/scan/links.js';
@@ -206,6 +206,8 @@ describe('buildTaxonomy', () => {
       projectId: 'backend',
       file: 'attribution-user/src/main/java/com/attribution/user/service/UserService.java',
       kind: 'service',
+      // ★ v17：layer 维度直接读 `unit.role` —— 显式声明功能层
+      role: role('function'),
       tables: [{ key: 'sys_users', belong: 'primary', via: 'orm' }],
     }),
     unit({
@@ -236,8 +238,12 @@ describe('buildTaxonomy', () => {
   it('layer 维度识别 controller / service', () => {
     const tax = buildTaxonomy(units, workspaceConfig);
     const layers = tax.groups.filter((g) => g.dimension === 'layer').map((g) => g.id);
-    expect(layers).toContain('backend/controller');
-    expect(layers).toContain('backend/service');
+    // ★★★ v17：layer 维度直接读 `unit.role` —— 与事实层同源 ★★★
+    //   之前它按**路径关键词**自己猜一套（controller / service / repository…），
+    //   于是同一个类在「事实层」和「粗分类维度」里得到不同答案。
+    //   现在只有一套语义：`Role.layer`。
+    expect(layers).toContain('backend/entry');
+    expect(layers).toContain('backend/function');
   });
 
   it('module 维度识别 Maven 子模块', () => {

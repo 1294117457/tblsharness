@@ -17,6 +17,7 @@ import type {
   ModuleFact,
   PickResult,
   RelationDensity,
+  RelationDetail,
   RelationView,
   Snapshot,
   Status,
@@ -281,9 +282,21 @@ export class EcpClient {
    *   compact  精简 —— 只画主干三层 + 方法签名
    *   standard 标准 —— 主干 + 数据体 + 数据流转线
    *   full     完整 —— 再加上支撑层和全部挂载线
+   *
+   * ★★★ v23：detail = 显示层级（默认 flow）
+   *   chain 纯链路 / flow 数据流 / dense 密集（方法框 + 工具）/ class 类级
    */
-  async relations(centerId: string, density: RelationDensity = 'standard'): Promise<RelationView> {
-    return this.get(`/api/relations/${encodeURIComponent(centerId)}?density=${density}`);
+  async relations(
+    centerId: string,
+    density: RelationDensity = 'standard',
+    showInjected = false,
+    detail?: RelationDetail,
+  ): Promise<RelationView> {
+    const injected = showInjected ? '&injected=1' : '';
+    const detailPart = detail ? `&detail=${detail}` : '';
+    return this.get(
+      `/api/relations/${encodeURIComponent(centerId)}?density=${density}${detailPart}${injected}`,
+    );
   }
 
   // ══════════════════════════════════════════════════════════

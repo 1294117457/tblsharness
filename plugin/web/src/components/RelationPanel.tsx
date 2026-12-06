@@ -5,7 +5,7 @@ import { api } from '../api/client';
 import { RelationCanvas, type CanvasDirection, type CanvasMount } from './RelationCanvas';
 
 /**
- * ★★★ v10：节点的画布层身份 —— 数据体层 vs 支撑层要分开。
+ * ★★★ v10/v17：节点的画布层身份 —— 数据体层 vs 支撑层要分开。
  *
  * ══════════════════════════════════════════════════════════════
  * 为什么需要这个函数
@@ -16,6 +16,9 @@ import { RelationCanvas, type CanvasDirection, type CanvasMount } from './Relati
  *
  *   旧写法 `n.layer ?? (n.kind === 'table' ? 'table' : 'data')` 会把
  *   支撑层也归成 `'data'` → 画布上工具和数据体视觉上分不开。
+ *
+ * ★ v17：基础层的 category 改成了 'component' ——
+ *   所以「支撑层」现在可以单靠 category 判定，不用再排除基础层。
  *
  * ★ 三种情况：
  *   ① 有 layer                → 三个链路层之一（entry/function/foundation）
@@ -302,6 +305,17 @@ export function RelationPanel({
             order: s.order,
           })),
         ],
+        // ★★★ v21：**字段** —— 数据体框里显示的字段 ★★★
+        //
+        //   ★ 只有数据体单元有字段 —— 其它层为 undefined。
+        //   ★ 数据体中心模式下（内核只给一个框），
+        //     这个框显示的就是「这个数据体长什么样」。
+        fields: n.fields?.map((f) => ({
+          name: f.name,
+          type: f.type,
+          required: f.required,
+          comment: f.comment,
+        })),
       })),
       edges: view.edges
         // ★ 指向被折叠入口的边 → 改指折叠节点

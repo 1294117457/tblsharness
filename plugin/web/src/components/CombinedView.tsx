@@ -72,19 +72,9 @@ export function CombinedView(): React.ReactElement {
 
   /** ★ 选中一个树节点 —— 右侧显示它的关联。 */
   const selectNode = (item: TreeItem) => {
-    // ★★★ v7：方法项 → 选中它所属的单元 ★★★
-    //
-    //   方法在关系图里没有独立节点 —— 关系是挂在**单元**上的。
-    //   所以点方法时，中心应该是它所属的类。
-    //
-    //   ★ 但显示名用方法名 —— 用户知道自己在看哪个方法。
-    if (item.kind === 'method' && item.unitId) {
-      setSelected(item.unitId);
-      setSelectedLabel(`${item.label}  ·  ${item.sub ?? ''}`.trim());
-      return;
-    }
-    setSelected(item.id);
-    setSelectedLabel(item.label);
+    const picked = pickTreeTarget(item);
+    setSelected(picked.centerId);
+    setSelectedLabel(picked.label);
   };
 
   // ── 每个工程的树 ──
@@ -115,10 +105,13 @@ export function CombinedView(): React.ReactElement {
    */
   const revealInTree = useCallback(
     (nodeId: string) => {
-      // ★★★ v11：方法 id —— `<unitId>#<methodName>`
+      // ★★★ v11/v17：方法 id —— `<unitId>#<methodName>@<arity>`
+      //
+      //   ★ arity 必须在拆名字时剥掉 —— 否则 methodName 会变成
+      //     `login@1`，和树里的 `handler`（只有方法名）对不上。
       const hash = nodeId.indexOf('#');
       const methodUnitId = hash > 0 ? nodeId.slice(0, hash) : null;
-      const methodName = hash > 0 ? nodeId.slice(hash + 1) : null;
+      const methodName = hash > 0 ? stripArity(nodeId.slice(hash + 1)) : null;
 
       // ★ 找到这个节点在哪个工程、哪个分类、哪个分组里
       for (const p of projects) {
@@ -172,6 +165,25 @@ export function CombinedView(): React.ReactElement {
     },
     [projects],
   );
+
+/**
+ * ★★★ v17：剥掉方法 id 里的 arity 后缀。
+ *
+ *   `login@1` → `login`
+ *
+ * ★ 为什么要剥：
+ *   树里的入口项只有 `handler`（方法名，没有 arity）。
+ *   如果不剥，`methodName` 会变成 `login@1`，跟 handler 对不上 ——
+ *   「双击画布方法 → 树里定位」就失效了。
+ */
+function stripArity(name: string): string {
+  const at = name.lastIndexOf('@');
+  if (at === -1) return name;
+  const tail = name.slice(at + 1);
+  // ★ 只在尾巴是纯数字时才剥 —— 方法名本身可能带 `@`
+  if (!/^\d+$/.test(tail)) return name;
+  return name.slice(0, at);
+}
 
   if (projects.length === 0) {
     return (
@@ -231,6 +243,53 @@ export function CombinedView(): React.ReactElement {
       )}
     </div>
   );
+}
+
+/**
+ * ★★★ v18：选中树节点时，**传什么 id 给内核**。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★ 为什么要抽出来
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   这是一个**纯函数**（没有 React 状态），可单测 ——
+ *   而它决定了画布展示的是「一条链路」还是「整个类的引用」。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★ 核心规则：方法项要传**方法 id**，不是单元 id
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   ★ 老行为（v7）：`centerId = item.unitId`
+ *     —— 传给内核的是**单元 id**（`PoolController`，不带 `#`）。
+ *     内核据此判定「这是类级中心」→ 走**类级 BFS**（文件级引用边）→
+ *     把这个 Controller 的**所有**引用单元都拉进来。
+ *
+ *   ★★ 用户的原话：
+ *     「当前我选中一个 controller 的一个方法，
+ *       会显示这个 controller 所有方法关联的 service」
+ *
+ *     —— 正是这个 bug：点 list()，collect() 调的 service 也冒出来了。
+ *
+ *   ★ 新行为：`centerId = item.id`（`PoolController#list`）
+ *     —— 内核识别到 `#` → 走**方法级 BFS**（方法级调用边）→
+ *     只显示这个方法真正走过的链路。
+ *
+ *   ★ 兼容性：内核在方法 id 解析不出来时会自动降级回类级，
+ *     所以老数据（方法不存在 / 扫描过期）也不会 404。
+ *
+ * @param item 树节点
+ * @returns 传给内核的中心 id + 显示名
+ */
+export function pickTreeTarget(item: TreeItem): { centerId: string; label: string } {
+  // ★ 方法项 —— 用**方法 id**（带 `#`）
+  if (item.kind === 'method' && item.id.includes('#')) {
+    return {
+      centerId: item.id,
+      label: `${item.label}  ·  ${item.sub ?? ''}`.trim(),
+    };
+  }
+  // ★ 其它（单元 / 入口 / 表）—— 用它自己的 id
+  return { centerId: item.id, label: item.label };
 }
 
 // ══════════════════════════════════════════════════════════

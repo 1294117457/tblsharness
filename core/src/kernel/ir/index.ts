@@ -253,11 +253,55 @@ export function role(spec: Layer | Category, source?: RoleSource): Role {
 
 /**
  * ★ 基础层角色 —— 带细分的构造。
+ *
+ * ★★★ v17：category 从 'support' 改成 'component' ★★★
+ *
+ *   ★ 为什么要改：
+ *     之前基础层的 category 是 'support' —— 于是「基础层」和「横切支撑层」
+ *     共用了同一个 category，代码里到处是双重否定：
+ *
+ *         u.role.category === 'support' && !u.role.layer   // 「真横切」
+ *
+ *     改后语义变成**单条件**：
+ *
+ *         isCrossCut(r)    = r.category === 'support'    // 横切（工具/配置）
+ *         isFoundation(r)  = r.category === 'component' && r.layer === 'foundation'
+ *
+ *   ★ 三个 category 的语义（互斥且完备）：
+ *     component —— 有实现的单元（**占层**：entry/function/foundation）
+ *     data      —— 层间流动的载体（**不占层**）
+ *     support   —— 横切单元（**不占层**）
  */
 export function foundationRole(kind: FoundationKind, source?: RoleSource): Role {
   return source
-    ? { category: 'support', layer: 'foundation', foundationKind: kind, roleSource: source }
-    : { category: 'support', layer: 'foundation', foundationKind: kind };
+    ? { category: 'component', layer: 'foundation', foundationKind: kind, roleSource: source }
+    : { category: 'component', layer: 'foundation', foundationKind: kind };
+}
+
+/**
+ * ★★★ 判断一个角色是「真横切」—— 支撑层（工具 / 配置）。
+ *
+ * ★ 单条件判定 —— 取代到处散落的
+ *   `role.category === 'support' && !role.layer` 双重否定。
+ *
+ * ★ 基础层不算横切 —— 它的 category 是 'component'。
+ */
+export function isCrossCut(r: Role | undefined): boolean {
+  return r?.category === 'support' && r.layer === undefined;
+}
+
+/**
+ * ★★★ 判断一个角色是「基础层」。
+ */
+export function isFoundation(r: Role | undefined): boolean {
+  return r?.category === 'component' && r.layer === 'foundation';
+}
+
+/**
+ * ★ 判断一个角色是「数据体」（层间载体，不占层）。
+ */
+export function isData(r: Role | undefined): boolean {
+  return r?.category === 'data';
 }
 
 /**
@@ -329,6 +373,125 @@ export function isUnresolved(r: Role): boolean {
   return r.category === 'support' && r.supportKind === 'unknown';
 }
 
+// ════════════════════════════════════════════════════════════
+// ★★★ 方法级角色 —— 分类的真正最小单元
+// ════════════════════════════════════════════════════════════
+
+/**
+ * ★★★ 方法级分类状态 —— 「这个方法分清楚了没有」。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★ 为什么需要显式状态
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   静态规则**一定会有判不出来的情况**（异构方法、动态派发、
+ *   反射、纯业务计算、外部依赖无法解析……）。
+ *
+ *   ★ 如果这种情况被默默猜成某一层，
+ *     误判会**沉淀进事实层** —— 越积越多、越改越乱。
+ *
+ *   ★ 所以「判不出」必须是**一等信息**：
+ *     · 事实层如实记录 unresolved
+ *     · 树上有独立的「其他」目录承接它们
+ *     · 二次分类（Agent）拿到的就是这份待办清单
+ *
+ * ★ 四态的语义
+ *
+ *   resolved    已定论
+ *               —— 语法级事实（注解 / 直接资源命令）。
+ *               ★ 不可被纠正 —— 它是事实。
+ *
+ *   provisional 暂定
+ *               —— 弱证据推导（拓扑关系）。
+ *               ★ 可被更强证据推翻（Agent 二次分类会改它）。
+ *
+ *   unresolved  判不出
+ *               —— ★ 进「其他」目录，等 Agent 二次分类。
+ *               ★ **绝不猜** —— 猜错比不判更糟。
+ *
+ *   conflicted  证据打架
+ *               —— 多个规则给出矛盾结论（注解说功能层，
+ *                 结构说基础层）。
+ *               ★ 需要人工 / Agent 裁决。
+ */
+export type ClassificationState =
+  | 'resolved'
+  | 'provisional'
+  | 'unresolved'
+  | 'conflicted';
+
+/**
+ * ★★★ 方法级分类 —— 一个方法在分类体系里的完整定位。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★ 与类级 `Role` 的关系：**方法级为准，类级为汇总**
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   类级 Role   = 该类方法的**加权多数派**（summarizeMethodRoles）
+ *   方法级分类  = 这个方法**自己**的判定
+ *
+ * ★ 为什么必须下沉到方法：
+ *   「判定颗粒度从类降为方法」是设计文档里明确写的。
+ *   真实工程里混杂极常见：
+ *
+ *     @Service class OrderService {
+ *       save()        → 碰 DB              → 基础层
+ *       validate()    → 纯计算             → 支撑层
+ *       applyPolicy() → 调别的 Service      → 功能层
+ *     }
+ *
+ *   类级只能给**一个**答案 —— 必然错一半。
+ *
+ * ★ 为什么方法级**没有** `category='data'`：
+ *   数据体是**类级**概念 —— 一个 DTO 类没有「方法可分类」这回事。
+ *   方法级的 `layer === undefined` 就表示「不占层」（纯计算 / 配置）。
+ *
+ * ★ ★★ 注意命名：
+ *   已有 `MethodRole`（'chain' | 'sibling'）是「方法在链路图上的位置」——
+ *   和「方法在哪一层」是两回事。这里用 `MethodClassification` 避免混淆。
+ */
+export interface MethodClassification {
+  /** 它在链路的哪一格 —— undefined 表示「不占层」（纯计算 / 配置） */
+  layer?: Layer;
+  /** 基础层细分 —— layer='foundation' 时有值 */
+  foundationKind?: FoundationKind;
+  /** 横切细分 —— layer=undefined 时区分「纯计算」与「配置」 */
+  supportKind?: SupportKind;
+  /**
+   * ★ 判定来源 —— 决定能不能被纠正（与类级 `RoleSource` 同一套哲学）。
+   *
+   *   fact   —— 语法级事实（注解 / 直接资源命令）→ 不可改
+   *   graph  —— 拓扑推导 → 可被更强证据推翻
+   *   name   —— 命名约定 → 最弱，随时可被推翻
+   *   guess  —— 目录约定 / 兜底 → 最弱
+   */
+  roleSource?: RoleSource;
+  /** ★ 分类状态 —— 判不出就是 unresolved，不猜 */
+  state: ClassificationState;
+  /** ★ 证据 —— 「为什么判成这个」 */
+  evidence?: string[];
+}
+
+/**
+ * ★ 方法级角色的权重 —— 用于类级汇总。
+ *
+ * ★ 为什么不是简单计数：
+ *   一个「碰 DB 并下命令」的方法，比一个 getter 重得多。
+ *   简单计数会让 `OrderService`（3 个纯 getter + 1 个 save）
+ *   被汇总成支撑层 —— 但它显然是个写库的业务类。
+ *
+ * ★ 权重表：
+ *   entry / foundation → 3   （结构性位置强证据）
+ *   function           → 2
+ *   support            → 1   （纯计算，最轻）
+ */
+export const METHOD_ROLE_WEIGHT: Record<string, number> = {
+  entry: 3,
+  foundation: 3,
+  function: 2,
+  support: 1,
+};
+
 /**
  * ★★★ 语义角色 —— ★ 跨技术栈统一的关键（v3）。
  *
@@ -343,11 +506,15 @@ export function isUnresolved(r: Role): boolean {
  *     'client'      → { category:'component', layer:'request' }
  *     'entity'      → { category:'data' }        ← 不占层
  *     'contract'    → { category:'data' }        ← 不占层
- *     'cache'       → { category:'support', layer:'foundation', foundationKind:'cache' }
- *     'mq'          → { category:'support', layer:'foundation', foundationKind:'mq' }
+ *     'cache'       → { category:'component', layer:'foundation', foundationKind:'cache' }
+ *     'mq'          → { category:'component', layer:'foundation', foundationKind:'mq' }
  *     'util'        → { category:'support' }
  *     'config'      → { category:'support' }
  *     'support'     → { category:'support' }
+ *
+ *   ★ v17：基础层（含 cache / mq）的 category 由 'support' 改为 'component' ——
+ *     让 isCrossCut() / isFoundation() 都变成单条件判定，消除双重否定。
+ *     详见 `foundationRole()` 与 `isCrossCut()` / `isFoundation()`。
  */
 
 /** 代码单元的类型。跨技术栈统一的多态枚举。 */
@@ -478,6 +645,14 @@ export interface MethodCall {
   /** 出现在源码里的原始形态，如 `poolService.listPools(...)` */
   raw?: string;
   /**
+   * ★★★ 「同类调用」标记 —— `this.foo()` / 无接收者的 `foo()`。
+   *
+   *   ★ 为什么用**独立的标志位**而不是靠 owner 缺失来判断：
+   *     owner 缺失也可能是「调用了一个静态导入的方法」——
+   *     那种情况本类并没有声明它，不该被当成同类调用。
+   */
+  self?: boolean;
+  /**
    * ★★★ v9：调用实参 —— 「这次调用把谁传进去了」。
    *
    *   ★ 用途：
@@ -521,23 +696,39 @@ export interface MethodCall {
  *   文件级视图里，你无法回答「login() 到底调了哪个 Service 方法」。
  *
  * ══════════════════════════════════════════════════════════════
- * ★ id 的构造 —— `<unitId>#<methodName>`
+ * ★ id 的构造 —— `<unitId>#<methodName>@<arity>`
  * ══════════════════════════════════════════════════════════════
  *
- *   `p:java:com.x.AuthController#login`
+ *   `p:java:com.x.AuthController#login@1`
  *
  *   ★ 用 `#` 而不是 `:` —— 因为 `:` 已经是 id 的分隔符了。
- *   ★ 用方法**名**而不是序号 —— 方法重载会有歧义，
- *     但重载在真实工程里少见，且带参数会更啰嗦；
- *     解析时会优先匹配「名字 + 参数个数」都对得上的。
+ *
+ *   ★★★ v17：加 `@<arity>`（参数个数）—— 解决重载歧义 ★★★
+ *
+ *     之前 id 只用方法名 —— `save(User)` 和 `save(Order)` 会撞 id：
+ *       · 方法级边去重会把两条边吃掉一条
+ *       · Agent 引用方法时会指错
+ *
+ *     现在 id 带参数个数 —— `save@1` vs `save@2`。
+ *
+ *     ★ 为什么用 arity 而不是签名哈希：
+ *       · arity 短、可读，人一眼能看懂
+ *       · Java 重载几乎不会同参数个数（那才是真歧义）
+ *       · 签名哈希会让 facts.json 膨胀
  */
 export interface MethodRef {
-  /** 全局唯一 id —— `<unitId>#<methodName>` */
+  /** 全局唯一 id —— `<unitId>#<methodName>@<arity>` */
   id: string;
   /** 方法名 */
   name: string;
   /** 所属单元 id */
   unitId: string;
+  /**
+   * ★ 参数个数 —— 方法 id 的重载区分位。
+   *
+   * ★ 缺失 = 老数据（v2 事实层）—— 解析时按 -1 处理。
+   */
+  arity?: number;
   /** 签名摘要 —— 如 `login(LoginReq): LoginResp` */
   signature?: string;
   /** ★ 是否是「当前选中的那个方法」—— UI 用它高亮 */
@@ -788,6 +979,47 @@ export interface CodeUnit {
   /** ★ 元信息（前端路由的 title / name / icon 等） */
   meta?: Record<string, string>;
   methods?: MethodSig[];
+  /**
+   * ★★★ v17：**方法级角色** —— 分类的真正载体。
+   *
+   * ══════════════════════════════════════════════════════════════
+   * ★ 为什么加这个
+   * ══════════════════════════════════════════════════════════════
+   *
+   *   分类的最小单元是**方法**，不是类。
+   *   一个混杂类里，不同的方法可能属于不同的层：
+   *
+   *     @Service class OrderService {
+   *       save()        → 碰 DB         → 基础层
+   *       validate()    → 纯计算        → 支撑层
+   *       applyPolicy() → 调别的 Service → 功能层
+   *     }
+   *
+   *   类级只能给**一个**答案 —— 必然错一半。
+   *
+   * ★ key = 方法**名**（不是方法 id）
+   *   —— 它是 `CodeUnit` 的内部字段，unitId 冗余。
+   *
+   * ★ 某个方法**没有**记录 = 该方法还没被分类（视为 unresolved）。
+   */
+  methodRoles?: Record<string, MethodClassification>;
+  /**
+   * ★★★ v17：**类级角色的汇总说明** —— 「这个类为什么是这个层」。
+   *
+   * ★ 没有这个字段，用户看到「类在功能层」却不知道依据。
+   *
+   * ★ `distribution` 兼作**质量指标**：
+   *   unresolved / conflicted 的数量 = 静态规则的覆盖缺口
+   *   = 二次分类（Agent）的输入清单规模。
+   */
+  roleSummary?: {
+    /** 各分类状态的方法计数 */
+    distribution: Record<ClassificationState, number>;
+    /** 主导层 —— 加权多数派 */
+    dominant?: Layer;
+    /** 主导理由（人可读） */
+    reason?: string;
+  };
   fields?: FieldSig[];
   refs?: Ref[];
   /**
@@ -1535,7 +1767,20 @@ export interface TableSnapshot {
 
 /** 事实层 —— `ecp/facts.json` 的完整形状（工作区级）。 */
 export interface Facts {
-  version: 1;
+  /**
+   * ★★★ 事实层文件版本 —— 当前为 3。
+   *
+   * ★ v2 → v3 的结构变化：
+   *   ① `CodeUnit` 新增 `methodRoles` / `roleSummary`
+   *   ② 方法 id 格式变 `<unitId>#<name>@<arity>`
+   *   ③ 基础层 `role.category` 从 'support' 改为 'component'
+   *
+   *   ★ 改动事实层的**结构**（加字段 / 改字段形状）必须同时：
+   *     ① 把这里 + FACTS_VERSION 一起 +1
+   *     ② 让读取方能识别旧版本（FactsStore.readTolerant）
+   *   否则老 facts.json 会被当成新结构读 —— 静默错位比报错更糟。
+   */
+  version: 3;
   /** 最后扫描时间 */
   generatedAt?: string;
   /** 工作区级项目信息 */
@@ -1561,6 +1806,14 @@ export interface Facts {
   entries?: Entry[];
   /** ★ 全部链路 */
   chains?: Chain[];
+  /**
+   * ★★★ v2：全部方法级调用边（跨工程）。
+   *
+   *   ★ v2 的结构变化 —— 之前方法边只藏在每条 chain 里面，
+   *     想回答「这个方法到底被谁调用过」只能遍历所有链路；
+   *     现在方法边独立成一层，可以直接查、可以画全局调用图。
+   */
+  methodEdges?: MethodEdge[];
   /** 表结构快照（来自 tbls） */
   tables?: TableSnapshot[];
 }

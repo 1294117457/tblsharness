@@ -1,0 +1,30 @@
+{
+  "name": "harness",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "Harness —— 内核 + 各类客户端的 monorepo",
+  "workspaces": [
+    "sdk",
+    "core",
+    "launcher",
+    "plugin/*"
+  ],
+  "scripts": {
+    "build": "npm run build -w @harness/sdk && npm run build -w @harness/core && npm run build -w @harness/launcher && npm run build -w @harness/plugin-web",
+    "build:sdk": "npm run build -w @harness/sdk",
+    "build:core": "npm run build -w @harness/core",
+    "build:launcher": "npm run build -w @harness/launcher",
+    "build:web": "npm run build -w @harness/plugin-web",
+    "dev": "npm run dev --workspace @harness/launcher --",
+    "start": "npm run start --workspace @harness/launcher --",
+    "list": "npm run list --workspace @harness/launcher --",
+    "test": "npm run test -w @harness/core && npm run test -w @harness/launcher && npm run test -w @harness/plugin-web",
+    "typecheck": "npm run typecheck -w @harness/sdk && npm run typecheck -w @harness/core && npm run typecheck -w @harness/launcher && npm run typecheck -w @harness/plugin-web",
+    "typecheck:test": "npm run typecheck:test -w @harness/core",
+    "clean": "node -e \"for (const p of ['sdk','core','launcher','plugin/web']) require('fs').rmSync(p+'/dist',{recursive:true,force:true})\""
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

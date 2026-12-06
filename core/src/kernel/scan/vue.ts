@@ -72,7 +72,7 @@ export const vueAdapter: StackAdapter = {
     const parsedRoutes = parseVueRoutes(source);
     const hasRoutes = parsedRoutes.length > 0;
 
-    const role = roleOf(kind, source, hasRoutes);
+    const role = roleOf(kind, source, hasRoutes, file.endsWith('.vue'));
     const unit: CodeUnit = {
       id: unitId(ctx.projectId, 'vue', fqn),
       projectId: ctx.projectId,
@@ -302,6 +302,7 @@ function roleOf(
   kind: CodeUnit['kind'],
   source: string,
   hasRoutes: boolean,
+  isSfc: boolean = false,
 ): Role {
   // 1) ★★★ 真的解析出了 route 定义 → 入口层（语法级事实）
   if (hasRoutes) return role('entry', 'fact');
@@ -312,7 +313,34 @@ function roleOf(
   if (hasHttpCall(source)) return foundationRole('remote', 'fact');
 
   // 3) ★ 纯类型文件 → 数据体（不占层）
-  if (isTypeOnlyModule(source)) return role('data', 'fact');
+  //
+  //   ★★★ v23：**组件 / 页面优先于类型判定** ★★★
+  //
+  //   ★ 问题（用户原话）：
+  //     Vue SFC（`<script setup>`）里经常只有 interface 和编译宏：
+  //
+  //       <script setup lang="ts">
+  //         export interface ScheduleFilters { q: string }
+  //         const filters = defineModel<ScheduleFilters>('filters', { required: true })
+  //         defineProps<{ showAdvanced: boolean }>()
+  //         defineEmits<{ 'search-input': [] }>()
+  //       </script>
+  //
+  //   ★ `isTypeOnlyModule` 只看「有没有 interface/type」，
+  //     于是这个**组件**被判成数据体 ❌ ——
+  //     而它其实是功能层（界面），不是数据载体。
+  //
+  //   ★ 判据（更硬的语法事实）：
+  //     · 文件是 `.vue` → 它**一定是个组件**，不是数据体
+  //     · 编译宏（defineProps / defineEmits / defineModel / defineExpose）
+  //       → 它一定是个组件
+  //
+  //   ★ 真正的数据体是**独立的 .ts 模块**（`types.ts` / `interfaces.ts`）。
+  if (isVueComponentSource(source, isSfc)) {
+    // ★ 组件 → 落到下面的 kind 分支（view / component → 功能层）
+  } else if (isTypeOnlyModule(source)) {
+    return role('data', 'fact');
+  }
 
   // 4) ★ 页面 / 组件 / store / composable → 功能层
   //    ★ 用户决策：前端的「界面」与「状态」都归功能层，
@@ -334,6 +362,36 @@ function roleOf(
   //    · 否则 → 待定（等 refineRoles 用「谁引用我」定层）
   if (hasExternalSdkImport(source)) return foundationRole('sdk', 'graph');
   return unknownRole();
+}
+
+/**
+ * ★★★ v23：这个源文件**是不是一个 Vue 组件**（而不是数据体）。
+ *
+ * ★ 判据（两条，任一即可）：
+ *
+ *   ① 文件是 `.vue` —— SFC **永远**是组件
+ *   ② 用了 Vue 编译宏 —— `defineProps` / `defineEmits` /
+ *      `defineModel` / `defineExpose` / `defineOptions` / `defineSlots`
+ *
+ * ★ 为什么要有这条
+ *
+ *   组件里常只有 interface 和编译宏：
+ *
+ *     <script setup lang="ts">
+ *       export interface ScheduleFilters { q: string }
+ *       const filters = defineModel<ScheduleFilters>('filters', { required: true })
+ *       defineProps<{ showAdvanced: boolean }>()
+ *       defineEmits<{ 'search-input': [] }>()
+ *     </script>
+ *
+ *   只看「有没有 interface」的话，它会被判成**数据体** ——
+ *   但它其实是功能层（界面），不是数据载体。
+ *
+ *   ★ 真正的数据体是**独立的 .ts 模块**（`types.ts` / `interfaces.ts`）。
+ */
+function isVueComponentSource(source: string, isSfc: boolean): boolean {
+  if (isSfc) return true;
+  return /\bdefine(?:Props|Emits|Model|Expose|Options|Slots)\b/.test(source);
 }
 
 /** ★ 是否是路由文件 —— 前端链路的入口。 */

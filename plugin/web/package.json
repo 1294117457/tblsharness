@@ -4,6 +4,21 @@
   "private": true,
   "type": "module",
   "description": "ECP Web 查看端 —— 通过浏览器查看工程现状",
+  "harness": {
+    "client": "web",
+    "title": "Web 查看端",
+    "description": "浏览器里查看工程现状 —— 事实、链路、关系、分类",
+    "dev": {
+      "command": "npm",
+      "args": ["run", "dev"],
+      "cwd": ".",
+      "url": "http://127.0.0.1:5199",
+      "port": 5199
+    },
+    "prod": {
+      "staticDir": "dist"
+    }
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

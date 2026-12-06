@@ -12,6 +12,7 @@ import type {
 } from '../ir/index.js';
 import { listFiles } from '../util/glob.js';
 import { isFrontendStack } from '../ir/index.js';
+import { FACTS_VERSION } from '../store/factsStore.js';
 import { defaultWorkspace } from '../store/config.js';
 import { projectAbsPath } from '../store/paths.js';
 import { javaAdapter } from './java.js';
@@ -23,11 +24,16 @@ import { SymbolTableImpl } from './symbolTable.js';
 import { buildLinks } from './links.js';
 import { buildEntries } from '../taxonomy/entries.js';
 import { buildChains } from '../taxonomy/chains.js';
+import { buildMethodEdges } from '../taxonomy/methodEdges.js';
 import { applyRoleRefinement } from '../taxonomy/roles.js';
+import { classifyMethods, applyMethodClassification } from '../taxonomy/methodRoles.js';
+import { createProfileContext } from '../taxonomy/profiles/index.js';
 import { mergeInterfaceImpls } from '../taxonomy/implMerge.js';
 import { foldImplsIntoInterfaces, redirectEntryOwners } from '../taxonomy/implFold.js';
 import { buildProviderIndex, refineByProviders, resolveDependsChains } from '../taxonomy/providers.js';
 import { buildTypeIndex, computeTouches } from '../taxonomy/touches.js';
+// ★ v17：方法级分类用的是 `methodEdges.ts` 的类型索引（多了 implByInterface / symbol）
+import { buildTypeIndex as buildMethodTypeIndex } from '../taxonomy/methodEdges.js';
 import type { RawEntry, ScanContext, StackAdapter } from './adapter.js';
 
 /**
@@ -492,14 +498,45 @@ export async function scanWorkspace(
   // ── 入口（Entry）── 全工作区汇总 ──
   const entries = buildEntries(allUnits, { links });
 
+  // ══════════════════════════════════════════════════════════
+  // ★★★ v17：**方法级分类** —— 分类的真正最小单元
+  // ══════════════════════════════════════════════════════════
+  //
+  //   ★ 必须在 entries **之后** —— 入口 handler 是入口层判定的最强证据。
+  //   ★ 必须在角色修正**之后** —— 修正后的 role 影响「目标是否业务单元」的判定。
+  //
+  //   ★ 这一步做两件事：
+  //     ① 给每个方法写 `methodRoles`（方法自己的层判定）
+  //     ② 汇总成类级的 `roleSummary`，并**校正**类级 `role`
+  const profileCtx = createProfileContext(allUnits.map((u) => u.stack));
+  const methodRoles = classifyMethods({
+    units: allUnits,
+    entries,
+    ctx: profileCtx,
+    index: buildMethodTypeIndex(allUnits),
+  });
+  applyMethodClassification(allUnits, methodRoles);
+
   // ── 链路（Chain）──
   //
   // ★ v9：传入 `ifaceByImpl` —— 方法级边要归一化到接口上，
   //   否则实现类被折叠后，边指向了不存在的节点。
+  //
+  // ★★★ v2：方法级边**提前算一次**，既喂给链路，又写进事实层顶层。
+  //   ★ 为什么提到事实层顶层：
+  //     之前方法边只藏在每条 chain 里面，想回答「这个方法到底被谁调用过」
+  //     只能遍历所有链路再拼；v2 把它独立成一层，可以直接查、可以直接画全局调用图。
+  const globalMethodEdges = buildMethodEdges({
+    units: allUnits,
+    links,
+    ifaceByImpl: mergeResult.ifaceByImpl,
+  }).edges;
+
   const chains: Chain[] = buildChains({
     links,
     entries,
     units: allUnits,
+    methodEdges: globalMethodEdges,
     ifaceByImpl: mergeResult.ifaceByImpl,
   });
 
@@ -559,7 +596,7 @@ export async function scanWorkspace(
   }
 
   const facts: Facts = {
-    version: 1,
+    version: FACTS_VERSION,
     generatedAt: new Date().toISOString(),
     project: {
       name: config.name,
@@ -590,6 +627,8 @@ export async function scanWorkspace(
         : undefined,
     entries,
     chains,
+    // ★★★ v2：方法级边独立成一层（全局的，不是每条链路各存一份）。
+    methodEdges: globalMethodEdges.length ? globalMethodEdges : undefined,
     tables: options.previous?.tables ?? [],
     bindings,
   };

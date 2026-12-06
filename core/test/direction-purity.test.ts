@@ -1,0 +1,216 @@
+import { describe, expect, it } from 'vitest';
+import { buildRelations } from '../src/kernel/views/relations.js';
+import { role, type CodeUnit, type Entry } from '../src/kernel/ir/index.js';
+import type { Link } from '../src/kernel/ir/link.js';
+import type { MethodEdge } from '../src/kernel/ir/index.js';
+
+/**
+ * ★★★ v23：**方向纯净 + 兄弟剪枝** 回归测试。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★ 要回归的 bug（用户原话）
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   「当我选择 PoolController 的 list 方法时，
+ *     会显示那么多功能层的 service」
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★ 根因（实测 Attribution_Analysis 工程）
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   旧 BFS 让**每个**前沿节点同时向上下两个方向展开：
+ *
+ *     PoolController#list
+ *        └─ down → PoolConverter#toVO        (d=2)
+ *                   └─ up → PoolService#create  (d=3)  ❌ 兄弟方法
+ *                   └─ up → PoolService#one     (d=3)  ❌ 兄弟方法
+ *                   └─ up → PoolService#patch   (d=3)  ❌ 兄弟方法
+ *
+ *   ★ 「先往下走到转换器，再从转换器往回走」
+ *     —— 凡是调过这个转换器的**其它**方法，全被拉进来。
+ *
+ * ★ 修法（两条）：
+ *   ① **方向纯净** —— 上游链只往上，下游链只往下
+ *   ② **兄弟剪枝** —— 上游只走「跨层」的调用者
+ */
+
+const CTRL = 'p:java:com.x.PoolController';
+const CTRL2 = 'p:java:com.x.OtherController';
+const SVC = 'p:java:com.x.PoolService';
+const CONV = 'p:java:com.x.PoolConverter';
+const STOCK_MAPPER = 'p:java:com.x.StockPoolMapper';
+const MEMBER_MAPPER = 'p:java:com.x.PoolMemberMapper';
+const PO = 'p:java:com.x.StockPoolPO';
+
+const mkUnit = (
+  id: string,
+  r: ReturnType<typeof role>,
+  kind: string,
+  methods: CodeUnit['methods'] = [],
+): CodeUnit => ({
+  id,
+  projectId: 'p',
+  stack: 'java',
+  role: r,
+  fqn: id.replace('p:java:', ''),
+  file: `src/${id.split('.').pop()}.java`,
+  kind,
+  belong: 'primary',
+  methods: methods.length ? methods : undefined,
+});
+
+const units: CodeUnit[] = [
+  mkUnit(CTRL, role('entry'), 'controller', [
+    { name: 'list', params: [], returns: 'List<PoolVO>' },
+    // ★ 兄弟入口 —— 也调了同一个转换器，但**不在 list 这条链路上**
+    { name: 'create', params: [], returns: 'PoolVO' },
+  ]),
+  mkUnit(CTRL2, role('entry'), 'controller', [
+    { name: 'other', params: [], returns: 'void' },
+  ]),
+  mkUnit(SVC, role('function'), 'service', [
+    { name: 'list', params: [], returns: 'List<PoolVO>' },
+    // ★★★ 兄弟方法 —— 和 `#list` 同层，只因「也调了转换器」而被误拉进来
+    { name: 'create', params: [], returns: 'PoolVO' },
+    { name: 'patch', params: [], returns: 'PoolVO' },
+    { name: 'members', params: [], returns: 'void' },
+    // ★ 同类自调用 —— 链路的真实一环
+    { name: 'memberCounts', params: [], returns: 'Map<Long,Integer>' },
+  ]),
+  // ★ 转换器 —— **无层**（category='support'），所以剪枝要靠「有效层序」
+  mkUnit(CONV, role('support'), 'support', [
+    { name: 'toVO', params: [], returns: 'PoolVO' },
+  ]),
+  mkUnit(STOCK_MAPPER, role('foundation'), 'repository', [
+    { name: 'selectPage', params: [], returns: 'Page<StockPoolPO>' },
+    { name: 'selectCount', params: [], returns: 'Long' },
+  ]),
+  mkUnit(MEMBER_MAPPER, role('foundation'), 'repository', [
+    { name: 'selectMemberCounts', params: [], returns: 'List<Row>' },
+  ]),
+  // ★ 数据体 —— 它的 getter/setter **不该**占路径预算
+  mkUnit(PO, role('data'), 'po', [
+    { name: 'getId', params: [], returns: 'Long' },
+    { name: 'setId', params: [], returns: 'void' },
+  ]),
+];
+
+const entries: Entry[] = [
+  {
+    id: 'e-pools',
+    projectId: 'p',
+    stack: 'java',
+    kind: 'http',
+    label: 'GET /api/pools',
+    path: '/api/pools',
+    method: 'GET',
+    ownerUnitId: CTRL,
+    handler: 'list',
+    directUnitIds: [],
+  },
+  {
+    id: 'e-create',
+    projectId: 'p',
+    stack: 'java',
+    kind: 'http',
+    label: 'POST /api/pools',
+    path: '/api/pools',
+    method: 'POST',
+    ownerUnitId: CTRL,
+    handler: 'create',
+    directUnitIds: [],
+  },
+];
+
+const links: Link[] = [];
+
+/**
+ * ★ 关键边集 —— 复刻真实工程里「兄弟方法也调同一个转换器」的形状。
+ */
+const methodEdges: MethodEdge[] = [
+  { from: `${CTRL}#list`, to: `${SVC}#list`, confidence: 0.9, via: 'resolved' },
+  // ★★ 兄弟方法也调同一个转换器 —— 这就是噪声的入口
+  { from: `${SVC}#create`, to: `${CONV}#toVO`, confidence: 0.6, via: 'inferred' },
+  { from: `${SVC}#patch`, to: `${CONV}#toVO`, confidence: 0.6, via: 'inferred' },
+  { from: `${SVC}#members`, to: `${CONV}#toVO`, confidence: 0.6, via: 'inferred' },
+  // ★ 链路的真实下游
+  { from: `${SVC}#list`, to: `${CONV}#toVO`, confidence: 0.9, via: 'resolved' },
+  { from: `${SVC}#list`, to: `${STOCK_MAPPER}#selectPage`, confidence: 0.9, via: 'resolved' },
+  { from: `${SVC}#list`, to: `${STOCK_MAPPER}#selectCount`, confidence: 0.9, via: 'resolved' },
+  { from: `${SVC}#list`, to: `${SVC}#memberCounts`, confidence: 0.95, via: 'resolved' },
+  { from: `${SVC}#memberCounts`, to: `${MEMBER_MAPPER}#selectMemberCounts`, confidence: 0.9, via: 'resolved' },
+  // ★ 数据体的 getter —— 不该进路径
+  { from: `${CONV}#toVO`, to: `${PO}#getId`, confidence: 0.9, via: 'resolved' },
+  { from: `${CONV}#toVO`, to: `${PO}#setId`, confidence: 0.9, via: 'resolved' },
+];
+
+const opts = { units, links, entries, chains: [], methodEdges, tables: [] };
+
+describe('★ v23 方向纯净 —— 上游链不会「往回走」', () => {
+  it('★★ 选 list —— 兄弟方法**不被拉进来**（核心回归）', () => {
+    const v = buildRelations(`${CTRL}#list`, { ...opts, detail: 'chain' })!;
+    const ids = v.nodes.map((n) => n.id);
+
+    // ★★★ 核心断言：这三个是「只因调了同一个转换器」而被误拉进来的
+    expect(ids).not.toContain(`${SVC}#create`);
+    expect(ids).not.toContain(`${SVC}#patch`);
+    expect(ids).not.toContain(`${SVC}#members`);
+  });
+
+  it('★★ 选 list —— 兄弟入口也不被拉进来', () => {
+    const v = buildRelations(`${CTRL}#list`, { ...opts, detail: 'chain' })!;
+    const ids = v.nodes.map((n) => n.id);
+    expect(ids).not.toContain(`${CTRL}#create`);
+  });
+
+  it('★ 真实下游**完整保留**', () => {
+    const v = buildRelations(`${CTRL}#list`, { ...opts, detail: 'chain' })!;
+    const ids = v.nodes.map((n) => n.id);
+    expect(ids).toContain(`${SVC}#list`);
+    expect(ids).toContain(`${CONV}#toVO`);
+    expect(ids).toContain(`${STOCK_MAPPER}#selectPage`);
+    expect(ids).toContain(`${STOCK_MAPPER}#selectCount`);
+  });
+
+  it('★ 入口只挂**上游那一个**（不是所有 handler）', () => {
+    const v = buildRelations(`${CTRL}#list`, { ...opts, detail: 'chain' })!;
+    // ★ 中心方法本身就是 handler → v19 减法：入口框不重复挂
+    expect(v.entries).toHaveLength(0);
+  });
+});
+
+describe('★ v23 数据体方法不进路径', () => {
+  it('★ 数据体的 getter/setter 不作为节点出现', () => {
+    const v = buildRelations(`${CTRL}#list`, { ...opts, detail: 'chain' })!;
+    const ids = v.nodes.map((n) => n.id);
+    expect(ids).not.toContain(`${PO}#getId`);
+    expect(ids).not.toContain(`${PO}#setId`);
+  });
+
+  it('★ 数据体信息仍然通过**挂载点**承载', () => {
+    const v = buildRelations(`${CTRL}#list`, { ...opts, detail: 'flow' })!;
+    // ★ 数据体只做挂载点，不做节点
+    expect(v.nodes.map((n) => n.id)).not.toContain(`${PO}#getId`);
+  });
+});
+
+describe('★ v23 上游方向仍然完整', () => {
+  it('★ 选功能层方法 —— 能看到上游入口层', () => {
+    const v = buildRelations(`${SVC}#list`, { ...opts, detail: 'chain' })!;
+    const ids = v.nodes.map((n) => n.id);
+    expect(ids).toContain(`${CTRL}#list`);
+    // ★ 入口框接进来了
+    expect(v.entries.length).toBeGreaterThan(0);
+    expect(v.entries.map((e) => e.id)).toContain('entry:e-pools');
+  });
+
+  it('★ 选基础层方法 —— 能看到完整上游链路', () => {
+    const v = buildRelations(`${MEMBER_MAPPER}#selectMemberCounts`, {
+      ...opts,
+      detail: 'chain',
+    })!;
+    const ids = v.nodes.map((n) => n.id);
+    expect(ids).toContain(`${SVC}#list`);
+    expect(ids).toContain(`${CTRL}#list`);
+  });
+});

@@ -63,6 +63,28 @@ const units: CodeUnit[] = [
     file: 'src/PoolPO.java',
     kind: 'po',
     belong: 'primary',
+    // ★★★ v21：字段 —— 数据体中心模式下画布上显示的就是它
+    fields: [
+      { name: 'id', type: 'String', required: true },
+      { name: 'name', type: 'String', required: false },
+    ],
+    // ★ getter/setter —— 应该被「访问器」判据挡掉
+    methods: [
+      { name: 'getId', params: [], returns: 'String' },
+      { name: 'setId', params: [{ name: 'id', type: 'String' }], returns: 'void' },
+    ],
+  },
+  {
+    // ★★★ v21：支撑层单元 —— 工具 / 配置（不占层）
+    id: 'p:java:com.x.PoolHelper',
+    projectId: 'p',
+    stack: 'java',
+    role: { category: 'support', roleSource: 'fact' },
+    fqn: 'com.x.PoolHelper',
+    file: 'src/PoolHelper.java',
+    kind: 'support',
+    belong: 'primary',
+    methods: [{ name: 'format', params: [{ name: 'v', type: 'String' }], returns: 'String' }],
   },
 ];
 
@@ -96,6 +118,14 @@ const links: Link[] = [
   {
     from: 'p:java:com.x.PoolService',
     to: 'p:java:com.x.PoolPO',
+    kind: 'code',
+    confidence: 1,
+  },
+  {
+    // ★★★ v21：支撑层被 Service 引用 ——
+    //   选支撑层时**不应该**把 Service 拉进来。
+    from: 'p:java:com.x.PoolService',
+    to: 'p:java:com.x.PoolHelper',
     kind: 'code',
     confidence: 1,
   },
@@ -166,12 +196,185 @@ describe('buildRelations —— 以代码单元为中心', () => {
     expect(v.nodes.some((n) => n.id === 'p:java:com.x.PoolPO')).toBe(true);
   });
 
-  it('★ 数据结构为中心 —— 用到它的单元都在', () => {
+  it('★ v21 数据体为中心 —— **只有它自己**（不拉别的层）', () => {
     const v = buildRelations('p:java:com.x.PoolPO', opts)!;
-    expect(v.nodes.some((n) => n.id === 'p:java:com.x.PoolService')).toBe(true);
+    // ★ ★ 用户原话：
+    //   「我选中某个数据体，还显示数据体关联的别的层级，先去掉，
+    //     只显示对应数据体的类和对应类有的字段就好」
+    //
+    // ★ 所以：节点**只有中心一个** —— 没有 Service、没有 Controller。
+    expect(v.nodes.map((n) => n.id)).toEqual(['p:java:com.x.PoolPO']);
+    // ★ 没有边 —— 一个框自己待着
+    expect(v.edges).toEqual([]);
+    // ★ 没有层组 —— 分组是给「多个东西」用的
+    expect(v.groups).toEqual([]);
     expect(v.center.role?.category).toBe('data');
-    // 数据结构不占层
+    // ★ 数据结构不占层
     expect(v.center.layer).toBeUndefined();
+  });
+
+  it('★ v21 数据体为中心 —— 显示它的字段', () => {
+    const v = buildRelations('p:java:com.x.PoolPO', opts)!;
+    // ★ 字段带**类型**和**是否必填** —— 这才是数据体的信息量
+    expect(v.center.fields).toEqual([
+      { name: 'id', type: 'String', required: true },
+      { name: 'name', type: 'String', required: false },
+    ]);
+  });
+
+  it('★ v21 数据体为中心 —— getter/setter 不进方法列表', () => {
+    const v = buildRelations('p:java:com.x.PoolPO', opts)!;
+    // ★ getter/setter 是字段的读写包装 —— 没有信息量
+    expect(v.center.method).toBeUndefined();
+    expect(v.center.siblings).toBeUndefined();
+  });
+
+  it('★ v21 支撑层为中心 —— **只有它自己**（不拉别的层）', () => {
+    const v = buildRelations('p:java:com.x.PoolHelper', opts)!;
+    // ★ ★ 用户原话：
+    //   「当前支撑层，选中某个也会显示一堆关联的类，
+    //     去掉这里关联的东西，和入口工程、基础层同步」
+    //
+    // ★ 所以：节点**只有中心一个** —— 没有 Service、没有 Controller。
+    expect(v.nodes.map((n) => n.id)).toEqual(['p:java:com.x.PoolHelper']);
+    expect(v.edges).toEqual([]);
+    expect(v.groups).toEqual([]);
+    expect(v.center.role?.category).toBe('support');
+  });
+
+  it('★ v21 支撑层为中心 —— 显示它的方法', () => {
+    const v = buildRelations('p:java:com.x.PoolHelper', opts)!;
+    // ★ 支撑层**有行为**（工具 / 配置）——
+    //   所以框里显示的是方法，不是字段。
+    expect(v.center.method?.name).toBe('format');
+    expect(v.center.fields).toEqual([]);
+  });
+
+  // ══════════════════════════════════════════════════════════
+  // ★★★ v22：**支撑层方法中心** —— 只显示它自己和它的类
+  // ══════════════════════════════════════════════════════════
+  //
+  //   ★ 用户原话：
+  //     「当前先去掉关联，我要先做好分类的基础，
+  //       支撑层先和另外三种同步」
+  //
+  //   ★ 语义：支撑层是**横切**的 ——
+  //     选一个工具方法，问的是「这个工具有哪些能力」，
+  //     不是「谁用了这个工具」（那是**归属关系**，
+  //     和数据体选它问「它长什么样」一样，属于减法范畴）。
+  it('★ v22 支撑层方法为中心 —— **只有它自己**（不拉别的层）', () => {
+    const v = buildRelations('p:java:com.x.PoolHelper#format', opts)!;
+    // ★ 没有 Service、没有 Controller —— 只有这个框
+    expect(v.nodes.length).toBe(1);
+    expect(v.center.id).toBe('p:java:com.x.PoolHelper#format');
+    expect(v.edges).toEqual([]);
+    expect(v.groups).toEqual([]);
+    expect(v.center.role?.category).toBe('support');
+  });
+
+  it('★ v22 支撑层方法为中心 —— 选中的方法是 active，其余是 siblings', () => {
+    const v = buildRelations('p:java:com.x.PoolHelper#format', opts)!;
+    // ★ 选中的方法 = 高亮的那个
+    expect(v.center.method?.name).toBe('format');
+    expect(v.center.method?.id).toBe('p:java:com.x.PoolHelper#format');
+    // ★ 框的标题是**类名**（和入口 / 功能 / 基础层同构）
+    expect(v.center.label).toBe('PoolHelper');
+  });
+
+  it('★ v22 支撑层方法为中心 —— 同一个类的其它方法作为 siblings 列出', () => {
+    const helper: CodeUnit = {
+      ...units.find((u) => u.id === 'p:java:com.x.PoolHelper')!,
+      methods: [
+        { name: 'format', params: [{ name: 'v', type: 'String' }], returns: 'String' },
+        { name: 'parse', params: [], returns: 'String' },
+        { name: 'normalize', params: [], returns: 'String' },
+      ],
+    };
+    const v = buildRelations(
+      'p:java:com.x.PoolHelper#parse',
+      { ...opts, units: units.map((u) => (u.id === helper.id ? helper : u)) },
+    )!;
+
+    // ★ 选中的是 parse（不是第一个方法）
+    expect(v.center.method?.name).toBe('parse');
+    // ★ 其余两个方法是 siblings（灰显占位）
+    const siblingNames = (v.center.siblings ?? []).map((s) => s.name).sort();
+    expect(siblingNames).toEqual(['format', 'normalize']);
+  });
+
+  it('★ v22 支撑层方法为中心 —— getter/setter 不进方法列表', () => {
+    const helper: CodeUnit = {
+      ...units.find((u) => u.id === 'p:java:com.x.PoolHelper')!,
+      methods: [
+        { name: 'format', params: [{ name: 'v', type: 'String' }], returns: 'String' },
+        { name: 'getTimeout', params: [], returns: 'long' },
+        { name: 'setTimeout', params: [{ name: 't', type: 'long' }], returns: 'void' },
+      ],
+    };
+    const v = buildRelations(
+      'p:java:com.x.PoolHelper#format',
+      { ...opts, units: units.map((u) => (u.id === helper.id ? helper : u)) },
+    )!;
+
+    expect(v.center.method?.name).toBe('format');
+    // ★ getter/setter 是字段的读写包装 —— 没有信息量
+    expect((v.center.siblings ?? []).map((s) => s.name)).toEqual([]);
+  });
+
+  it('★ v22 支撑层**类**中心与方法中心 —— 同一个框，只是「谁被点亮」不同', () => {
+    const helper: CodeUnit = {
+      ...units.find((u) => u.id === 'p:java:com.x.PoolHelper')!,
+      methods: [
+        { name: 'format', params: [{ name: 'v', type: 'String' }], returns: 'String' },
+        { name: 'parse', params: [], returns: 'String' },
+      ],
+    };
+    const unitOpts = { ...opts, units: units.map((u) => (u.id === helper.id ? helper : u)) };
+
+    const byClass = buildRelations('p:java:com.x.PoolHelper', unitOpts)!;
+    const byMethod = buildRelations('p:java:com.x.PoolHelper#parse', unitOpts)!;
+
+    // ★ 两者的框内容一样（类名 + 全部方法）
+    expect(byClass.label).toBe(byMethod.label);
+    expect(byClass.center.method?.name).toBe('format');
+    expect(byMethod.center.method?.name).toBe('parse');
+    // ★ 都是一个框、没有边
+    expect(byClass.nodes.length).toBe(1);
+    expect(byMethod.nodes.length).toBe(1);
+    expect(byClass.edges).toEqual([]);
+    expect(byMethod.edges).toEqual([]);
+  });
+
+  it('★ v22 支撑层方法不存在 —— 退回第一个方法，不 404', () => {
+    const v = buildRelations('p:java:com.x.PoolHelper#noSuchMethod', opts)!;
+    // ★ 不抛错、不返回 null —— 退回这个类的第一个方法
+    expect(v).not.toBeNull();
+    expect(v.nodes.length).toBe(1);
+    expect(v.center.method?.name).toBe('format');
+  });
+
+  it('★ v22 功能层方法**不受影响** —— 仍然走链路视图', () => {
+    // ★ 支撑层方法被特殊处理了，但功能 / 入口 / 基础层的方法
+    //   仍然走通用的方法级 BFS（会拉出上下游）。
+    const service: CodeUnit = {
+      ...units.find((u) => u.id === 'p:java:com.x.PoolService')!,
+      methods: [{ name: 'list', params: [], returns: 'List<PoolPO>' }],
+    };
+    const v = buildRelations('p:java:com.x.PoolService#list', {
+      ...opts,
+      units: units.map((u) => (u.id === service.id ? service : u)),
+      methodEdges: [
+        {
+          from: 'p:java:com.x.PoolService#list',
+          to: 'p:java:com.x.PoolMapper#selectById',
+          confidence: 1,
+          via: 'resolved',
+        },
+      ],
+    })!;
+    // ★ 功能层方法中心**仍然有多个节点**（链路视图）
+    expect(v.nodes.length).toBeGreaterThan(1);
+    expect(v.center.id).toContain('PoolService');
   });
 
   it('边保留真实引用方向', () => {

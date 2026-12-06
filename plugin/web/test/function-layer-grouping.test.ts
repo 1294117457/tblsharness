@@ -135,7 +135,7 @@ describe('功能层分组 —— 一个类一组，组内列方法', () => {
       id: 'backend:java:RoleMapper',
       projectId: 'backend',
       stack: 'java',
-      role: { category: 'support', layer: 'foundation', foundationKind: 'storage', roleSource: 'fact' },
+      role: { category: 'component', layer: 'foundation', foundationKind: 'storage', roleSource: 'fact' },
       fqn: 'com.attribution.auth.mapper.RoleMapper',
       file: 'attribution-auth/src/main/java/com/attribution/auth/mapper/RoleMapper.java',
       kind: 'repository',

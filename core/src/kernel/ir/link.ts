@@ -86,10 +86,17 @@ export type TaxonomyDimension =
   | 'stack'
   /** 工程内的模块（Maven module / 前端 features / Python package） */
   | 'module'
-  /** 链路分层（entry / business / persistence / ui / client） */
+  /** 链路分层（entry / function / foundation / data / support —— 与事实层 `Role` 同源） */
   | 'layer'
   /** 包路径前缀（辅助维度，默认折叠） */
-  | 'package';
+  | 'package'
+  /**
+   * ★★★ v17：待二次分类 —— 静态规则判不出的单元。
+   *
+   *   ★ 二次分类（Agent）的**输入清单**。
+   *   ★ 同时是**质量指标** —— 这个维度为空，说明静态规则全覆盖。
+   */
+  | 'unclassified';
 
 /** 一个分组。 */
 export interface TaxonomyGroup {

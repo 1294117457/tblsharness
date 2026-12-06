@@ -3,10 +3,28 @@ import { buildProjectTree } from '../src/components/projectTree';
 import type { CodeUnit, Entry } from '../src/api/types';
 
 /**
- * ★★★ 入口层分组 —— 按**承载文件**分，不按路径分。
+ * ★★★ v19：入口层分组 —— **与功能层 / 基础层同构**。
  *
  * ══════════════════════════════════════════════════════════════
- * 为什么测这个
+ * ★ 目标形状
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   入口
+ *   ▸ RoleController          (6 个方法)
+ *       all()          ← GET  /api/roles
+ *       create()       ← POST /api/roles
+ *
+ *   ★★★ v19 之前（老形状）：
+ *     入口
+ *     ▸ RoleController
+ *         GET    /api/roles                  ← 路由项
+ *         POST   /api/roles                  ← 路由项
+ *         PATCH  /api/roles/{id}            ← 路由项
+ *
+ *   路由项被去掉了 —— 路由串并进方法的副标题。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★ 为什么测这个
  * ══════════════════════════════════════════════════════════════
  *
  *   按路径分组的两个硬伤：
@@ -26,7 +44,7 @@ import type { CodeUnit, Entry } from '../src/api/types';
 // ══════════════════════════════════════════════════════════
 
 /** 一个 Java Controller 单元。 */
-function javaUnit(className: string, file: string): CodeUnit {
+function javaUnit(className: string, file: string, methods?: string[]): CodeUnit {
   return {
     id: `backend:java:${className}`,
     projectId: 'backend',
@@ -36,11 +54,16 @@ function javaUnit(className: string, file: string): CodeUnit {
     file,
     kind: 'controller',
     belong: 'primary',
+    ...(methods
+      ? {
+          methods: methods.map((name) => ({ name, params: [], returns: 'void' })),
+        }
+      : {}),
   } as CodeUnit;
 }
 
 /** 一个 FastAPI router 文件单元。 */
-function pythonUnit(file: string): CodeUnit {
+function pythonUnit(file: string, methods?: string[]): CodeUnit {
   return {
     id: `backend:python:${file.replace(/\.py$/, '').replace(/\//g, '.')}`,
     projectId: 'backend',
@@ -50,6 +73,11 @@ function pythonUnit(file: string): CodeUnit {
     file,
     kind: 'router',
     belong: 'primary',
+    ...(methods
+      ? {
+          methods: methods.map((name) => ({ name, params: [], returns: 'void' })),
+        }
+      : {}),
   } as CodeUnit;
 }
 
@@ -78,11 +106,12 @@ function httpEntry(
 // 用例
 // ══════════════════════════════════════════════════════════
 
-describe('入口分组 —— 按承载文件', () => {
-  it('Spring：同一个 Controller 的接口不再被路径劈开', () => {
+describe('入口分组 —— 与功能层 / 基础层同构', () => {
+  it('Spring：同一个 Controller 的方法不再被路径劈开', () => {
     const controller = javaUnit(
       'RoleController',
       'attribution-auth/src/main/java/com/attribution/auth/controller/RoleController.java',
+      ['all', 'create', 'update', 'delete', 'permissions', 'assignPermissions'],
     );
     const entries = [
       httpEntry('GET', '/api/roles', controller.id, 'all'),
@@ -100,25 +129,113 @@ describe('入口分组 —— 按承载文件', () => {
     });
     const entryCat = tree.categories.find((c) => c.category === 'entry')!;
 
-    // ★ 只应该有一个组 —— 全部接口归在 RoleController 下
+    // ★ 只应该有一个组 —— 全部方法归在 RoleController 下
     expect(entryCat.groups).toHaveLength(1);
     expect(entryCat.groups[0]!.label).toBe('RoleController');
     expect(entryCat.groups[0]!.items).toHaveLength(6);
 
-    // ★ 每个接口都带着方法名
-    expect(entryCat.groups[0]!.items.map((i) => i.handler).sort()).toEqual([
+    // ★ 组副标题 —— 「6 个方法」（与功能层、基础层同口径）
+    expect(entryCat.groups[0]!.sub).toBe('6 个方法');
+  });
+
+  it('★ 组内是**方法**项（不是路由项）', () => {
+    const controller = javaUnit('RoleController', 'src/java/RoleController.java', [
       'all',
-      'assignPermissions',
       'create',
-      'delete',
-      'permissions',
-      'update',
     ]);
+    const entries = [
+      httpEntry('GET', '/api/roles', controller.id, 'all'),
+      httpEntry('POST', '/api/roles', controller.id, 'create'),
+    ];
+
+    const tree = buildProjectTree({
+      projectId: 'backend',
+      units: [controller],
+      entries,
+    });
+    const entryCat = tree.categories.find((c) => c.category === 'entry')!;
+    const items = entryCat.groups[0]!.items;
+
+    // ★★★ 全部是方法项 ★★★
+    expect(items.every((i) => i.kind === 'method')).toBe(true);
+
+    // ★ 方法 id 带 `#` —— 内核据此走**方法级** BFS
+    expect(items.map((i) => i.id).sort()).toEqual([
+      'backend:java:RoleController#all',
+      'backend:java:RoleController#create',
+    ]);
+
+    // ★★★ 不该再有路由项（做减法） ★★★
+    expect(items.some((i) => i.kind === 'entry')).toBe(false);
+    expect(items.some((i) => i.id.startsWith('entry:'))).toBe(false);
+  });
+
+  it('★ 路由串并进方法的**副标题** —— 信息没丢', () => {
+    const controller = javaUnit('RoleController', 'src/java/RoleController.java', [
+      'all',
+      'create',
+    ]);
+    const entries = [
+      httpEntry('GET', '/api/roles', controller.id, 'all'),
+      httpEntry('POST', '/api/roles', controller.id, 'create'),
+    ];
+
+    const tree = buildProjectTree({
+      projectId: 'backend',
+      units: [controller],
+      entries,
+    });
+    const entryCat = tree.categories.find((c) => c.category === 'entry')!;
+    const items = entryCat.groups[0]!.items;
+
+    const all = items.find((i) => i.id.endsWith('#all'))!;
+    expect(all.sub).toContain('GET /api/roles');
+
+    const create = items.find((i) => i.id.endsWith('#create'))!;
+    expect(create.sub).toContain('POST /api/roles');
+  });
+
+  it('★ 一个方法有多个路由 —— 副标题列全', () => {
+    const controller = javaUnit('RoleController', 'src/java/RoleController.java', ['save']);
+    const entries = [
+      httpEntry('POST', '/api/roles', controller.id, 'save'),
+      httpEntry('PUT', '/api/roles', controller.id, 'save'),
+    ];
+
+    const tree = buildProjectTree({
+      projectId: 'backend',
+      units: [controller],
+      entries,
+    });
+    const entryCat = tree.categories.find((c) => c.category === 'entry')!;
+    const item = entryCat.groups[0]!.items[0]!;
+
+    expect(item.sub).toContain('POST /api/roles');
+    expect(item.sub).toContain('PUT /api/roles');
+  });
+
+  it('★ 没有路由的方法 —— 副标题用签名', () => {
+    const controller = javaUnit('RoleController', 'src/java/RoleController.java', [
+      'all',
+      'helper',
+    ]);
+    const entries = [httpEntry('GET', '/api/roles', controller.id, 'all')];
+
+    const tree = buildProjectTree({
+      projectId: 'backend',
+      units: [controller],
+      entries,
+    });
+    const entryCat = tree.categories.find((c) => c.category === 'entry')!;
+    const helper = entryCat.groups[0]!.items.find((i) => i.id.endsWith('#helper'))!;
+
+    // ★ 没有路由 → 用签名（和功能层同口径）
+    expect(helper.sub).toContain('helper');
   });
 
   it('Spring：不同 Controller 分成不同组', () => {
-    const roleCtl = javaUnit('RoleController', 'src/java/RoleController.java');
-    const userCtl = javaUnit('UserController', 'src/java/UserController.java');
+    const roleCtl = javaUnit('RoleController', 'src/java/RoleController.java', ['all']);
+    const userCtl = javaUnit('UserController', 'src/java/UserController.java', ['list']);
     const entries = [
       httpEntry('GET', '/api/roles', roleCtl.id, 'all'),
       httpEntry('GET', '/api/users', userCtl.id, 'list'),
@@ -139,8 +256,13 @@ describe('入口分组 —— 按承载文件', () => {
   });
 
   it('FastAPI：一个 router 文件的多个端点归为一组', () => {
-    const config = pythonUnit('src/context/bar/api/router/config.py');
-    const dist = pythonUnit('src/context/materialize/api/router/dist.py');
+    const config = pythonUnit('src/context/bar/api/router/config.py', [
+      'list_bars',
+      'save_bar',
+      'delete_bar',
+      'list_factors',
+    ]);
+    const dist = pythonUnit('src/context/materialize/api/router/dist.py', ['rows']);
     const entries = [
       httpEntry('GET', '/api/quant/config/bars', config.id, 'list_bars'),
       httpEntry('POST', '/api/quant/config/bars', config.id, 'save_bar'),
@@ -161,7 +283,9 @@ describe('入口分组 —— 按承载文件', () => {
 
     const configGroup = entryCat.groups.find((g) => g.label.includes('config'))!;
     expect(configGroup.items).toHaveLength(4);
-    expect(configGroup.items.map((i) => i.handler)).toContain('list_bars');
+    expect(configGroup.items.map((i) => i.id)).toContain(
+      `backend:python:src.context.bar.api.router.config#list_bars`,
+    );
   });
 
   it('兜底：找不到承载单元的入口归到「其它入口」', () => {
@@ -174,13 +298,16 @@ describe('入口分组 —— 按承载文件', () => {
 
     expect(entryCat.groups).toHaveLength(1);
     expect(entryCat.groups[0]!.label).toBe('其它入口');
+    // ★ 兜底组保留路由项 —— 至少知道有这么个对外接口
+    expect(entryCat.groups[0]!.items).toHaveLength(1);
+    expect(entryCat.groups[0]!.items[0]!.kind).toBe('entry');
   });
 
   it('分组 id 用 unitId —— 显示名撞名也不会合并', () => {
     // ★ `quant/api/router/config.py` 和 `materialize/api/router/config.py`
     //   显示名都是 `router/config` —— 但它们是**两个不同的文件**。
-    const a = pythonUnit('src/context/quant/api/router/config.py');
-    const b = pythonUnit('src/context/materialize/api/router/config.py');
+    const a = pythonUnit('src/context/quant/api/router/config.py', ['list_bars']);
+    const b = pythonUnit('src/context/materialize/api/router/config.py', ['rows']);
     const entries = [
       httpEntry('GET', '/api/quant/config/bars', a.id, 'list_bars'),
       httpEntry('GET', '/api/materialize/dist/rows', b.id, 'rows'),

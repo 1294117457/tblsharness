@@ -1,5 +1,6 @@
 import * as esbuild from 'esbuild';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
+import path from 'node:path';
 
 /**
  * 构建 ecp-core：
@@ -104,12 +105,34 @@ if (watch) {
   }
   // 生成 .d.ts（package.json 的 types 指向 dist/index.d.ts）
   const { spawnSync } = await import('node:child_process');
-  const tscBin = 'node_modules/typescript/bin/tsc';
-  const result = spawnSync(
-    process.execPath,
-    [tscBin, '--emitDeclarationOnly', '--declaration', '--outDir', 'dist', '-p', '.'],
-    { stdio: 'inherit' },
-  );
-  if (result.status !== 0) process.exit(result.status ?? 1);
+  const tscBin = resolveTscBin();
+  if (!tscBin) {
+    console.warn('[build] 找不到 tsc（typescript 未安装）—— 跳过类型声明生成');
+  } else {
+    const result = spawnSync(
+      process.execPath,
+      [tscBin, '--emitDeclarationOnly', '--declaration', '--outDir', 'dist', '-p', '.'],
+      { stdio: 'inherit' },
+    );
+    if (result.status !== 0) process.exit(result.status ?? 1);
+  }
   console.log(`[build] ${pkg.name} ${pkg.version} → dist/`);
+}
+
+/**
+ * 找 tsc 可执行文件。
+ *
+ * ★ npm workspaces 会把依赖**提升到仓库根** —— 子包自己的 node_modules 里
+ *   常常没有 typescript。所以不能直接用相对路径
+ *   `node_modules/typescript/bin/tsc`（那是相对 cwd 解析的，在子包里不存在）。
+ *   这里从**脚本自身位置**往上找。
+ */
+function resolveTscBin() {
+  const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\//, ''));
+  const candidates = [
+    path.join(here, 'node_modules', 'typescript', 'bin', 'tsc'),
+    path.join(here, '..', 'node_modules', 'typescript', 'bin', 'tsc'),
+    path.join(here, '..', '..', 'node_modules', 'typescript', 'bin', 'tsc'),
+  ];
+  return candidates.find((c) => existsSync(c));
 }

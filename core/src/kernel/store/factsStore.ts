@@ -11,8 +11,46 @@ import { resolvePaths, toRelative, type WorkspacePaths } from './paths.js';
  *     扫描器刷新时先保留旧值。
  */
 
-/** 事实层文件版本。 */
-export const FACTS_VERSION = 1;
+/**
+ * 事实层文件版本。
+ *
+ * ★★★ v2（2026-12）：
+ *   事实层结构变了 —— 方法级边（methodEdges）从链路里独立出来，
+ *   `role` 从字符串改成受约束的枚举。
+ *
+ * ★★★ v3（2026-12）：
+ *   ① `CodeUnit` 新增 `methodRoles` / `roleSummary`
+ *      —— 分类下沉到方法级，类级变成汇总
+ *   ② 方法 id 格式变 `<unitId>#<methodName>@<arity>`
+ *      —— 解决重载方法的 id 冲突
+ *   ③ 基础层 `role.category` 从 'support' 改为 'component'
+ *      —— 消除「基础层 vs 横切层」的双重否定判断
+ *
+ *   版本号必须跟着结构走，否则老文件会被当成新文件读，
+ *   读出一堆错位的数据（比报错更糟）。
+ */
+export const FACTS_VERSION = 3;
+
+/**
+ * ★ 事实层版本过期 —— 磁盘上的 facts.json 是旧版结构。
+ *
+ * ★ 为什么单独一个错误类型（而不是复用 Error）：
+ *   HTTP 层要靠它区分「事实层过期（409，提示重扫）」和
+ *   「真出错了（500）」—— 前者是可恢复的业务状态，后者是 bug。
+ */
+export class StaleFactsError extends Error {
+  /** 磁盘上实际的版本号 */
+  readonly foundVersion: unknown;
+  /** 当前内核要求的版本号 */
+  readonly expectedVersion: number;
+
+  constructor(foundVersion: unknown, expectedVersion: number = FACTS_VERSION) {
+    super(`facts.json version incompatible: ${String(foundVersion)} (expected ${expectedVersion})`);
+    this.name = 'StaleFactsError';
+    this.foundVersion = foundVersion;
+    this.expectedVersion = expectedVersion;
+  }
+}
 
 /** 空事实。 */
 export function emptyFacts(name: string): Facts {
@@ -67,21 +105,79 @@ export class FactsStore {
     this.paths = resolvePaths(root);
   }
 
-  /** 读取事实（文件不存在返回空事实）。 */
+  /**
+   * ★ 严格读取 —— 事实层过期时抛错。
+   *
+   *   内容接口用这个：过期的事实层读出来是错位的结构，
+   *   与其给前端一堆错数据，不如明确告诉它「重扫一下」。
+   */
   async read(): Promise<Facts> {
+    const parsed = await this.readRaw();
+    if (parsed.version !== FACTS_VERSION) {
+      throw new StaleFactsError(parsed.version, FACTS_VERSION);
+    }
+    return parsed;
+  }
+
+  /**
+   * ★ 宽容读取 —— 事实层过期时**抢救语义字段**返回，不抛错。
+   *
+   * ★ 为什么需要它（死锁修复）：
+   *   `harness.scan()` 为了保留语义字段（summary/purpose/owner…）
+   *   要先读上一版事实 —— 而上一版正好是过期的。
+   *   如果这里抛错，扫描自己就被过期的事实层挡住，
+   *   前端「重新扫描」按钮永远修不好（409 死锁）。
+   *
+   * ★ 抢救什么、不抢救什么：
+   *   抢救 —— 模块的语义字段（人/Agent 写的，永不被扫描器覆盖）
+   *   不抢救 —— 结构字段（units/chains/entries/methodEdges…）
+   *            老 schema 的结构跟新 schema 对不上，硬读会错位。
+   *
+   * @returns 文件损坏时返回 null（救不了，别卡死扫描）
+   */
+  async readTolerant(): Promise<Facts | null> {
+    let parsed: Facts;
     try {
-      const raw = await fs.readFile(this.paths.factsFile, 'utf8');
-      const parsed = JSON.parse(raw) as Facts;
-      if (parsed.version !== FACTS_VERSION) {
-        throw new Error(`facts.json version incompatible: ${parsed.version} (expected ${FACTS_VERSION})`);
-      }
-      return parsed;
+      parsed = await this.readRaw();
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         return emptyFacts('workspace');
       }
-      throw err;
+      // ★ 坏 JSON —— 救不了，返回 null 而不是抛错卡死扫描。
+      return null;
     }
+
+    if (parsed.version === FACTS_VERSION) return parsed;
+
+    // ★ 过期 —— 只抢救语义字段。
+    const salvaged: Facts = {
+      ...emptyFacts(parsed.project?.name ?? 'workspace'),
+      generatedAt: parsed.generatedAt,
+      modules: (parsed.modules ?? []).map((m) => ({
+        id: m.id,
+        name: m.name,
+        summary: m.summary,
+        purpose: m.purpose,
+        status: m.status,
+        next: m.next,
+        owner: m.owner,
+        notes: m.notes,
+      })),
+      // ★ 结构字段一律不抢救 —— 老 schema 的结构对不上新 schema。
+      units: [],
+      entries: [],
+      chains: [],
+      methodEdges: [],
+      bindings: [],
+      tables: [],
+    };
+    return salvaged;
+  }
+
+  /** 读原始 JSON（不做版本判断）。文件不存在时抛 ENOENT。 */
+  private async readRaw(): Promise<Facts> {
+    const raw = await fs.readFile(this.paths.factsFile, 'utf8');
+    return JSON.parse(raw) as Facts;
   }
 
   /** 写事实（原子写）。 */

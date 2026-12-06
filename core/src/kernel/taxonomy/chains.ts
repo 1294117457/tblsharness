@@ -11,6 +11,7 @@ import type {
   Peripheral,
   PeripheralKind,
 } from '../ir/index.js';
+import { isCrossCut } from '../ir/index.js';
 import type { Link } from '../ir/link.js';
 import {
   buildMethodEdges,
@@ -698,7 +699,7 @@ function peripheralKind(unit: CodeUnit): PeripheralKind | undefined {
   }
 
   // ★ 没有细分的横切类 —— 按 kind 猜（工具 / 配置）
-  if (unit.role.category !== 'support') return undefined;
+  if (!isCrossCut(unit.role)) return undefined;
   if (unit.kind === 'config') return 'config';
   return 'util';
 }
@@ -779,8 +780,7 @@ function collectMounts(
     for (const link of outEdgesOf(unitId)) {
       const target = link.unit;
       // ★ 只挂「横切」的单元 —— 数据体走下面的 ②
-      if (target.role.category !== 'support') continue;
-      if (target.role.layer) continue; // 有层的（基础层/功能层）不是横切
+      if (!isCrossCut(target.role)) continue;
       if (isTestUnit(target)) continue;
 
       const key = `support:${hostId}:${target.id}`;

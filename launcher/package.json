@@ -1,0 +1,39 @@
+{
+  "name": "@harness/launcher",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "Harness 启动器 —— 一条命令拉起内核 + 指定客户端",
+  "license": "MIT",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "harness": "./dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch",
+    "start": "node dist/cli.js start",
+    "dev": "node dist/cli.js start --dev",
+    "list": "node dist/cli.js list",
+    "typecheck": "tsc --noEmit -p .",
+    "typecheck:test": "tsc --noEmit -p tsconfig.test.json",
+    "test": "vitest run",
+    "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\""
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.4",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3",
+    "vitest": "^5.0.2"
+  }
+}

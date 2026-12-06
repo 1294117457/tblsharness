@@ -1,4 +1,5 @@
-import type { Chain, CodeUnit, Entry, Stack, WorkspaceConfig } from '../ir/index.js';
+import type { Chain, CodeUnit, Entry, Layer, Stack, WorkspaceConfig } from '../ir/index.js';
+import type { Category } from '../ir/index.js';
 import type {
   Link,
   TaxonomyDimension,
@@ -47,7 +48,7 @@ export const DEFAULT_DIMENSIONS: TaxonomyDimensionDef[] = [
   },
   { id: 'stack', label: '技术栈', enabled: true, hint: '工程 × 语言。' },
   { id: 'module', label: '工程模块', enabled: true, hint: 'Maven 子模块 / 前端 features。' },
-  { id: 'layer', label: '分层', enabled: true, hint: '入口层 / 业务层 / 持久层 / 界面层…' },
+  { id: 'layer', label: '分层', enabled: true, hint: '入口层 / 功能层 / 基础层 / 数据体 / 支撑层（与事实层同源）' },
   {
     id: 'package',
     label: '包路径',
@@ -55,25 +56,30 @@ export const DEFAULT_DIMENSIONS: TaxonomyDimensionDef[] = [
     depth: 3,
     hint: '包路径前缀。与工程模块高度重叠，默认折叠。',
   },
+  {
+    id: 'unclassified',
+    label: '待二次分类',
+    enabled: true,
+    hint: '静态规则判不出的单元 —— 二次分类（Agent）的输入清单。数量越少说明规则覆盖越好。',
+  },
 ];
 
-/** 通用分层关键词（按路径段）。 */
-const LAYER_KEYWORDS: Record<string, string[]> = {
-  controller: ['controller', 'controllers', 'web', 'rest', 'endpoints'],
-  service: ['service', 'services', 'usecase', 'biz', 'business'],
-  repository: ['repository', 'repositories', 'mapper', 'mappers', 'dao', 'persistence'],
-  po: ['entity', 'entities', 'po', 'model', 'models', 'domain'],
-  request: ['dto', 'request', 'req', 'command', 'cmd', 'query', 'param'],
-  response: ['vo', 'response', 'resp', 'result'],
-  config: ['config', 'configuration', 'conf', 'setting', 'settings'],
-  api: ['api', 'apis', 'request'],
-  view: ['views', 'view', 'pages', 'page'],
-  component: ['components', 'component', 'widgets'],
-  store: ['stores', 'store', 'state', 'pinia', 'vuex'],
-  composable: ['composables', 'composable', 'hooks'],
-  router: ['routers', 'router', 'routes'],
-  support: ['common', 'utils', 'util', 'helpers', 'shared', 'client'],
-};
+/**
+ * ★★★ v17：`LAYER_KEYWORDS` 已删除 ★★★
+ *
+ *   之前这里有一张「按路径段猜层」的关键词表
+ *   （controller / service / repository / po / request / …），
+ *   和事实层的 `Role` 是**两套独立语义** ——
+ *
+ *     同一个 `OrderService`：
+ *       事实层 Role        → layer='function'
+ *       粗分类 layer 维度  → 'service'（另一套命名）
+ *
+ *   ★ 结果：粗分类维度和事实层就此分裂，
+ *     用户在两个地方看到两个答案，且都不知道哪个对。
+ *
+ *   ★ 现在统一以 `Role` 为唯一真相源 —— 见 `groupByLayer()`。
+ */
 
 /**
  * 构建粗分类。
@@ -120,6 +126,9 @@ export function buildTaxonomy(
         break;
       case 'package':
         groups.push(...groupByPackage(units, config, dim.depth ?? 3));
+        break;
+      case 'unclassified':
+        groups.push(...groupByUnclassified(units, config));
         break;
     }
   }
@@ -210,9 +219,29 @@ function groupByModule(units: CodeUnit[], config: WorkspaceConfig): TaxonomyGrou
 }
 
 /**
- * ★ 按链路分层分组 —— 技术栈无关。
+ * ★ 按链路分层分组 —— 直接用 `unit.role`，不再自己猜。
  *
- *   入口层 / 业务层 / 持久层 / 实体层 / 界面层 / 请求层
+ * ══════════════════════════════════════════════════════════════
+ * ★ v17：删掉旧的 `detectLayer()` ★★★
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   旧实现按**路径关键词**推断层：
+ *
+ *     service/     → 'service'
+ *     mapper/      → 'repository'
+ *     controller/  → 'controller'
+ *
+ *   ★ 问题：这是**第三套层语义**（前两套是事实层 `Role` 和树的 `TreeCategory`）。
+ *     三个地方给出三个答案，用户无从判断哪个对。
+ *
+ *   ★ 现在统一以 `Role` 为唯一真相源：
+ *     layer='entry'      → 入口层
+ *     layer='function'   → 功能层
+ *     layer='foundation' → 基础层
+ *     layer=undefined    → 按 category 分（data=数据体 / support=支撑层）
+ *
+ *   ★ 好处：粗分类维度和事实层**永远一致** ——
+ *     因为它们读的是同一份 `Role`。
  */
 function groupByLayer(units: CodeUnit[], config: WorkspaceConfig): TaxonomyGroup[] {
   const groups: TaxonomyGroup[] = [];
@@ -221,14 +250,39 @@ function groupByLayer(units: CodeUnit[], config: WorkspaceConfig): TaxonomyGroup
     { projectId: string; stack: Stack; layer: string; units: CodeUnit[] }
   >();
 
+  /**
+   * ★ 层分组键 —— 稳定的英文 id + 中文显示名。
+   *
+   * ★ 为什么 id 用英文：
+   *   分组 id 会被 URL / 锚点 / 前端状态引用 ——
+   *   改它会打断外部契约。显示名（label）才适合用中文。
+   *
+   * ★ 三个链路层用 `Role.layer` 的原值（entry / function / foundation）——
+   *   数据体 / 支撑层不占层，用 category 区分（data / support）。
+   */
+  const layerKeyOf = (layer: Layer | undefined, category: Category): string => {
+    if (layer) return layer;
+    return category; // 'data' | 'support'
+  };
+
+  /** 中文显示名。 */
+  const layerLabelOf = (layer: Layer | undefined, category: Category): string => {
+    if (layer === 'entry') return '入口层';
+    if (layer === 'function') return '功能层';
+    if (layer === 'foundation') return '基础层';
+    if (category === 'data') return '数据体';
+    if (category === 'support') return '支撑层';
+    return '未分类';
+  };
+
   for (const unit of units) {
-    const layer = detectLayer(unit);
-    if (!layer) continue;
-    const key = `${unit.projectId}/${layer}`;
+    const layer = unit.role.layer;
+    const category = unit.role.category;
+    const key = `${unit.projectId}/${layerKeyOf(layer, category)}`;
     const entry = byProjectLayer.get(key) ?? {
       projectId: unit.projectId,
       stack: unit.stack,
-      layer,
+      layer: layerLabelOf(layer, category),
       units: [],
     };
     entry.units.push(unit);
@@ -250,6 +304,75 @@ function groupByLayer(units: CodeUnit[], config: WorkspaceConfig): TaxonomyGroup
     );
   }
   return groups;
+}
+
+/**
+ * ★★★ v17：待二次分类 —— 静态规则判不出的单元。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★ 为什么需要这个维度
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   静态规则**一定会有判不出来的情况**（异构方法、动态派发、
+ *   反射、外部依赖解析不到……）。
+ *
+ *   ★ 如果这些单元被默默塞进某一层：
+ *     误判会**沉淀进事实层** —— 越积越多、越改越乱。
+ *
+ *   ★ 所以「判不出」必须是一等信息：
+ *     这个维度就是**二次分类（Agent）的输入清单**。
+ *
+ *   ★ 它同时是一个**质量指标**：
+ *     这个维度的组越多，说明静态规则覆盖越差。
+ */
+function groupByUnclassified(units: CodeUnit[], config: WorkspaceConfig): TaxonomyGroup[] {
+  const pending = units.filter((u) => isUnclassifiedUnit(u));
+  if (!pending.length) return [];
+
+  const byProject = new Map<string, CodeUnit[]>();
+  for (const u of pending) {
+    const arr = byProject.get(u.projectId) ?? [];
+    arr.push(u);
+    byProject.set(u.projectId, arr);
+  }
+
+  const groups: TaxonomyGroup[] = [];
+  for (const [projectId, projectUnits] of byProject) {
+    const project = config.projects.find((p) => p.id === projectId);
+    groups.push(
+      makeGroup({
+        id: `${projectId}/unclassified`,
+        dimension: 'unclassified',
+        label: `${project?.name ?? projectId} · 待二次分类`,
+        path: project?.path ?? projectId,
+        projectId,
+        stack: projectUnits[0]!.stack,
+        units: projectUnits,
+      }),
+    );
+  }
+  return groups;
+}
+
+/**
+ * ★★★ v17：这个单元是不是「静态规则判不出」。
+ *
+ * ★ 三条判据（任一成立即算）：
+ *   ① 有 `roleSummary` 且 unresolved/conflicted 的方法数 > 0
+ *   ② 没有 `roleSummary` 且**有方法** —— 根本没被分类过
+ *   ③ 类的所有方法都没有 `methodRoles` 记录
+ */
+export function isUnclassifiedUnit(unit: CodeUnit): boolean {
+  const dist = unit.roleSummary?.distribution;
+  if (!dist) {
+    // ★ 没有汇总 —— 要么没被分类，要么类里没方法
+    return (unit.methods?.length ?? 0) > 0;
+  }
+  if (dist.unresolved > 0 || dist.conflicted > 0) return true;
+  // ★ 有方法但一个都没分类过
+  const roles = unit.methodRoles ?? {};
+  const hasMethods = (unit.methods?.length ?? 0) > 0;
+  return hasMethods && Object.keys(roles).length === 0;
 }
 
 /** 按包路径前缀分组。 */
@@ -388,48 +511,16 @@ function stripProject(file: string, projectPath: string): string {
   return rel.replace(/^\/+/, '');
 }
 
-/** 识别分层。 */
-function detectLayer(unit: CodeUnit): string | undefined {
-  const segments = unit.file.split('/').map((s) => s.toLowerCase());
-  const dict = LAYER_KEYWORDS;
-
-  for (const seg of segments.slice().reverse()) {
-    for (const [layer, keywords] of Object.entries(dict)) {
-      if (keywords.includes(seg)) return layer;
-    }
-  }
-
-  switch (unit.kind) {
-    case 'controller':
-    case 'router':
-      return 'controller';
-    case 'service':
-      return 'service';
-    case 'repository':
-      return 'repository';
-    case 'po':
-      return 'po';
-    case 'request':
-    case 'dto':
-      return 'request';
-    case 'response':
-      return 'response';
-    case 'config':
-      return 'config';
-    case 'view':
-      return 'view';
-    case 'component':
-      return 'component';
-    case 'api':
-      return 'api';
-    case 'store':
-      return 'store';
-    case 'composable':
-      return 'composable';
-    default:
-      return undefined;
-  }
-}
+/**
+ * ★★★ v17：`detectLayer()` 已删除 ★★★
+ *
+ *   旧实现按路径关键词猜层（controller / service / repository / …）——
+ *   那是一套**独立于事实层 `Role` 的第三套语义**，
+ *   导致同一个类在「事实层」和「粗分类维度」里得到不同答案。
+ *
+ *   现在分层维度直接读 `unit.role`，与事实层同源。
+ *   见 `groupByLayer()`。
+ */
 
 /** 拼路径。 */
 function joinPath(base: string, sub: string): string {

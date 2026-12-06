@@ -75,6 +75,71 @@ const CLASS_RE = /\b(?:public\s+|abstract\s+|final\s+)*(?:class|interface|enum|r
 const METHOD_RE =
   /(public|protected|private)\s*(?:static\s+|final\s+|abstract\s+|synchronized\s+|native\s+)*(?:<\s*[A-Za-z_$][\w$]*\s*(?:,\s*[A-Za-z_$][\w$]*\s*)*>\s*)?([\w.]+(?:\s*<[^<>]*(?:<[^<>]*>)?[^<>]*>)?(?:\[\])?)\s+(\w+)\s*\(((?:[^()]|\([^()]*\))*)\)/g;
 
+/**
+ * ★★★ v23：**接口方法** —— `List<X> selectAll(Long id);`
+ *
+ * ★ 为什么需要单独一条正则
+ *
+ *   Java 的**接口方法没有访问修饰符**：
+ *
+ *     public interface PoolMemberMapper {
+ *       List<PoolMembershipRow> selectMemberCounts(List<Long> poolIds);
+ *     }
+ *
+ *   `METHOD_RE` 要求 `public|protected|private` ——
+ *   所以**接口里的方法一个都匹配不到**。
+ *
+ * ★ 后果（用户可见的断链）：
+ *
+ *   `PoolMemberMapper` 被扫成**零方法**的空壳 →
+ *     · 树里 Mapper 项是空的
+ *     · 方法级边找不到目标方法 → `memberCounts → selectMemberCounts` 断掉
+ *
+ *   ★ 这正是 MyBatis Mapper 接口的常态 ——
+ *     它们通常**没有** `public` 修饰符（默认就是 public）。
+ *
+ * ★ 判据：返回类型 + 方法名 + 参数列表，
+ *   且**不能**是 `new`/控制流关键字。
+ */
+const INTERFACE_METHOD_RE =
+  /(?:default\s+|static\s+|abstract\s+)*([\w.]+(?:\s*<[^<>]*(?:<[^<>]*>)?[^<>]*>)?(?:\[\])?)\s+(\w+)\s*\(((?:[^()]|\([^()]*\))*)\)\s*(?:throws\s+[\w.,\s]+)?\s*[;{]/g;
+
+/** ★ 控制流 / 保留字 —— 不能当方法名。 */
+const CONTROL_KEYWORDS = new Set([
+  'if',
+  'else',
+  'for',
+  'while',
+  'do',
+  'switch',
+  'case',
+  'catch',
+  'try',
+  'finally',
+  'return',
+  'new',
+  'throw',
+  'throws',
+  'assert',
+  'synchronized',
+  'super',
+  'this',
+  'break',
+  'continue',
+  'instanceof',
+  'class',
+  'interface',
+  'enum',
+  'record',
+  'extends',
+  'implements',
+]);
+
+/** ★ 这个源文件是不是一个接口声明。 */
+function isInterfaceSource(source: string): boolean {
+  return /^\s*(?:public\s+)?interface\s+\w+/m.test(source);
+}
+
 /** import 语句 —— 提取跨文件引用的关键。 */
 const IMPORT_RE = /^\s*import\s+(?:static\s+)?([\w.]+(?:\.\*)?)\s*;/gm;
 /** 字段/局部变量声明 —— `private final FooService fooService;` */
@@ -140,7 +205,7 @@ export const javaAdapter: StackAdapter = {
     // ★ interface 声明 —— Spring 的接口/实现分离
     //   接口本身也是链路的一环（Controller 注入的就是它）
     //   MyBatis Mapper 是 interface + @Mapper 注解 → 持久层
-    const isInterface = /^\s*(?:public\s+)?interface\s+\w+/m.test(source);
+    const isInterface = isInterfaceSource(source);
     let finalKind: CodeUnit['kind'] = isInterface
       ? kind === 'repository'
         ? 'repository'
@@ -186,7 +251,7 @@ export const javaAdapter: StackAdapter = {
     //   ★ v10：接口的角色也要带上 kind 来源 ——
     //     `@Mapper` 注解的接口 → fact
     //     靠 `*Mapper` 名字的接口 → name（可被结构证据推翻）
-    const role = isInterface
+    const baseRole = isInterface
       ? roleOfInterface(className, kindSource)
       : roleOfClass(finalKind, className, kindSource);
 
@@ -243,15 +308,14 @@ export const javaAdapter: StackAdapter = {
     // 方法签名（过滤掉注解行和类声明）
     // ★★ 方法级调用边 —— 需要字段类型表来反推接收者
     const fieldTypes = extractFieldTypes(source);
-    const methods: MethodSig[] = extractMethods(source)
-      // ★ 只过滤「类声明」误匹配出来的假方法 ——
-      //   早期这里过滤的是 raw 里有没有 '@'，
-      //   结果把**所有带注解的方法**都干掉了 ——
-      //   Spring 的 Controller 方法几乎个个带 @PostMapping / @RequestBody，
-      //   于是接口层一个方法都没有（最该看的方法反而看不见）。
-      //   现在：raw 里没有 '{' 的才排除（那多半是类构造 / 声明行）。
-      .filter((m) => m.isDeclaration !== true)
-      .map((m) => {
+    // ★★★ v14：**本类已声明的方法名** —— 用来识别「同类裸调用」。
+    //
+    //   ★ 必须**先**把所有方法切出来才能知道这个集合 ——
+    //     `memberCounts(rows)` 里的 `memberCounts` 要能和本类的声明对上，
+    //     才知道它是「同类调用」而不是「调用了某个外部工具」。
+    const rawMethods = extractMethods(source).filter((m) => m.isDeclaration !== true);
+    const selfMethodNames = new Set(rawMethods.map((m) => m.name));
+    const methods: MethodSig[] = rawMethods.map((m) => {
         // ★ 调用边从**方法体**里抽 —— raw 窗口只有 180 字符，
         //   装不下完整方法体，方法级调用边必须用 body。
         //
@@ -268,7 +332,7 @@ export const javaAdapter: StackAdapter = {
         for (const [name, type] of extractLocalVarTypes(m.body)) {
           if (!receiverTypes.has(name)) receiverTypes.set(name, type);
         }
-        const calls = extractMethodCalls(m.body, receiverTypes, className);
+        const calls = extractMethodCalls(m.body, receiverTypes, className, selfMethodNames);
         return {
           name: m.name,
           params: parseParams(m.params),
@@ -369,7 +433,7 @@ export const javaAdapter: StackAdapter = {
         id: unitId(ctx.projectId, 'java', className),
         projectId: ctx.projectId,
         stack: 'java',
-        role,
+        role: baseRole,
         fqn: packageName ? `${packageName}.${className}` : className,
         file,
         kind: finalKind,
@@ -570,7 +634,6 @@ function roleOf(kind: CodeUnit['kind'], className: string, source: RoleSource): 
     case 'request':
     case 'response':
     case 'dto':
-    case 'bo':
     case 'vo':
       return role('data', source);
     case 'support':
@@ -988,6 +1051,64 @@ function extractMethods(source: string): {
 
     results.push({ raw, returnType, name, params, modifier, annotations, body, isDeclaration });
   }
+
+  // ══════════════════════════════════════════════════════════
+  // ★★★ v23：**接口方法** —— 没有访问修饰符的那些
+  // ══════════════════════════════════════════════════════════
+  //
+  //   ★ `METHOD_RE` 只认带 `public|protected|private` 的方法。
+  //     Java 的接口方法**默认就是 public**，源码里通常不写修饰符：
+  //
+  //       public interface PoolMemberMapper {
+  //         List<PoolMembershipRow> selectMemberCounts(List<Long> poolIds);
+  //       }
+  //
+  //   ★ 所以 MyBatis Mapper 接口被扫成**零方法**的空壳 ——
+  //     方法级边找不到目标方法，链路在 Mapper 那一跳断掉。
+  //
+  //   ★ 这里补扫一遍**接口里的方法**（`;` 结尾的抽象方法 / `{}` 结尾的 default 方法）。
+  if (isInterfaceSource(source)) {
+    INTERFACE_METHOD_RE.lastIndex = 0;
+    let im: RegExpExecArray | null;
+    while ((im = INTERFACE_METHOD_RE.exec(source))) {
+      const returnType = im[1]!;
+      const name = im[2]!;
+      const params = im[3] ?? '';
+
+      // ── 跳过控制流 / 关键字 ──
+      if (CONTROL_KEYWORDS.has(name)) continue;
+      // ── 跳过类/接口声明 ──
+      if (returnType === 'class' || returnType === 'interface') continue;
+      // ── 跳过构造器形态（没有返回类型，`Foo bar(` 会被误当方法）──
+      //   判据：返回类型以大写开头且名字和返回类型同段 —— 那是变量声明。
+      if (/^[A-Z]/.test(returnType) && !/[\s.]/.test(returnType)) {
+        // 泛型返回类型 `List<X>` 合法；裸大写类型（`String`）也合法 ——
+        // 真正的歧义是 `Foo bar(` 这种**字段声明**，它没有 `;` 或 `{` 收尾。
+        // 这里靠「后面紧跟 `;`/`{`」已经过滤掉了大部分。
+      }
+
+      // ── 已经由 METHOD_RE 抓到的不重复加 ──
+      if (results.some((r) => r.name === name && r.isDeclaration !== true)) continue;
+
+      const before = source.slice(Math.max(0, im.index - 180), im.index);
+      const raw = before + im[0];
+      const body = extractJavaBody(source, im.index + im[0].length);
+      const annotations = extractTrailingAnnotations(before);
+
+      results.push({
+        raw,
+        returnType,
+        name,
+        params,
+        // ★ 接口方法没有访问修饰符 —— 标记成 'public'（Java 默认）
+        modifier: 'public',
+        annotations,
+        body,
+        isDeclaration: false,
+      });
+    }
+  }
+
   return results;
 }
 
@@ -1098,6 +1219,8 @@ function extractMethodCalls(
   methodBody: string,
   fieldTypes: Map<string, string>,
   selfClass?: string,
+  /** ★ v14：本类已声明的方法名 —— 用来识别「同类裸调用」 */
+  selfMethodNames?: ReadonlySet<string>,
 ): MethodCall[] {
   const out: MethodCall[] = [];
   const seen = new Set<string>();
@@ -1169,6 +1292,87 @@ function extractMethodCalls(
       //
       //   ★ 有了 args，就能顺着实参找到「这个 Service 方法最终碰了哪个 Mapper」。
       args: extractCallArgs(methodBody, m.index + m[0].length),    });
+  }
+
+  // ══════════════════════════════════════════════════════════
+  // ★★★ v14：**同类裸调用** —— `memberCounts(rows)`
+  // ══════════════════════════════════════════════════════════
+  //
+  //   ★ 问题（用户原话：「链路断在 Service 内部」）：
+  //
+  //     public List<PoolVO> list(PoolQuery q) {
+  //       List<StockPoolPO> rows = stockPoolMapper.selectPage(q);
+  //       Map<Long, Integer> counts = memberCounts(rows);   ← ★ 裸调用
+  //       return toVO(rows, counts);
+  //     }
+  //
+  //     private Map<Long, Integer> memberCounts(List<StockPoolPO> rows) {
+  //       return poolMemberMapper.selectMemberCounts(rows);
+  //     }
+  //
+  //   ★ Java 里同类的私有辅助方法**不需要接收者**。
+  //     上面只记「带接收者」的调用（`x.y()`）——
+  //     这条边整个丢了，方法级链子在「Service 内部」就断了，
+  //     `PoolMemberMapper.selectMemberCounts` 完全看不见。
+  //
+  //   ★ 解法的**安全边界**（宁缺毋滥）：
+  //     只有当调用名**恰好**是本类已声明的方法名时，才标成「同类调用」。
+  //
+  //       memberCounts(rows)  → 本类有 memberCounts → ✅ 同类调用
+  //       Validate.check(...) → 本类没有 check      → ❌ 不是同类调用
+  //
+  //   ★ 还要排除**方法声明本身** ——
+  //     `private Map<Long, Integer> memberCounts(...)` 里的 `memberCounts`
+  //     是声明，不是调用 —— 否则会产生自环边。
+  if (selfMethodNames && selfMethodNames.size) {
+    // ── 先把「声明区」切掉 ──
+    //   方法体是从 `{` 开始的 —— 只扫 `{` 之后的部分。
+    const braceAt = methodBody.indexOf('{');
+    const bodyOnly = braceAt >= 0 ? methodBody.slice(braceAt + 1) : methodBody;
+
+    // ★ 裸调用 —— 一个标识符后面紧跟 `(`，且前面不是标识符/点
+    const bareRe = /(?<![\w.$])([A-Za-z_]\w*)\s*\(/g;
+    let bm: RegExpExecArray | null;
+    while ((bm = bareRe.exec(bodyOnly))) {
+      const name = bm[1]!;
+      // ★ 关键字 / 控制流 —— 不是方法调用
+      if (
+        name === 'if' ||
+        name === 'for' ||
+        name === 'while' ||
+        name === 'switch' ||
+        name === 'catch' ||
+        name === 'return' ||
+        name === 'new' ||
+        name === 'super' ||
+        name === 'this' ||
+        name === 'assert' ||
+        name === 'synchronized' ||
+        name === 'try'
+      ) {
+        continue;
+      }
+      // ★ 必须是本类声明过的方法
+      if (!selfMethodNames.has(name)) continue;
+
+      const raw = name;
+      if (seen.has(raw)) continue;
+      seen.add(raw);
+
+      out.push({
+        target: name,
+        // ★ 没有接收者 —— 「同类」的标记
+        owner: undefined,
+        receiver: undefined,
+        raw,
+        // ★★★ `self: true` —— 告诉下游「这是同类调用」
+        //
+        //   ★ 为什么用**独立的标志位**而不是靠 owner 缺失来判断：
+        //     owner 缺失也可能是「调用了一个静态导入的方法」——
+        //     那种情况本类并没有声明它，不该被当成同类调用。
+        self: true,
+      });
+    }
   }
 
   return out;}

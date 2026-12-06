@@ -1,5 +1,17 @@
-import type { CodeUnit, Entry, Layer, MethodRef, MethodSig, Role } from '../ir/index.js';
+import type { CodeUnit, Entry, FieldSig, Layer, MethodEdge, MethodRef, MethodSig, Role } from '../ir/index.js';
+import { isCrossCut } from '../ir/index.js';
+import { parseMethodId } from '../ir/methodId.js';
 import type { Link } from '../ir/link.js';
+import type { RelationDetail } from './relations/detail.js';
+import { DETAIL_RULES, detailFromLegacy } from './relations/detail.js';
+import type { RelationGranularity } from './relations/granularity.js';
+import { buildMethodView } from './relations/methodView.js';
+import { isAccessorMethod } from './relations/common.js';
+
+export type { RelationDetail } from './relations/detail.js';
+export { DETAIL_RULES, DETAIL_HINT, DETAIL_LABEL, detailFromLegacy } from './relations/detail.js';
+export type { RelationGranularity } from './relations/granularity.js';
+export { GRANULARITY_RULES } from './relations/granularity.js';
 
 /**
  * ★★★ 关联视图 —— 「选中任意一个点，看它连着什么」。
@@ -33,16 +45,62 @@ import type { Link } from '../ir/link.js';
  *     这个方向差异对用户很有价值，所以不合并成无向图。
  */
 
+/**
+ * ★★★ v16.2：**主干身份** —— 节点在画布上的「角色」。
+ *
+ *   chain    —— 链路的业务环节（实心框）
+ *   barrier  —— 共享横切设施（淡色虚线框）
+ *   injected —— 旁挂依赖（只被注入、这个方法没调）
+ */
+export type RelationTrunk = 'chain' | 'barrier' | 'injected';
+
 /** 一个关联节点。 */
 export interface RelationNode {
   /** 全局唯一 id —— 和 unitId / entryId / 表 key 同构 */
   id: string;
-  /** 节点种类 */
-  kind: 'entry' | 'unit' | 'table';
+  /**
+   * ★ 节点种类。
+   *
+   * ★★★ v16：新增 `'method'` —— **方法框** ★★★
+   *
+   *   ★ 方法级视图里，一个方法一个框：
+   *     `PoolService#list` 和 `PoolService#memberCounts`
+   *     是**两个**节点，不是折叠在一起的一个类框。
+   *
+   *   ★ 折叠成类框会切断链路 ——
+   *     用户的原话：「当我选择这里的 list 方法时，
+   *       会显示那么多功能层的 service」——
+   *       折叠之后 `list → memberCounts → selectMemberCounts`
+   *       这条链就断了。
+   */
+  kind: 'entry' | 'unit' | 'table' | 'method';
   /** 显示名 */
   label: string;
   /** 文件路径（单元节点有） */
   file?: string;
+  /**
+   * ★ v16.2：**所属类的显示名** —— 方法节点用它显示「类包含着方法」。
+   *
+   * ★ 方法节点的 `label` 是类名，`classLabel` 也是类名 ——
+   *   两者一致，但语义不同（`label` 是「显示什么」，
+   *   `classLabel` 是「这个方法属于谁」）。
+   */
+  classLabel?: string;
+  /**
+   * ★ v16.2：**主干身份** —— 这个节点在画布上是「链路环节」还是「环境」。
+   *
+   *   chain    —— 链路的业务环节（实心框）
+   *   barrier  —— 共享横切设施（淡色虚线框）—— 能走到，但不能穿过
+   *   injected —— 旁挂依赖（只被注入、这个方法没调）—— 默认不显示
+   */
+  trunk?: RelationTrunk;
+  /**
+   * ★ v16.2：相对中心的方向 —— 上游（被谁调）/ 下游（调了谁）。
+   *
+   * ★ 方法级视图用 `up` / `down`；
+   *   类级视图用 `in` / `out`（见 `RelationEdge.direction`）。
+   */
+  direction?: 'up' | 'down';
   /**
    * ★★★ v8：副标题 —— 显示在标签下方的那行小字。
    *
@@ -75,6 +133,19 @@ export interface RelationNode {
    *   ★ 用途：让用户知道「这个文件里还有这些方法我没看」。
    */
   siblings?: MethodRef[];
+  /**
+   * ★★★ v21：**字段列表** —— 数据体单元的字段。
+   *
+   *   ★ 用途：选一个数据体时，画布上那个框显示它的**字段**
+   *     （`conversationId: String` / `message: String ✓`）。
+   *
+   *   ★ 为什么不用 methods 表达字段：
+   *     getter/setter 是字段的读写包装 —— 一个字段对应两个方法，
+   *     展示成方法既冗余又丢掉了「类型 / 是否必填」这两个关键信息。
+   *
+   *   ★ 只有数据体单元才有字段 —— 其它层为 undefined。
+   */
+  fields?: FieldSig[];
 }
 
 /** 一条关联边。 */
@@ -186,6 +257,15 @@ export interface BuildRelationsOptions {
   links: Link[];
   entries: Entry[];
   /**
+   * ★★★ v16：**全局方法级边** —— 「方法 A 调了方法 B」。
+   *
+   * ★ 用途：**方法级中心**视图。
+   *   中心 id 带 `#`（`<unitId>#<method>`）时走方法级 BFS ——
+   *   只有真正被调到的方法才在链路上（类级 BFS 会把
+   *   「只被注入、没被调」的依赖也拉进来）。
+   */
+  methodEdges?: MethodEdge[];
+  /**
    * ★ 链路 —— 用来把单元映射回入口。
    *
    * ★ v5：额外带方法维度 —— 链路上每个节点代表哪个方法。
@@ -270,6 +350,33 @@ export interface BuildRelationsOptions {
    *   密度只管外围信息。
    */
   density?: RelationDensity;
+
+  /**
+   * ★★★ v16.2：**显示层级（detail）** —— 「显示多少细节」。
+   *
+   * ★ 与 `density` 的关系：
+   *   `detail` 是**新的一轴**，直接给就用；
+   *   没给就按 `detailFromLegacy(density, granularity)` 推导 ——
+   *   保证老调用方（只传 density）的行为不变。
+   *
+   * ★ 四档：chain 纯链路 / flow 数据流 / class 类级 / full 完整
+   */
+  detail?: RelationDetail;
+
+  /**
+   * ★★★ v16：**粒度（granularity）** —— 「看清到哪一层」。
+   *
+   * ★ method 方法级 / class 类级 / mixed 混合
+   */
+  granularity?: RelationGranularity;
+
+  /**
+   * ★★★ v16：**旁挂依赖** —— 「只被注入、这个方法没调的依赖」。
+   *
+   * ★ 默认**关闭** —— 严格的方法级视图里它们不属于任何方法。
+   *   打开后才出现（UI 画成淡色虚线框，标成 `injected`）。
+   */
+  showInjected?: boolean;
 }
 
 /**
@@ -286,19 +393,39 @@ const DENSITY_DEPTH: Record<RelationDensity, number> = {
   full: 3,
 };
 
-/** ★ 密度 → 可见的信息类别。 */
-const DENSITY_SHOWS: Record<
-  RelationDensity,
-  { data: boolean; support: boolean; methodEdges: boolean }
-> = {
-  // ★ 精简 —— 主干 + 方法签名（`create(AgentChatRequest)`）
-  //   数据体和支撑层**整体不出现**（连节点带线都没有）
-  compact: { data: false, support: false, methodEdges: false },
-  // ★ 标准 —— 加上数据体和数据流转线
-  standard: { data: true, support: false, methodEdges: false },
-  // ★ 完整 —— 再加上支撑层和所有挂载线
-  full: { data: true, support: true, methodEdges: true },
-};
+/**
+ * ★★★ v16：**方法级视图的跳数预算** —— 固定 4 跳。
+ *
+ *   ★ 为什么要有独立的预算（而不是沿用 `DENSITY_DEPTH`）：
+ *
+ *     文件级 BFS **按单元折叠** —— 一个类只占一个框，
+ *     2 跳就已经把「这个类调用了谁」说清了。
+ *
+ *     方法级 BFS **一个方法一个框** —— 一跳就是**一个方法**。
+ *     入口 → 功能 → 功能（同类私有方法）→ 基础，已经是 3 跳：
+ *
+ *       PoolController#list               (0)
+ *         → PoolService#list              (1)
+ *           → PoolService#memberCounts     (2)   ← 同类的另一跳
+ *             → PoolMemberMapper#selectMemberCounts (3)
+ *
+ *   ★ 用 2 跳会把**最关键的那一跳**（到 Mapper）切掉 ——
+ *     「这个接口最终查了哪个 Mapper 方法」就答不出来了。
+ *
+ *   ★ 方法级 BFS 精度高得多（不会把「只注入没调用」的依赖拉进来），
+ *     所以给更深的预算不会带来噪声 —— 只会有更完整的链路。
+ */
+const METHOD_VIEW_DEPTH = 4;
+
+/**
+ * ★★★ v16.2：`DENSITY_SHOWS` 已删除 —— 由 `DETAIL_RULES` 取代。
+ *
+ *   ★ 之前密度这一轴同时管「数据体 / 支撑层 / 方法级边」三件事，
+ *     想要「类框 + 数据体 + 方法边」这种组合就做不到 ——
+ *     组合是**乘积**的，档位是**加法**的。
+ *
+ *   ★ 现在 `DETAIL_RULES` 直接枚举所有组合。
+ */
 
 /**
  * ★★ 分层标签 —— 层的显示名（内核侧，与 Web 端保持一致）。
@@ -325,7 +452,11 @@ export function buildRelations(
   // ★ v12：密度是主控 —— 跳数退化为密度的一个内部实现细节
   const density: RelationDensity = options.density ?? 'standard';
   const maxDepth = options.depth ?? DENSITY_DEPTH[density];
-  const shows = DENSITY_SHOWS[density];
+  // ★★★ v16.2：显示层级 —— 新的一轴，直接给就用；没给按老密度推导
+  const granularity: RelationGranularity = options.granularity ?? 'mixed';
+  const detail: RelationDetail =
+    options.detail ?? detailFromLegacy(density, granularity);
+  const shows = DETAIL_RULES[detail];
 
   const unitById = new Map(units.map((u) => [u.id, u]));
   const entryById = new Map(entries.map((e) => [e.id, e]));
@@ -399,7 +530,250 @@ export function buildRelations(
     }
   }
 
-  const center = resolveCenter(centerId, {
+  // ══════════════════════════════════════════════════════════
+  // ★★★ v22：**支撑层方法中心** —— 只显示它自己和它的类
+  // ══════════════════════════════════════════════════════════
+  //
+  //   ★ 用户原话：
+  //     「当前先去掉关联，我要先做好分类的基础，
+  //       支撑层先和另外三种同步」
+  //
+  //   ★ 为什么支撑层的方法中心**不走通用方法级 BFS**：
+  //
+  //     通用方法级视图（`buildMethodView`）是**链路视图** ——
+  //     它回答「这个方法走了哪条路」，会拉出上下游的类。
+  //
+  //     ★ 但支撑层是**横切**的：
+  //       `UserContext.requireUserId` 被 13 个 controller 方法调用，
+  //       选它一次就把 13 个类全拉进来 —— 噪声压倒信息。
+  //
+  //     ★ 语义上也不对：
+  //       「谁用了这个工具」是**归属关系**，不是这个方法自己的定义。
+  //       就像数据体 —— 选它问的是「它长什么样」，
+  //       不是「谁引用了我」。
+  //
+  //   ★ 所以支撑层的方法中心 = **一个框**：
+  //     · 框的标题 = 类名
+  //     · 框的内容 = 选中方法（高亮）+ 同类的其它方法（灰显）
+  //     · 没有边、没有邻居、没有层组
+  //
+  //   ★ 与**类中心**的关系（v22）：
+  //     · 选类   → 框里列这个类的**全部**方法（第一个 active）
+  //     · 选方法 → 框里**这个方法 active** + 其它方法灰显
+  //     两者是同一个框，只是「谁被点亮」不同 —— 和入口/功能/基础层同构。
+  if (centerId.includes('#')) {
+    // ★ 先解析出「这是哪个单元的哪个方法」
+    const sep = centerId.indexOf('#');
+    const supportUnit = unitById.get(centerId.slice(0, sep));
+    // ★ 支撑层 = category='support' 且不占层（`isCrossCut`）
+    if (supportUnit && isCrossCut(supportUnit.role)) {
+      const methodName = centerId.slice(sep + 1);
+      // ★ 方法列表 —— 去掉 getter/setter（它们是字段的包装，没有信息量）
+      const businessMethods = (supportUnit.methods ?? []).filter(
+        (m) => !isAccessorMethod(m),
+      );
+      // ★ 找到选中的那个方法 —— 找不到就退回「第一个方法」
+      const activeMethod =
+        businessMethods.find((m) => m.name === methodName) ?? businessMethods[0];
+      const siblings = activeMethod
+        ? businessMethods.filter((m) => m.name !== activeMethod.name)
+        : [];
+
+      const soloCenter: RelationNode = {
+        id: centerId,
+        kind: 'unit',
+        label: displayName(supportUnit),
+        file: supportUnit.file,
+        layer: supportUnit.role.layer,
+        role: supportUnit.role,
+        depth: 0,
+        chainIds: chainsOfUnit.get(supportUnit.id),
+        // ★ 副标题 = 文件路径
+        sub: supportUnit.file,
+        // ★ 选中方法 = 高亮的那个
+        method: activeMethod ? methodRefOf(supportUnit, activeMethod) : undefined,
+        // ★ 同类的其它方法 —— 灰显占位
+        siblings: siblings.length
+          ? siblings.map((m) => methodRefOf(supportUnit, m))
+          : undefined,
+      };
+
+      return {
+        center: soloCenter,
+        nodes: [soloCenter],
+        edges: [],
+        // ★ 没有分组 —— 只有一个框，分组没意义
+        groups: [],
+        tables: [],
+        entries: [],
+        mounts: undefined,
+      };
+    }
+  }
+
+  // ══════════════════════════════════════════════════════════
+  // ★★★ v16/v16.2：方法级中心 —— 「以某个方法为中心看链路」
+  // ══════════════════════════════════════════════════════════
+  //
+  //   ★ 中心 id 带 `#`（`<unitId>#<method>`）→ 走方法级视图。
+  //
+  //   ★★★ 为什么方法级要有**独立**的一套 BFS ★★★
+  //
+  //     类级 BFS 走**文件级引用边**（`Link`）：
+  //       Controller → Service → Mapper → Converter → （注入但没调的其他 Mapper）
+  //
+  //     ★ 结果：选 `PoolService#list`，画布上会冒出
+  //       `PoolOperationMapper`（只被注入、list() 从没调过）——
+  //       噪声压倒信息。
+  //
+  //     方法级 BFS 走**方法级调用边**（`MethodEdge`）：
+  //       list() → memberCounts() → selectMemberCounts()
+  //
+  //     ★ 只有真正被调到的方法才在链路上。
+  //
+  //   ★ 方法级还额外做**语义屏障**（`methodPath.ts`）：
+  //     共享横切设施（`UserContext`）只进不出 ——
+  //     否则「谁调用了 requireUserId」会把 13 个 controller 方法都拉进来。
+  if (centerId.includes('#')) {
+    // ★★★ v23：**方法级 BFS 需要方法级边** —— 没有就降级类级 ★★★
+    //
+    //   ★ 为什么必须在这里闸门（而不是让 buildMethodView 自己判断）：
+    //
+    //     没有方法级边时，`buildMethodPath` 会返回**只有一个中心节点**的图 ——
+    //     一个「孤零零的方法框」，既没有链路，也没有降级。
+    //
+    //     ★ 用户看到的会是「点了一个方法，什么都没出来」——
+    //       这比降级成类级视图**更糟**（类级至少还有引用关系）。
+    //
+    //   ★ 触发场景（真实存在）：
+    //     · 扫描没产出方法级边（老数据 / 只扫了文件级引用）
+    //     · 调用方没传 `methodEdges`
+    //
+    //   ★ 于是：**方法级边为空 → 走类级 BFS**（文件级引用边），
+    //     行为和 v15 之前完全一致 —— 平滑降级，不 404、不空图。
+    const methodEdges = options.methodEdges ?? [];
+    const canUseMethodView = methodEdges.length > 0;
+
+    const methodView = canUseMethodView
+      ? buildMethodView({
+          centerMethodId: centerId,
+          units,
+          methodEdges,
+          entries,
+          density,
+          showInjected: options.showInjected ?? false,
+          unitById,
+          chainsOfUnit,
+          // ★★★ v16：方法级 BFS 有**自己的**跳数预算 ★★★
+          //
+          //   ★ 为什么不能沿用文件级的 `maxDepth`（density=standard → 2）：
+          //     文件级 BFS 的 2 跳之所以够用，是因为它**按单元折叠** ——
+          //     一个类只占一个框，第二跳就已经把「这个类调用了谁」说清了。
+          //
+          //   ★ 方法级 BFS **一个方法一个框** —— 一跳就是**一个方法**。
+          //     典型的入口 → 功能 → 功能（同类私有方法）→ 基础，
+          //     已经是 **3 跳**：
+          //
+          //       PoolController#list          (0)
+          //         → PoolService#list         (1)
+          //           → PoolService#memberCounts (2)   ← 同类的另一跳
+          //             → PoolMemberMapper#selectMemberCounts (3)
+          //
+          //     ★ 用 2 跳会把**最关键的那一跳**（到 Mapper）切掉 ——
+          //       「这个接口最终查了哪个 Mapper 方法」就答不出来了。
+          //
+          //   ★ 方法级 BFS 精度高得多（不会把「只注入没调用」的依赖拉进来），
+          //     所以给更深的预算不会带来噪声 —— 只会有更完整的链路。
+          maxDepth: Math.max(maxDepth, METHOD_VIEW_DEPTH),
+          granularity,
+          detail,
+        })
+      : undefined;
+    if (methodView) return methodView;
+    // ★ 方法级解析不出来 → 退回类级（下面继续走）
+    //   （方法名不存在 / 单元不存在 —— 降级成类级中心，不 404）
+  }
+
+  // ══════════════════════════════════════════════════════════
+  // ★★★ v18：入口中心 —— **链路缺失时**走方法级兜底
+  // ══════════════════════════════════════════════════════════
+  //
+  //   ★ 问题（用户原话）：
+  //     「当前我选中一个 controller 的一个方法，
+  //       会显示这个 controller 所有方法关联的 service」
+  //
+  //   ★ 根因在 **Web 层**（已在 `CombinedView.selectNode` 修好）：
+  //     选中方法项时传的是**单元 id**（不带 `#`），
+  //     内核据此判定「类级中心」→ 走**类级 BFS**（文件级引用边）——
+  //     而一个 Controller 的引用边是**整个类**的引用边，
+  //     于是同 Controller 其它方法所调用的 service 全冒出来了。
+  //
+  //   ★ 入口中心（`entry:<id>`）**没有**这个问题：
+  //     它走**链路**（`chains`）展开，而链路是**按接口**建的 ——
+  //     一个 Controller 的每个接口各有各的链路，天然不串。
+  //
+  //   ★ 而且 v8 的「入口框与 Controller 框合并」是既定 UX：
+  //     切换接口时节点集合不变、只换高亮的方法 —— 必须保留。
+  //
+  //   ★ 所以这里只做**兜底**：
+  //     当 `chains` 为空（老数据 / 扫描没产出链路）时，
+  //     入口中心会退化成「孤零零一个框」——
+  //     此时用 `ownerUnitId` + `handler` 走方法级，至少能出一条链路。
+  if (centerId.startsWith('entry:')) {
+    const entryId = centerId.slice('entry:'.length);
+    const entry = entryById.get(entryId);
+    // ★ 只有在**没有链路**时才走方法级兜底 ——
+    //   有链路时 v8 的合并视图更好（保留 Controller 全部方法 + 高亮切换）。
+    const hasChain = chains.some((c) => c.entryId === entryId);
+    const methodEdges = options.methodEdges ?? [];
+    // ★★★ v23：没有方法级边 → 方法级兜底走不通（只会得到孤零零一个框）
+    //   → 让它落回下面的类级 / 链路逻辑。
+    if (!hasChain && entry?.ownerUnitId && entry.handler && methodEdges.length > 0) {
+      const handlerMethodId = `${entry.ownerUnitId}#${entry.handler}`;
+      const methodView = buildMethodView({
+        centerMethodId: handlerMethodId,
+        units,
+        methodEdges,
+        entries,
+        density,
+        showInjected: options.showInjected ?? false,
+        unitById,
+        chainsOfUnit,
+        // ★ 同上 —— 方法级 BFS 有自己的跳数预算
+        maxDepth: Math.max(maxDepth, METHOD_VIEW_DEPTH),
+        granularity,
+        detail,
+        // ★ 入口中心 —— 中心框是**入口框**，handler 方法降为 depth 1
+        entryCenter: {
+          entryId: entry.id,
+          label: entry.label,
+          path: entry.path,
+          ownerUnitId: entry.ownerUnitId,
+          handler: entry.handler,
+        },
+      });
+      if (methodView) return methodView;
+      // ★ 方法级解析不出来 → 退回类级（下面继续走）
+    }
+  }
+
+  // ★★★ v24：**方法 id 降级** —— 剥掉 `#方法名` ★★★
+  //
+  //   ★ 场景：`centerId` 带 `#`（方法中心），
+  //     但方法级解析失败（方法名不存在 / 单元不存在 / 没有 methodEdges）——
+  //     此时应该**降级成类级中心**，而不是 404。
+  //
+  //   ★ v16 测试断言：
+  //     `buildRelations('p:java:com.x.PoolController#noSuchMethod')`
+  //       → 不为 null，且 `center.id === 'p:java:com.x.PoolController'`
+  //
+  //   ★ 之前这里直接拿带 `#` 的 id 去查 `unitById` ——
+  //     查不到 → `resolveCenter` 返回 null → 整个视图 404 ❌
+  const classCenterId = centerId.includes('#')
+    ? (parseMethodId(centerId)?.unitId ?? centerId)
+    : centerId;
+
+  const center = resolveCenter(classCenterId, {
     unitById,
     entryById,
     tableByKey,
@@ -410,6 +784,79 @@ export function buildRelations(
     methodInfoOf,
   });
   if (!center) return null;
+
+  // ═══════════════════════════════════════════════════════════════════════
+  // ★★★ v21：**数据体 / 支撑层中心** —— 只显示它自己
+  // ═══════════════════════════════════════════════════════════════════════
+  //
+  //   ★ 用户原话（数据体）：
+  //     「我选中某个数据体，还显示数据体关联的别的层级，
+  //       先去掉，只显示对应数据体的类和对应类有的字段就好」
+  //
+  //   ★ 用户原话（支撑层）：
+  //     「当前支撑层，选中某个也会显示一堆关联的类，
+  //       去掉这里关联的东西，和入口工程、基础层同步」
+  //
+  //   ★ 问题（实测）：
+  //     选 `AgentChatRequest` → 画布上冒出 **21 个节点 / 5 个层组**：
+  //       入口层 1 / 功能层 1 / 基础层 7 / 数据体层 6 / 支撑层 5
+  //
+  //     ★ 这些「别的层级」回答的是「谁用了我」——
+  //       而用户选一个数据体，问的是「**它长什么样**」。
+  //
+  //   ★ 为什么这两层要**特殊对待**：
+  //     其它层选一个类，看它的上下游是有意义的
+  //     （Service 被谁调、调了谁 —— 那就是它的「职责」）。
+  //     但数据体和支撑层都是**被动/横切**的 ——
+  //     · 数据体：没有行为，只有形状（字段）
+  //     · 支撑层：工具 / 配置，它的「上下游」是它的**使用现场**，
+  //       而不是它自己的定义
+  //     「谁用了它」是**归属关系**，不是它自己的属性。
+  //
+  //   ★ 所以这两层中心 = **一个框**：
+  //     · 框的标题   = 类名
+  //     · 框的内容   = 数据体→字段列表 / 支撑层→方法列表
+  //     · 没有边、没有邻居、没有层组
+  //
+  //   ★ 字段比 getter/setter 有用得多：
+  //     `AgentChatRequest` 有 3 个字段、6 个 getter/setter。
+  //     字段带**类型**和**是否必填** —— getter/setter 一点信息都没有。
+  const centerUnit = unitById.get(center.id);
+  // ★ 数据体 —— category='data'
+  const isDataCenter = centerUnit?.role.category === 'data' && center.kind === 'unit';
+  // ★ 支撑层 —— `isCrossCut` = category='support' 且不占层
+  const isSupportCenter = !!centerUnit && isCrossCut(centerUnit.role) && center.kind === 'unit';
+
+  if ((isDataCenter || isSupportCenter) && centerUnit) {
+    // ★ 方法列表 —— 去掉 getter/setter（它们是字段的包装，没有信息量）
+    const businessMethods = (centerUnit.methods ?? []).filter((m) => !isAccessorMethod(m));
+
+    const soloCenter: RelationNode = {
+      ...center,
+      // ★ 副标题 = 文件路径
+      sub: centerUnit.file,
+      // ★ 字段 —— 数据体的框显示的是它（支撑层一般没有字段）
+      fields: centerUnit.fields ?? [],
+      // ★ 方法只留「有业务含义的」
+      method: businessMethods.length
+        ? methodRefOf(centerUnit, businessMethods[0]!)
+        : undefined,
+      siblings: businessMethods.length
+        ? businessMethods.slice(1).map((m) => methodRefOf(centerUnit, m))
+        : undefined,
+    };
+
+    return {
+      center: soloCenter,
+      nodes: [soloCenter],
+      edges: [],
+      // ★ 没有分组 —— 只有一个框，分组没意义
+      groups: [],
+      tables: [],
+      entries: [],
+      mounts: undefined,
+    };
+  }
 
   // ══════════════════════════════════════════════════════════
   // BFS —— 按「跳数」展开邻域
@@ -1130,10 +1577,11 @@ export function buildRelations(
   //
   //   ★ 怎么区分：
   //     role.category === 'data'    → 数据体层
-  //     role.category === 'support' && !role.layer → 支撑层
+  //     isCrossCut(role)            → 支撑层（category='support' 且不占层）
   //
-  //     ★ 注意基础层的 category 也是 'support'（foundationRole 这么构造的），
-  //       所以支撑层的判据必须**同时**要求 `!role.layer`。
+  //   ★★★ v17：基础层的 category 改成了 'component'，
+  //     所以现在不需要「同时要求 !role.layer」这个双重否定了 ——
+  //     `isCrossCut()` 一个条件就够。
   const layerOrder: (Layer | undefined)[] = ['entry', 'function', 'foundation', undefined];
 
   for (const layer of layerOrder) {
@@ -1143,12 +1591,10 @@ export function buildRelations(
     if (layer === undefined) {
       // ★ 把「无层」的节点拆成数据体层 / 支撑层两组
       const dataNodes = inLayer.filter((n) => n.role?.category === 'data');
-      const supportNodes = inLayer.filter(
-        (n) => n.role?.category === 'support' && !n.role?.layer,
-      );
+      const supportNodes = inLayer.filter((n) => isCrossCut(n.role));
       // ★ 不属于这两类的（比如没带 role 的）→ 归到数据体组，不丢节点
       const rest = inLayer.filter(
-        (n) => n.role?.category !== 'data' && !(n.role?.category === 'support' && !n.role?.layer),
+        (n) => n.role?.category !== 'data' && !isCrossCut(n.role),
       );
       if (dataNodes.length || rest.length) {
         groups.push({
@@ -1465,17 +1911,22 @@ function normalizeTableId(id: string): string {
 }
 
 /**
- * ★ 拆方法 id —— `<unitId>#<methodName>` → `{ unitId, name }`。
+ * ★ 拆方法 id —— `<unitId>#<methodName>@<arity>`。
  *
- * ★ 单元 id 里没有 `#`，所以第一个 `#` 就是分隔处。
+ * ★★★ v17：统一到 `ir/methodId.ts`（单一事实源）。
  */
-function parseMethodIdOf(id: string): { unitId: string; name: string } | null {
+function parseMethodIdOf(id: string): { unitId: string; name: string; arity: number } | null {
   const hash = id.indexOf('#');
   if (hash === -1) return null;
   const unitId = id.slice(0, hash);
-  const name = id.slice(hash + 1);
-  if (!unitId || !name) return null;
-  return { unitId, name };
+  const rest = id.slice(hash + 1);
+  if (!unitId || !rest) return null;
+  const at = rest.lastIndexOf('@');
+  if (at === -1) return { unitId, name: rest, arity: -1 };
+  const name = rest.slice(0, at);
+  const arity = Number(rest.slice(at + 1));
+  if (!name || !Number.isFinite(arity)) return null;
+  return { unitId, name, arity };
 }
 
 /**
@@ -1614,10 +2065,14 @@ function methodRefOf(
   m: MethodSig,
   opts: { role?: MethodRef['role']; order?: number } = {},
 ): MethodRef {
+  const arity = m.params?.length ?? 0;
   return {
+    // ★★★ v17：视图层的 id 用**可读形式**（`<unitId>#<name>`） ★★★
+    //   与方法级链路的 id 保持一致 —— 否则 refs.get(mid) 查不到。
     id: `${unit.id}#${m.name}`,
     name: m.name,
     unitId: unit.id,
+    arity,
     signature: methodSignatureOf(m),
     order: opts.order,
     role: opts.role,

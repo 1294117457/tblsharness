@@ -1,7 +1,8 @@
 import type { Server, IncomingMessage, ServerResponse } from 'node:http';
 import type { ConnectionProfile } from '../../kernel/connection/profile.js';
 import type { Harness } from '../../kernel/harness.js';
-import type { RelationDensity } from '../../kernel/views/relations.js';
+import type { RelationDensity, RelationDetail } from '../../kernel/views/relations.js';
+import { StaleFactsError } from '../../kernel/store/factsStore.js';
 import { createInstanceId, registerInstance, unregisterInstance } from './daemon.js';
 
 /**
@@ -16,6 +17,27 @@ function normalizeDensity(raw: string | null): RelationDensity {
   if (raw === '1') return 'compact';
   if (raw === '3') return 'full';
   return 'standard';
+}
+
+/**
+ * ★★★ v16.2：**显示层级**参数归一化。
+ *
+ *   ★ 五档：chain / flow / dense / class / full
+ *     —— `dense` 是「完整信息 + 仍然按方法看」的档位。
+ *
+ *   ★ 传了就用它；没传 → `undefined` → 内核按 `density` 推导。
+ */
+function normalizeDetail(raw: string | null): RelationDetail | undefined {
+  if (
+    raw === 'chain' ||
+    raw === 'flow' ||
+    raw === 'dense' ||
+    raw === 'class' ||
+    raw === 'full'
+  ) {
+    return raw;
+  }
+  return undefined;
 }
 
 /**
@@ -295,6 +317,21 @@ const WORKSPACE_AGNOSTIC = new Set([
   '/api/drivers',
 ]);
 
+/**
+ * ★★★ 内容类接口 —— 事实层过期时返回 409（而不是 500）。
+ *
+ *   ★ 为什么是 409 而不是 500：
+ *     500 = 服务坏了（前端只能显示「出错了」）；
+ *     409 = 「事实层是旧版的，请重新扫描」——
+ *     这是一个**可恢复的业务状态**，前端应该引导用户点「重新扫描」。
+ *
+ *   ★ 为什么 `/api/scan` 不在名单里（死锁修复）：
+ *     扫描是**唯一**能把过期事实层修好的操作。
+ *     如果扫描自己也返回 409，前端的「重新扫描」按钮就永远修不好问题 ——
+ *     用户只能手动去删 facts.json。
+ */
+const STALE_FACTS_EXEMPT = new Set(['/api/scan']);
+
 async function handleApi(
   req: IncomingMessage,
   res: ServerResponse,
@@ -314,6 +351,31 @@ async function handleApi(
 
   const ecp = ctx.getEcp();
 
+  try {
+    return await dispatchApi(req, pathname, params, ctx, json, ecp);
+  } catch (err) {
+    // ★ 事实层过期 → 409（可恢复，提示重扫），别当 500 报。
+    if (err instanceof StaleFactsError && !STALE_FACTS_EXEMPT.has(pathname)) {
+      return json(409, {
+        error: err.message,
+        code: 'STALE_FACTS',
+        foundVersion: err.foundVersion,
+        expectedVersion: err.expectedVersion,
+      });
+    }
+    throw err;
+  }
+}
+
+/** 实际的 API 分发。 */
+async function dispatchApi(
+  req: IncomingMessage,
+  pathname: string,
+  params: URLSearchParams,
+  ctx: ApiContext,
+  json: (status: number, data: unknown) => void,
+  ecp: Harness,
+): Promise<void> {
   switch (pathname) {
     // ── 探活（服务发现用）──
     case '/api/health':
@@ -706,7 +768,11 @@ async function handleApi(
         //   ★ `depth` 参数仍然接受 —— 老客户端不至于崩，
         //     但它已经**不再决定**画布的主干形状。
         const density = normalizeDensity(params.get('density'));
-        const view = await ecp.relations(centerId, density);
+        // ★★★ v16.2：显示层级 —— 新的一轴（`?detail=chain|flow|dense|class|full`）
+        const detail = normalizeDetail(params.get('detail'));
+        // ★ 旁挂依赖 —— `?injected=1` 才显示「注入了但没调的依赖」
+        const showInjected = params.get('injected') === '1';
+        const view = await ecp.relations(centerId, density, showInjected, detail);
         if (!view) return json(404, { error: `找不到节点 ${centerId}` });
         return json(200, view);
       }

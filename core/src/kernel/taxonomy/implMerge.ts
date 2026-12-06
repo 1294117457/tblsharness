@@ -128,6 +128,42 @@ export function mergeInterfaceImpls(units: CodeUnit[], links: Link[]): MergeResu
       className: simpleNameOf(impl),
     };
 
+    // ══════════════════════════════════════════════════════════
+    // ★★★ v24 修法 A：**继承实现的 role** —— 注解事实不能丢
+    // ══════════════════════════════════════════════════════════
+    //
+    //   ★ 问题（用户原话）：
+    //     「这个 AttributionBoardServiceImpl.java 为什么被归纳为基础层」
+    //
+    //   ★ 病根：
+    //     `@Service` 注解**写在实现类上**，接口 `AttributionBoardService`
+    //     自己没有任何注解 —— 所以：
+    //
+    //       实现类  role = role('function', 'fact')   ← @Service
+    //       接口    role = role('function', 'name')    ← `Service$` 命名规则
+    //
+    //     ★ 合并时**方法 / 依赖 / 引用都搬过来了，唯独 role 没搬** ——
+    //       于是接口手里握着的是一个「约定级」判定（name），
+    //       而 name 是**可被推翻**的（`isCorrectable`）。
+    //
+    //   ★ 后果（实测 demo-workspace）：
+    //     后续的方法级汇总（加权多数派）判出 `foundation`，
+    //     把整个 Service 翻成基础层 —— 功能层这一环在画布上消失。
+    //
+    //   ★ 修法：实现类是 fact 时，接口继承它的 fact。
+    //     ★ 方向：**fact 优先** ——
+    //       · 实现是 fact + 接口不是 fact → 接口继承实现的
+    //       · 接口自己已经是 fact   → 保持接口的（接口的注解更权威）
+    //       · 实现不是 fact          → 什么都不做（约定不能压约定）
+    //
+    //   ★ 为什么「接口的注解更权威」：
+    //     接口是**契约** —— Controller 注入的是它。
+    //     如果接口自己标了 `@Service`，那它就是权威判定；
+    //     实现类的注解只是在描述实现。
+    if (impl.role.roleSource === 'fact' && iface.role.roleSource !== 'fact') {
+      iface.role = { ...impl.role };
+    }
+
     // ── 5. 加一条「实现」边（UML 的实现关系）──
     //   ★ 方向：实现 → 接口（谁实现了谁）
     //   ★ 不加这条边的话，UML 上看不出「这个接口有实现」。

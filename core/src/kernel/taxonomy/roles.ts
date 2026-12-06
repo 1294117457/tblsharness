@@ -239,17 +239,8 @@ function refineRound(
     //     于是 DTO「被入口层引用」了。
     //
     //   ★ 但 DTO 是什么？
-    //     它是**层间流动的数据载体** —— 只有字段，没有行为。
-    //     它不是「编排业务流程的实现步骤」。
-    //
-    //   ★ 判据（语义级，不是名字级）：
-    //     `kind` 属于数据体的种类集合（request/response/dto/bo/vo/po）
-    //     且它**没有方法**（纯数据）。
-    //
-    //   ★ 为什么要有「没有方法」这个附加条件：
-    //     有些类叫 `XxxRequest` 但其实是个有行为的类
-    //     （比如 `AgentChatRequest` 里带校验逻辑）。
-    //     那就不该锁死 —— 让它按结构证据定层。
+    //     它是**层间流动的数据载体**，不是实现步骤。
+    //     把它放在功能层，会让链路上多出一堆假节点。
     //
     //   ★ 这条必须排在**规则 1 之前** —— 否则 DTO 永远被降级成功能层。
     if (isPureDataCarrier(unit)) {
@@ -473,7 +464,38 @@ function refineRound(
 
     // ── 规则 3：被基础层调用 → 数据结构 ──
     //   MyBatis: `interface FooMapper extends BaseMapper<FooPO>`
+    //
+    // ★★★ v23：**白名单闸门** —— 这是一条**闸门**，不是自动生效的规则 ★★★
+    //
+    //   ★ 问题（用户原话：「数据体中，我看到很多的 service 和 mapper
+    //     以及 convert」）：
+    //
+    //     「被基础层调用」这个判据**太宽** ——
+    //       · 一个 Converter 被 Mapper 引用 → 判成数据体 ❌
+    //       · 一个 Service 被 Mapper 引用 → 判成数据体 ❌
+    //
+    //     实证（Attribution_Analysis 工程）：
+    //       `PoolConverter` / `StockAnalysisService` 都被基础层引用过，
+    //       结果它们的 `role.category` 变成了 `'data'` ——
+    //       画布上它们被画进「数据体层」��— 用户完全看不懂。
+    //
+    //   ★ 规则的**本意**只是覆盖 MyBatis 那种形态：
+    //
+    //       interface FooMapper extends BaseMapper<FooPO>
+    //                ↑ 引用了 FooPO → FooPO 是数据体
+    //
+    //     而这个形态里，被引用的对象**本身就是 PO** ——
+    //     它的 kind 已经是 `po` 了（扫描期判定）。
+    //
+    //   ★ 所以闸门 = **必须是真正的数据载体**：
+    //       ① `kind` 属于数据体种类（po / vo / dto / request / response / bo）
+    //          —— 语法级事实，来自注解 / 结构
+    //       ② 或者它**已经**是数据体（扫描期判过了，别改回去）
+    //
+    //   ★ 宁可**不改** —— 判错成数据体比判错成功能层危害更大：
+    //     功能层只是多一个框，数据体会让整个数据体层变得不可信。
     if (callerLayers.has('foundation')) {
+      if (!isDataCarrierKind(unit)) continue;
       const target = role('data', 'graph');
       if (!sameRole(unit.role, target)) {
         refined.set(unit.id, target);
@@ -487,39 +509,23 @@ function refineRound(
 }
 
 /**
- * ★★★ v11：这个单元是不是「纯数据载体」。
+ * ★★★ v23：这个单元**是不是数据载体** —— 规则 3 的白名单闸门。
  *
- * ══════════════════════════════════════════════════════════════
- * ★ 判据（两条都要满足）
+ * ★ 判据（任一即可）：
  *
  *   ① `kind` 属于数据体种类 —— request / response / dto / bo / vo / po
- *      （这是**语义级**判定，来自注解 / 结构，不是名字后缀）
+ *      （**语法级事实**：来自注解 / 结构，不是名字后缀）
  *
- *   ② **没有方法** —— 它只有数据，没有行为
+ *   ② 它**已经是**数据体 —— 扫描期判过了，别改回去
  *
- * ★★ 为什么 ② 不能省
+ * ★ 排除的关键场景（实测踩过的坑）：
  *
- *   有些类叫 `XxxRequest` 但其实带行为：
- *
- *     @Data
- *     public class AgentChatRequest {
- *         private String message;
- *         public void validate() { ... }   ← 手写的行为
- *     }
- *
- *   ★ 那种类**该**按结构证据定层（它可能真的是编排者）——
- *     所以有方法就不锁。
- *
- * ★★ 为什么这条锁是必要的
- *
- *   Controller 的方法签名带 `@RequestBody AgentChatRequest` ——
- *   这在 refs 里就是一条「参数注入」边，
- *   于是 DTO「被入口层调用」了 → 规则 1 判它功能层 ❌
- *
- *   ★ 但 DTO 是**层间流动的载体**，不是实现步骤。
- *     把它放在功能层，会让链路上多出一堆假节点。
+ *   · `PoolConverter`（kind='support'）被 Mapper 引用 → 不是数据载体 ✅
+ *   · `PoolService`（kind='service'）被 Mapper 引用 → 不是数据载体 ✅
+ *   · `AgentModelRuntime`（kind='support'）→ 不是数据载体 ✅
  */
-function isPureDataCarrier(unit: CodeUnit): boolean {
+function isDataCarrierKind(unit: CodeUnit): boolean {
+  if (unit.role.category === 'data') return true;
   const DATA_KINDS: ReadonlySet<CodeUnit['kind']> = new Set([
     'request',
     'response',
@@ -528,16 +534,44 @@ function isPureDataCarrier(unit: CodeUnit): boolean {
     'vo',
     'po',
   ]);
-  if (!DATA_KINDS.has(unit.kind)) return false;
-  // ★ 有**手写**方法 → 它有行为，不锁
-  //
-  //   ★★★ v11：合成的方法（`inherited` 标记）**不算行为** ——
-  //     Lombok 的 getter/setter 是编译期生成的，
-  //     它不代表「这个类会做业务」。
-  //     不排除的话，`@Data` 类会被规则 1 降级成功能层 ❌
+  return DATA_KINDS.has(unit.kind);
+}
+
+/**
+ * ★★★ 这个单元是不是「**纯数据载体**」—— 数据体锁的判据。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★ 判据（两条都要满足）
+ *
+ *   ① **它没有手写方法**
+ *      —— 数据体是**被动载体**，它不实现业务，只在层间流转。
+ *
+ *   ② **它属于数据体种类**
+ *      —— kind 属于 request / response / dto / vo / po，
+ *        或者它**已经**是数据体（扫描期判过了，别改回去）。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★★★ v11：合成的方法（`inherited` 标记）**不算行为** ——
+ *
+ *   Lombok 的 getter/setter 是编译期生成的，
+ *   它不代表「这个类会做业务」。
+ *   不排除的话，`@Data` 类会被误判成功能层 ❌
+ */
+function isPureDataCarrier(unit: CodeUnit): boolean {
+  // ── ① 没有手写方法 ──
   const realMethods = (unit.methods ?? []).filter((m) => !m.annotations?.includes('inherited'));
-  if (realMethods.length) return false;
-  return true;
+  if (realMethods.length > 0) return false;
+
+  // ── ② 数据体种类 ──
+  if (unit.role.category === 'data') return true;
+  const DATA_KINDS: ReadonlySet<CodeUnit['kind']> = new Set([
+    'request',
+    'response',
+    'dto',
+    'vo',
+    'po',
+  ]);
+  return DATA_KINDS.has(unit.kind);
 }
 
 /**

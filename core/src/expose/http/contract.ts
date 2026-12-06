@@ -450,7 +450,8 @@ export interface Status {
 
 /** 扫描结果 —— 内核 `/api/scan` 直接返回整个 facts 文档。 */
 export interface Facts {
-  version: 1;
+  /** ★ 事实层版本 —— 当前为 2。 */
+  version: 2;
   generatedAt?: string;
   project: { id?: string; name?: string; path?: string; stacks?: Stack[] };
   projects?: { id: string; unitCount?: number; routeCount?: number; tableCount?: number }[];
@@ -465,6 +466,8 @@ export interface Facts {
   implSources?: Record<string, string>;
   entries?: Entry[];
   chains?: Chain[];
+  /** ★★★ v2：全局方法级调用边。 */
+  methodEdges?: MethodEdge[];
   tables?: TableSnapshot[];
 }
 
@@ -651,6 +654,19 @@ export interface RelationNode {
    * ★ 同文件的其它方法 —— 灰显占位，不展开。
    */
   siblings?: MethodRef[];
+  /**
+   * ★★★ v21：**字段列表** —— 数据体单元的字段。
+   *
+   *   ★ 用途：选一个数据体时，画布上那个框显示它的**字段**
+   *     （`conversationId: String` / `message: String ✓`）。
+   *
+   *   ★ 为什么不用 methods 表达字段：
+   *     getter/setter 是字段的读写包装 —— 一个字段对应两个方法，
+   *     展示成方法既冗余又丢掉了「类型 / 是否必填」这两个关键信息。
+   *
+   *   ★ 只有数据体单元才有字段 —— 其它层为 undefined。
+   */
+  fields?: FieldSig[];
 }
 
 /** 一条关联边。 */
@@ -682,6 +698,13 @@ export interface RelationEdge {
  *     full     完整 —— 再加上支撑层和全部挂载线
  */
 export type RelationDensity = 'compact' | 'standard' | 'full';
+
+/**
+ * ★★★ v16.2：**显示层级（detail）** —— 「显示多少细节」。
+ *
+ *   chain 纯链路 / flow 数据流 / dense 密集 / class 类级 / full 完整
+ */
+export type RelationDetail = 'chain' | 'flow' | 'dense' | 'class' | 'full';
 
 /** ★ 关联视图 —— 选中一个点之后的完整上下文。 */
 export interface RelationView {
@@ -923,7 +946,14 @@ export interface Link {
   note?: string;
 }
 
-export type TaxonomyDimension = 'cluster' | 'stack' | 'module' | 'layer' | 'package';
+export type TaxonomyDimension =
+  | 'cluster'
+  | 'stack'
+  | 'module'
+  | 'layer'
+  | 'package'
+  /** ★ v17：待二次分类（静态规则判不出的单元） */
+  | 'unclassified';
 
 export interface TaxonomyDimensionDef {
   id: TaxonomyDimension;

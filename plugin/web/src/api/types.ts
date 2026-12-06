@@ -54,6 +54,7 @@ export type {
   PeripheralKind,
   PickResult,
   RelationDensity,
+  RelationDetail,
   RelationEdge,
   RelationMount,
   RelationNode,

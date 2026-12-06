@@ -22,7 +22,7 @@ import {
   validateWorkspace,
   writeWorkspace,
 } from './store/config.js';
-import { FactsStore, ensureEcpDirs } from './store/factsStore.js';
+import { FactsStore, FACTS_VERSION, ensureEcpDirs } from './store/factsStore.js';
 import { resolvePaths } from './store/paths.js';
 import { LinkStore } from './store/linkStore.js';
 import { DomainStore } from './store/domainStore.js';
@@ -50,7 +50,12 @@ import { RequirementStore } from './store/requirementStore.js';
 import { buildContext } from './views/context.js';
 import { buildGraph } from './views/graph.js';
 import { buildUnitDetail, type UnitDetail } from './views/unitDetail.js';
-import { buildRelations, type RelationDensity, type RelationView } from './views/relations.js';
+import {
+  buildRelations,
+  type RelationDensity,
+  type RelationDetail,
+  type RelationView,
+} from './views/relations.js';
 import { runDriftRules } from './views/check.js';
 import { renderViews } from './views/render.js';
 import { scanWorkspace } from './scan/index.js';
@@ -593,7 +598,14 @@ export class Harness {
   /** 扫描整个工作区 → 事实层。 */
   async scan(options: ScanOptions = {}): Promise<Facts> {
     const config = await this.workspace();
-    const previous = await this.factsStore.read();
+    // ★★★ 宽容读取 —— 事实层过期时**抢救语义字段**，不抛错。
+    //
+    //   ★ 为什么这里必须用 readTolerant 而不是 read：
+    //     扫描要读上一版事实，是为了保住语义字段（summary/purpose/owner…）。
+    //     而「上一版过期」恰恰是最需要重扫的场景 ——
+    //     如果这里抛 StaleFactsError，扫描自己就被过期的事实层挡住，
+    //     前端「重新扫描」按钮永远修不好（409 死锁）。
+    const previous = (await this.factsStore.readTolerant()) ?? undefined;
     const facts = await scanWorkspace(this.root, config, { ...options, previous });
     // ★ 把 tbls 快照里的表结构并进 facts.tables ——
     //   快照本身存在 ecp/db/<id>.json，但事实层是「一次拉齐」的入口，
@@ -823,7 +835,12 @@ export class Harness {
    *
    *   @param density 信息密度 —— `compact` / `standard` / `full`
    */
-  async relations(centerId: string, density: RelationDensity = 'standard'): Promise<RelationView | null> {
+  async relations(
+    centerId: string,
+    density: RelationDensity = 'standard',
+    showInjected = false,
+    detail?: RelationDetail,
+  ): Promise<RelationView | null> {
     const facts = await this.factsStore.read();
     const links = await this.linkStore.read();
     const cfg = await this.workspace();
@@ -833,8 +850,16 @@ export class Harness {
       links,
       entries: facts.entries ?? [],
       chains: facts.chains ?? [],
+      // ★★★ 方法级边 —— 方法中心（`<unitId>#<method>`）的**唯一**依据。
+      //
+      //   ★ 不传的话，`buildMethodView` 拿到的是空边集 ——
+      //     BFS 一步都走不动，方法中心会**静默降级**成类级视图，
+      //     用户看到的就是「一堆注入依赖」（原始问题的根因）。
+      methodEdges: facts.methodEdges ?? [],
       tables,
       density,
+      showInjected,
+      detail,
     });
   }
 
@@ -1083,7 +1108,8 @@ export class Harness {
     if (!factsExists) {
       const config = await this.workspace();
       await this.factsStore.write({
-        version: 1,
+        // ★ 用 FACTS_VERSION，别写死数字 —— 事实层升级时这里不用改。
+        version: FACTS_VERSION,
         generatedAt: new Date().toISOString(),
         project: { name: config.name },
         modules: [],

@@ -49,11 +49,31 @@ export interface CanvasNode {
    *     文件 = 类框，方法 = 类框里的槽位。
    */
   methods?: CanvasMethod[];
+  /**
+   * ★★★ v21：**字段列表** —— 数据体框里显示的字段。
+   *
+   *   ★ 数据体是**纯被动的** —— 它没有行为，只有形状。
+   *     所以选它的时候，画布上那个框显示的是**字段**
+   *     （`conversationId: String` / `message: String ✓`），
+   *     而不是「谁用了它」那一大堆别的层。
+   */
+  fields?: CanvasField[];
   /** ★ 落点坐标（由布局算法算出） */
   x: number;
   y: number;
   w: number;
   h: number;
+}
+
+/** ★★★ v21：画布节点里的一个字段。 */
+export interface CanvasField {
+  name: string;
+  /** 字段类型 */
+  type: string;
+  /** 是否必填 */
+  required?: boolean;
+  /** 注释 */
+  comment?: string;
 }
 
 /** 画布节点里的一个方法。 */
@@ -169,6 +189,23 @@ const METHOD_ROW_H = 15;
 const MAX_SIBLING_METHODS = 6;
 
 /**
+ * ★★★ v21：**字段行高** —— 数据体框里每个字段占的高度。
+ *
+ * ★ 与 `METHOD_ROW_H` 一样是 15px ——
+ *   字段行和方法行长得一样（都是「名字 + 类型」），
+ *   混排时不会跳。
+ */
+const FIELD_ROW_H = 15;
+
+/**
+ * ★ 字段最多显示几个 —— 超过就折叠成「还有 N 个字段…」。
+ *
+ * ★ 与方法的 `MAX_SIBLING_METHODS` 同一个量级 ——
+ *   PO 一般十几个字段，全列出来框就变成一堵墙。
+ */
+const MAX_FIELDS = 8;
+
+/**
  * ★ 主干（trunk）的推进顺序 —— 入口层 → 功能层 → 基础层 → 表。
  *
  * ★★★ v10：主干和挂载**彻底分开** ★★★
@@ -225,6 +262,8 @@ export function layoutCanvas(
     sub?: string;
     focus?: boolean;
     methods?: CanvasMethod[];
+    /** ★★★ v21：字段 —— 数据体框里的字段（占高度） */
+    fields?: CanvasField[];
   }[],
   edges: CanvasEdge[],
   direction: CanvasDirection,
@@ -269,10 +308,27 @@ export function layoutCanvas(
   //
   //   一个文件框里有几个方法，框就有多高。
   //   只有 active 方法时是矮框，带 siblings 时是高框。
+  //
+  // ★★★ v21：**字段也占高度** ★★★
+  //   数据体中心模式下那个框显示的是**字段** ——
+  //   框要撑得开，字段行才挤得出来。
   const heightOf = (n: (typeof nodes)[number]): number => {
     const count = visibleRowsOf(n);
-    if (!count) return NODE_H;
-    return NODE_H + count * METHOD_ROW_H;
+    const fieldCount = visibleFieldRowsOf(n);
+    if (!count && !fieldCount) return NODE_H;
+    return NODE_H + count * METHOD_ROW_H + fieldCount * FIELD_ROW_H;
+  };
+
+  /**
+   * ★★★ v21：字段的**可见行数**。
+   *
+   * ★ 与方法的 `visibleRowsOf` 同一个口径 ——
+   *   布局算的高度和渲染出来的行数必须一致，否则会溢出/留白。
+   */
+  const visibleFieldRowsOf = (n: (typeof nodes)[number]): number => {
+    const all = n.fields ?? [];
+    if (!all.length) return 0;
+    return Math.min(all.length, MAX_FIELDS);
   };
 
   /**
@@ -292,8 +348,9 @@ export function layoutCanvas(
    */
   const mountHeightOf = (n: (typeof nodes)[number]): number => {
     const count = visibleRowsOf(n);
-    if (!count) return MOUNT_H;
-    return MOUNT_H + count * METHOD_ROW_H;
+    const fieldCount = visibleFieldRowsOf(n);
+    if (!count && !fieldCount) return MOUNT_H;
+    return MOUNT_H + count * METHOD_ROW_H + fieldCount * FIELD_ROW_H;
   };
 
   // ══════════════════════════════════════════════════════════
@@ -509,6 +566,8 @@ export function layoutCanvas(
       focus: n.focus,
       sub: n.sub,
       methods: n.methods,
+      // ★★★ v21：字段 —— 数据体框里显示的字段
+      fields: n.fields,
       x: pos.x,
       y: pos.y,
       w: isMount ? MOUNT_W : NODE_W,
@@ -1082,6 +1141,17 @@ export function RelationCanvas({
               hidden = ordered.length - shown.length;
             }
 
+            // ★★★ v21：**字段** —— 数据体框里的内容 ★★★
+            //
+            //   ★ 字段按**声明顺序**显示（扫描器保序）——
+            //     字段的顺序本身带信息（主键在前、外键在后）。
+            //
+            //   ★ 折叠口径与 `visibleFieldRowsOf` 一致 ——
+            //     布局算高度、这里算行数，必须是同一个数。
+            const allFields = n.fields ?? [];
+            const shownFields = allFields.slice(0, MAX_FIELDS);
+            const hiddenFields = allFields.length - shownFields.length;
+
             return (
               <div
                 key={n.id}
@@ -1141,6 +1211,34 @@ export function RelationCanvas({
                     ))}
                     {hidden > 0 && (
                       <div className="rc-method rc-method-more">还有 {hidden} 个方法…</div>
+                    )}
+                  </div>
+                )}
+
+                {/* ★★★ v21：**字段列表** —— 数据体框里的「槽位」 ★★★
+                    ★ 数据体是纯被动的 —— 它没有行为，只有形状。
+                      所以选它的时候，框里显示的是**字段**：
+                        conversationId: String
+                        message: String ✓
+                    ★ 字段比 getter/setter 有用 ——
+                      类型和「是否必填」都在，getter/setter 一点信息都没有。 */}
+                {shownFields.length > 0 && (
+                  <div className="rc-node-methods rc-node-fields">
+                    {shownFields.map((f) => (
+                      <div
+                        key={f.name}
+                        className="rc-method rc-field"
+                        title={f.comment ? `${f.name}: ${f.type} —— ${f.comment}` : `${f.name}: ${f.type}`}
+                      >
+                        <span className="rc-field-dot" />
+                        <span className="rc-field-name">{f.name}</span>
+                        <span className="rc-field-type">{f.type}</span>
+                        {/* ★ 必填 —— 用 ✓ 标出来，一眼看出哪些是必传字段 */}
+                        {f.required && <span className="rc-field-req">✓</span>}
+                      </div>
+                    ))}
+                    {hiddenFields > 0 && (
+                      <div className="rc-method rc-method-more">还有 {hiddenFields} 个字段…</div>
                     )}
                   </div>
                 )}

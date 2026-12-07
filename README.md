@@ -123,7 +123,7 @@
 ### 安装
 
 ```bash
-git clone https://github.com/1294117457/tblsharness.git
+git clone https://github.com/dustporridge/tblsharness.git
 cd tblsharness/harness
 npm install
 ```

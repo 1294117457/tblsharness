@@ -57,11 +57,11 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/1294117457/codial.git"
+    "url": "git+https://github.com/dustporridge/tblsharness.git"
   },
-  "homepage": "https://github.com/1294117457/codial#readme",
+  "homepage": "https://github.com/dustporridge/tblsharness#readme",
   "bugs": {
-    "url": "https://github.com/1294117457/codial/issues"
+    "url": "https://github.com/dustporridge/tblsharness/issues"
   },
   "publishConfig": {
     "access": "public"

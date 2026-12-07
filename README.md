@@ -1,0 +1,297 @@
+# Harness
+
+**Harness** 是一个面向大型代码库的**代码理解内核**。它扫描工程源码，抽取调用链、角色分层与依赖关系，输出一份可被程序消费的结构化事实（IR），再通过 HTTP / CLI / MCP 三种方式暴露给 IDE、Web 画布或 AI Agent 使用。
+
+一句话概括：**把「一个几十万行的 Java / Vue 工程」变成「一张 AI 能读懂的调用关系图」**。
+
+---
+
+## 目录
+
+- [核心特性](#核心特性)
+- [工作原理](#工作原理)
+- [架构](#架构)
+- [安装](#安装)
+- [快速开始](#快速开始)
+- [命令行](#命令行)
+- [作为库使用](#作为库使用)
+- [支持的技术栈](#支持的技术栈)
+- [开发](#开发)
+- [文档](#文档)
+- [License](#license)
+
+---
+
+## 核心特性
+
+| 能力 | 说明 |
+| :-- | :-- |
+| **多语言扫描** | 一套内核适配 Java、Python、Vue、React，外加 MyBatis XML 映射文件的符号解析 |
+| **调用链还原** | 从 HTTP 入口一路穿透到 Mapper，输出完整 `Entry → Chain → Unit` 链路 |
+| **角色分层** | 自动判定每个单元属于入口 / 功能 / 资源 / 数据体 / 支撑层，并附带判定依据 |
+| **事实即数据** | 扫描结果落成 `facts.json`，任何人（包括 AI）都能用同一份事实做判断 |
+| **单一契约** | HTTP 是唯一的跨进程边界，Web、IDE 插件、Electron 共享同一套 `/api/*` |
+| **Agent 友好** | 内置 MCP Server，IDE 里的 Agent 可直接通过 stdio 调用 |
+| **数据库无关** | 通过 [tbls](https://github.com/k1LoW/tbls) 读取实际库结构，设计与实际可做差异比对 |
+
+---
+
+## 工作原理
+
+```
+    ┌───────────────┐
+    │  源码工程目录  │  Java / Python / Vue / React / MyBatis XML
+    └───────┬───────┘
+            │ ① StackAdapter 扫描
+            ▼
+    ┌───────────────┐
+    │   IR v2 事实   │  Unit（最小单元） / Entry（入口） / Chain（调用链）
+    │   facts.json  │  Link（关系） / Domain（领域）
+    └───────┬───────┘
+            │ ② 角色分类 + 硬规则裁决
+            ▼
+    ┌───────────────┐
+    │  视图 / 分类   │  分层图、关系图、领域视图、上下文包
+    └───────┬───────┘
+            │ ③ 统一暴露
+            ▼
+   ┌─────────┼─────────┬──────────┐
+   ▼         ▼         ▼          ▼
+ Web 画布  IDE 插件   MCP      CLI
+```
+
+**第 ① 步：扫描。** 每种语言由一个 `StackAdapter` 负责。适配器只做「词法级」的抽取——类、方法、注解、字段、路由声明——不理解业务，也不做判断。
+
+**第 ② 步：分类。** 原始抽取出来的单元是「平的」。`taxonomy` 模块负责把它们归入角色，并应用硬规则裁决冲突（例如：Service / Mapper / Converter 无论被谁引用，都不能被判定为「数据体」）。每条判定都带 `held`（依据），方便复核。
+
+**第 ③ 步：暴露。** 内核不关心谁在消费它。HTTP Server、CLI、MCP Server 都只是同一份内核之上的薄壳。
+
+---
+
+## 架构
+
+```
+┌──────────────────────────────────────────────────────────┐
+│  客户端层                                                   │
+│                                                          │
+│   plugin/web      Web 画布（React + Vite）                  │
+│   harness-cursor  Cursor / VSCode 插件                     │
+└──────────────────────────┬───────────────────────────────┘
+                           │ HTTP /api/*
+┌──────────────────────────▼───────────────────────────────┐
+│  接入层  @harness/core/expose                             │
+│                                                          │
+│   http/      Server + Client + 契约（唯一跨进程边界）        │
+│   cli/       命令行入口                                    │
+│   mcp/       MCP Server（stdio，供 IDE Agent 调用）          │
+└──────────────────────────┬───────────────────────────────┘
+┌──────────────────────────▼───────────────────────────────┐
+│  内核层  @harness/core/kernel                              │
+│                                                          │
+│   scan/       多语言适配器 + 符号表 + 关系抽取                │
+│   taxonomy/   角色分类、硬规则、领域划分                     │
+│   store/      facts / links / domains / workspace 注册表     │
+│   views/      分层图、关系图、上下文、漂移检查                │
+│   connection/ 数据库连接配置与脱敏                          │
+└──────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────┐
+│  SDK 层  @harness/sdk   类型契约 + 客户端封装                │
+└──────────────────────────────────────────────────────────┘
+```
+
+### 目录结构
+
+| 路径 | 说明 |
+| :-- | :-- |
+| `sdk/` | 对外类型契约与客户端封装，客户端只依赖它，不依赖内核实现 |
+| `core/` | 内核：扫描、分类、存储、视图、接入层 |
+| `core/src/kernel/scan/` | 各语言适配器（`java.ts`、`python.ts`、`vue.ts`、`react.ts`、`mybatis.ts`） |
+| `core/src/kernel/taxonomy/` | 角色分类与硬规则裁决 |
+| `core/src/kernel/views/` | 关系图、分层、上下文生成 |
+| `core/src/expose/` | HTTP / CLI / MCP 接入层 |
+| `launcher/` | 客户端启动器，统一拉起内核与插件 |
+| `plugin/web/` | Web 画布前端 |
+
+---
+
+## 安装
+
+### 环境要求
+
+- **Node.js ≥ 18**（开发建议使用最新 LTS）
+
+### 安装
+
+```bash
+git clone https://github.com/1294117457/tblsharness.git
+cd tblsharness/harness
+npm install
+```
+
+这是一个 npm workspaces monorepo，`npm install` 会一次性安装全部子包依赖。
+
+---
+
+## 快速开始
+
+### 1. 注册一个工作区
+
+```bash
+cd harness/core
+npm run dev -- workspace create my-project /path/to/your/project
+```
+
+工作区就是一个「要分析的工程目录」。Harness 会在其中建立 `ecp/` 目录存放扫描产物。
+
+### 2. 扫描
+
+```bash
+npm run dev -- scan
+```
+
+扫描结果写入 `<工作区>/ecp/facts.json`。该文件是**唯一的事实来源**——后续所有视图、报告、Agent 上下文都从它派生。
+
+### 3. 起服务，打开画布
+
+```bash
+# 终端 A：内核 + API
+npm run dev -- serve --root /path/to/your/project
+
+# 终端 B：Web 画布（Vite 开发服务器）
+cd plugin/web
+npm run dev
+```
+
+浏览器打开 Vite 输出的地址即可看到关系画布。
+
+---
+
+## 命令行
+
+内核 CLI 名为 `ecp`：
+
+```bash
+ecp --help
+```
+
+### 工作区管理
+
+| 命令 | 作用 |
+| :-- | :-- |
+| `ecp workspace list` | 列出已注册的工作区 |
+| `ecp workspace add <name> <dir>` | 注册一个已有目录 |
+| `ecp workspace create <name> [dir]` | 新建默认工作区目录 + `ecp/` 注册表 |
+| `ecp workspace remove <id\|dir>` | 注销 |
+| `ecp workspace use <id\|dir>` | 设为当前工作区 |
+
+### 数据与视图
+
+| 命令 | 作用 |
+| :-- | :-- |
+| `ecp init` | 初始化当前目录的 `ecp/` 注册表 |
+| `ecp add-project <id> <path> [--name <name>]` | 把一个子工程接入工作区（Monorepo 场景） |
+| `ecp remove-project <id>` | 移除子工程 |
+| `ecp scan` | 扫描并写入 `facts.json` |
+| `ecp graph` | 输出模块关系图 |
+| `ecp context <module>` | 生成供 Agent 消费的上下文包 |
+| `ecp project` | 生成 `docs/ECP/*.md` 形式的项目文档 |
+| `ecp check` | 运行一致性检查 |
+| `ecp status` | 查看工作区状态 |
+| `ecp search <query>` | 按名称 / 路径 / 角色搜索 |
+
+### 服务
+
+| 命令 | 作用 |
+| :-- | :-- |
+| `ecp serve [--port 3780] [--static <dir>] [--no-static] [--allow-root <dir>]` | 启动内核 HTTP 服务 |
+| `ecp dev [--port 3780]` | 内核 + Vite 联动开发模式 |
+| `ecp mcp [--root <workspace>]` | 以 stdio 启动 MCP Server |
+
+---
+
+## 作为库使用
+
+```typescript
+import { createHarness } from '@harness/core';
+
+// 第一个参数是工作区目录，默认取当前工作目录
+const harness = createHarness('/path/to/project');
+
+const facts = await harness.scan();   // 扫描 → 写入 facts.json，返回结构化事实
+console.log(facts.units.length, facts.entries.length);
+```
+
+HTTP 客户端：
+
+```typescript
+import { EcpClient } from '@harness/core/http/client';
+
+const client = new EcpClient({ url: 'http://127.0.0.1:3780' });
+
+await client.ping();                      // 健康检查
+const workspaces = await client.workspaces();
+const facts = await client.facts();
+```
+
+---
+
+## 支持的技术栈
+
+| 技术栈 | 适配器 | 覆盖内容 |
+| :-- | :-- | :-- |
+| Java | `core/src/kernel/scan/java.ts` | 类 / 接口 / 方法 / 注解 / 路由 / 字段、Spring 角色、MyBatis Mapper 接口 |
+| MyBatis XML | `core/src/kernel/scan/mybatis.ts` | namespace、statement id、resultType、表名映射 |
+| Python | `core/src/kernel/scan/python.ts` | 模块 / 函数 / 类、装饰器、类型标注 |
+| Vue | `core/src/kernel/scan/vue.ts` | SFC 模板 / script / setup、路由、组合式函数 |
+| React | `core/src/kernel/scan/react.ts` | 组件 / props / hooks、路由声明 |
+
+角色识别对 Spring 生态有专门适配：`@RestController` / `@FeignClient` / `@Service` / `@Repository` / `@Configuration` 等注解，以及「按目录约定推断」（如 `task/` 下的 `service.py` 视为 Service）。
+
+---
+
+## 开发
+
+### 常用脚本
+
+在仓库根目录执行（`npm run` 会转发到对应 workspace）：
+
+| 脚本 | 作用 |
+| :-- | :-- |
+| `npm run build` | 按依赖顺序构建 sdk → core → launcher → plugin-web |
+| `npm run dev` | 启动 launcher 开发模式 |
+| `npm run test` | 运行全部单元测试 |
+| `npm run typecheck` | 对全部子包做类型检查 |
+| `npm run typecheck:test` | 对测试代码做类型检查 |
+| `npm run clean` | 清理各包 `dist/` |
+
+单包开发（以 core 为例）：
+
+```bash
+cd core
+npm run dev -- serve --root <workspace>   # tsx 直接跑 TS，不用先 build
+npm test                                   # vitest
+```
+
+### 代码规范
+
+- **TypeScript strict**：所有子包开启 `strict`，提交前必须通过 `npm run typecheck`
+- **注释用中文**：核心判定逻辑的注释解释「为什么」，而不是复述代码在做什么
+- **测试先行**：分类规则、扫描解析等核心逻辑都有对应单测（`core/test/`、`plugin/web/test/`）
+
+---
+
+## 文档
+
+| 文档 | 内容 |
+| :-- | :-- |
+| [MVP.md](./MVP.md) | IR v2 数据模型、角色分类规则、接入方式的设计说明 |
+| [方向.md](./方向.md) | 方向判断与演进记录 |
+| [结合DDD.md](./结合DDD.md) | 与 DDD 的结合思路 |
+| [uml.md](./uml.md) | UML 建模说明 |
+| `core/src/` 各模块头注释 | 详细的模块级设计说明 |
+
+---
+
+## License
+
+[MIT](./LICENSE) © Harness Contributors

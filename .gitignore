@@ -79,3 +79,18 @@ _tmp_*
 core/_d*.mjs
 core/_i*.mjs
 core/_diag*.ts
+
+# ===== 本地服务日志与一次性输出 ===== #
+# 后台启动时的 stdout / stderr 重定向文件（core/_srv.out、core/_srv.err 等）
+core/_srv.*
+core/serve-*.log
+core/serve-*.err.log
+# 调试过程落盘的中间结果（core/dp.txt 等）
+core/dp.txt
+*.out
+*.err
+
+# ===== 临时导出 / 快照产物 ===== #
+*.dump
+*.snapshot
+*.tmp.json

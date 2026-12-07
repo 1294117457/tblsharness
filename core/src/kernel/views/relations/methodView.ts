@@ -177,7 +177,14 @@ export function buildMethodView(options: BuildMethodViewOptions): RelationView |
     return undefined;
   }
 
-  const refs = methodRefsOf(path, unitById);
+  // ★★★ v30：**辅助方法标记** —— 链路上每个方法都要标 ★★★
+  //
+  //   ★ 之前 `buildRef` 不带 helper 字段 ——
+  //     链路上出现过的辅助方法（合并进类框后成为 onChain 槽位）
+  //     **丢了** helper 标记，只有灰显槽位还带着 ❌
+  //   ★ 而链路上那批方法恰恰是用户最需要区分的
+  //     （「根据调用关系链路，区分辅助方法和核心方法」）。
+  const refs = methodRefsOf(path, unitById, helperKindOf);
 
   // ══════════════════════════════════════════════════════════
   // 2) 节点 —— 一个方法一个框
@@ -673,31 +680,32 @@ export function buildMethodView(options: BuildMethodViewOptions): RelationView |
   //     但它**丢掉了方法级区分**（哪些方法在链路上）。
   //     我们先合并（保留信息），再走 `applyGranularity` 的 method/class 分支。
   //   ★ 我们先合并（保留信息），再走 `applyGranularity` 的 method/class 分支。
+  // ══════════════════════════════════════════════════════════
+  // ★★★ v30：**类去重** —— 「一个类只显示一次」 ★★★
+  // ══════════════════════════════════════════════════════════
   //
-  // ★★★ v29：**受「类去重」开关控制** —— 默认**关** ★★★
+  //   ★ 用户原话：
+  //     「不需要选择是否合并类的开关，
+  //       就是一个类多个方法关联时，使用类内关联的形式显示」
   //
-  //   ★ 为什么默认关：
-  //     方法级视图的价值是「精确到方法」——
-  //     节点 id 是方法级（`<unitId>#<method>`），
-  //     双击能定位到树里的**那个方法**。
-  //     开启类去重后节点 id 变成类级，定位精度下降。
+  //   ★ **无条件合并** —— 不再是开关：
+  //     同一个类的所有方法 → **一个类框**，
+  //     框里区分三种方法：
+  //       · `active`  = 中心方法      → 实心高亮
+  //       · `onChain` = 链路上出现过的 → 次级高亮
+  //       · 无标记    = 同文件其它方法 → 灰显
   //
-  //     ★ 这是一个**用户主动的取舍** —— 不该由默认值替他做。
-  const merged = rules.mergeClasses
-    ? mergeClasses({
-        nodes,
-        edges,
-        mounts,
-        classIdOf,
-        centerId: center.id,
-      })
-    : {
-        nodes: [...nodes.values()],
-        edges,
-        mounts,
-        methodToClass: new Map<string, string>(),
-        center,
-      };
+  //   ★ 合并后的**副作用**（类内自引用）：
+  //     `PoolService#list → PoolService#memberCounts` 聚合后变成
+  //     「PoolService 连 PoolService」——自己连自己，视觉上等于消失 ❌
+  //     所以内核把它抽到 `selfRefs`，前端渲染成类框里的一行。
+  const merged = mergeClasses({
+    nodes,
+    edges,
+    mounts,
+    classIdOf,
+    centerId: center.id,
+  });
 
   // ★★★ v29：**辅助方法开关** —— 关掉 = 辅助方法完全不出现 ★★★
   //
@@ -714,8 +722,24 @@ export function buildMethodView(options: BuildMethodViewOptions): RelationView |
     edges: merged.edges,
     mounts: merged.mounts,
     center: merged.center ?? center,
-    // ★ v16.2：由显示层级决定 —— 不再由独立的粒度参数决定。
-    granularity: rules.nodeKind === 'class' ? 'class' : 'method',
+    // ★★★ v30：**固定走 mixed** —— 「原样返回」 ★★★
+    //
+    //   ★ 为什么不能走 'class'：
+    //     `applyGranularity` 的 class 分支会**再做一次聚合**，
+    //     而且它追加 `siblings` 时用的是 `n.method`（**原始引用**）——
+    //     `onChain` 标记和 `selfRefs` **全都会丢** ❌
+    //
+    //   ★ 为什么不能走 'method'：
+    //     method 分支会剔除「纯类节点」（`kind === 'unit'` 且没有 method）——
+    //     而合并后的类框**有** `method`（中心方法），所以它能活下来；
+    //     但挂载对象（数据体）也是 `kind === 'unit'` 且无 method ——
+    //     它靠 `mountUnitIds` 豁免，也没问题。
+    //     ★ 但它会**额外过滤边**（只保留两端都在的）——
+    //       合并后已经保证两端都在，白过滤一遍，且语义不明确。
+    //
+    //   ★ mixed 分支 = **原样返回** —— 零损耗 ✅
+    //     合并的语义已经由 `mergeClasses` 完全实现了。
+    granularity: 'mixed',
   });
   // ★★★ v29：**辅助方法过滤** —— 关掉就不出现在方法列表里 ★★★
   const filteredNodes = rules.helper

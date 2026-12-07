@@ -3,6 +3,7 @@ import { buildRelations } from '../src/kernel/views/relations.js';
 import { role, type CodeUnit, type Entry } from '../src/kernel/ir/index.js';
 import type { Link } from '../src/kernel/ir/link.js';
 import type { MethodEdge } from '../src/kernel/ir/index.js';
+import { hasOnChainMethod, methodNamesOf } from './helpers/mergeClasses.js';
 
 /**
  * ★★★ v16：**粒度开关** —— 「看清到哪一层」。
@@ -138,12 +139,18 @@ const base = { units, links, entries, chains: [], methodEdges, tables: [] };
 // ══════════════════════════════════════════════════════════
 
 describe('★ v16 粒度 —— mixed（默认）', () => {
-  it('★ 方法框为主 —— 同类的两个方法是两个节点', () => {
+  it('★ 类框为主 —— 同类的两个方法合并成一个节点', () => {
     const v = buildRelations(`${CTRL}#list`, { ...base, granularity: 'mixed' })!;
     const ids = v.nodes.map((n) => n.id);
-    expect(ids).toContain(`${SVC}#list`);
-    expect(ids).toContain(`${SVC}#memberCounts`);
-    expect(v.nodes.find((n) => n.id === `${SVC}#memberCounts`)!.kind).toBe('method');
+    // ★★★ v30：类去重**无条件生效** —— 同类只出现一次
+    expect(ids).toContain(SVC);
+    expect(ids).not.toContain(`${SVC}#list`);
+    expect(ids).not.toContain(`${SVC}#memberCounts`);
+    // ★ 两个方法都在框里的槽位上
+    const svc = v.nodes.find((n) => n.id === SVC)!;
+    expect(methodNamesOf(svc)).toContain('list');
+    expect(methodNamesOf(svc)).toContain('memberCounts');
+    expect(svc.kind).toBe('unit');
   });
 
   it('★ 缺省不传粒度 —— 等价于 mixed', () => {
@@ -157,8 +164,8 @@ describe('★ v16 粒度 —— mixed（默认）', () => {
   it('★ 方向标记 —— 上游 / 下游', () => {
     // ★ 以功能层方法为中心 —— 上游是入口，下游是基础层
     const v = buildRelations(`${SVC}#list`, { ...base, granularity: 'mixed' })!;
-    const up = v.nodes.find((n) => n.id === `${CTRL}#list`);
-    const down = v.nodes.find((n) => n.id === `${STOCK_MAPPER}#selectPage`);
+    const up = v.nodes.find((n) => n.id === CTRL);
+    const down = v.nodes.find((n) => n.id === STOCK_MAPPER);
     expect(up?.direction).toBe('up');
     expect(down?.direction).toBe('down');
   });
@@ -169,7 +176,7 @@ describe('★ v16 粒度 —— mixed（默认）', () => {
 // ══════════════════════════════════════════════════════════
 
 describe('★ v16 粒度 —— method（纯方法级）', () => {
-  it('★ 剔除纯类节点 —— 只剩方法框和入口框', () => {
+  it('★ 剔除纯类节点 —— 只剩类框和入口框', () => {
     const v = buildRelations(`${CTRL}#list`, {
       ...base,
       granularity: 'method',
@@ -183,8 +190,12 @@ describe('★ v16 粒度 —— method（纯方法级）', () => {
     const classNodes = v.nodes.filter(
       (n) => n.kind === 'unit' && !mountedIds.has(n.id),
     );
-    // ★ 开了「旁挂依赖」才会有类节点 —— method 档要把它们剔掉
-    expect(classNodes).toHaveLength(0);
+    // ★★★ v30：合并后的类框**有** `method`（中心方法）——
+    //   所以它们**不被剔除**（这正是我们要的：一个类一个框）。
+    //   真正被剔的是「既没有方法、又不是挂载对象」的纯类框。
+    for (const n of classNodes) {
+      expect(n.method).toBeDefined();
+    }
   });
 
   it('★ v28：挂载对象（数据体）在 method 档**保留**', () => {
@@ -198,14 +209,14 @@ describe('★ v16 粒度 —— method（纯方法级）', () => {
     }
   });
 
-  it('★ 方法节点一个不少', () => {
+  it('★ 方法一个不少 —— 都在类框的槽位里', () => {
     const v = buildRelations(`${CTRL}#list`, { ...base, granularity: 'method' })!;
-    const ids = v.nodes.map((n) => n.id);
-    expect(ids).toContain(`${CTRL}#list`);
-    expect(ids).toContain(`${SVC}#list`);
-    expect(ids).toContain(`${SVC}#memberCounts`);
-    expect(ids).toContain(`${STOCK_MAPPER}#selectPage`);
-    expect(ids).toContain(`${MEMBER_MAPPER}#selectMemberCounts`);
+    // ★★★ v30：节点是类级的 —— 方法在框的槽位里
+    expect(hasOnChainMethod(v, CTRL, 'list')).toBe(true);
+    expect(hasOnChainMethod(v, SVC, 'list')).toBe(true);
+    expect(hasOnChainMethod(v, SVC, 'memberCounts')).toBe(true);
+    expect(hasOnChainMethod(v, STOCK_MAPPER, 'selectPage')).toBe(true);
+    expect(hasOnChainMethod(v, MEMBER_MAPPER, 'selectMemberCounts')).toBe(true);
   });
 
   it('★ 边不能悬空 —— 两端都得是保留的节点', () => {
@@ -235,10 +246,13 @@ describe('★ v16 粒度 —— method（纯方法级）', () => {
     }
   });
 
-  it('★ 中心仍是方法节点', () => {
+  it('★ 中心仍是类框（v30 起合并恒定生效）', () => {
     const v = buildRelations(`${CTRL}#list`, { ...base, granularity: 'method' })!;
-    expect(v.center.kind).toBe('method');
-    expect(v.center.id).toBe(`${CTRL}#list`);
+    // ★★★ v30：中心节点恒定是**类框** ——
+    //   中心方法在框的 `method` 槽位上。
+    expect(v.center.kind).toBe('unit');
+    expect(v.center.id).toBe(CTRL);
+    expect(v.center.method?.name).toBe('list');
   });
 });
 
@@ -333,12 +347,13 @@ describe('★ v16 粒度 × 密度 —— 两个轴正交', () => {
     expect(v.mounts.length).toBeGreaterThan(0);
   });
 
-  it('★ 密度不影响节点粒度 —— compact + method 仍是方法节点', () => {
+  it('★ 密度不影响节点粒度 —— compact + method 仍是类框', () => {
     const v = buildRelations(`${CTRL}#list`, {
       ...base,
       granularity: 'method',
       density: 'compact',
     })!;
-    expect(v.nodes.find((n) => n.id === `${SVC}#memberCounts`)!.kind).toBe('method');
+    // ★★★ v30：节点恒定是类框
+    expect(v.nodes.find((n) => n.id === SVC)!.kind).toBe('unit');
   });
 });

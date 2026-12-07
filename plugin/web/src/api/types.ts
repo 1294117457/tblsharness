@@ -76,4 +76,4 @@ export type {
   WorkspaceInfo,
   WorkspaceProject,
   WorkspaceRecord,
-} from '@harness/core/http/contract';
+} from 'codial-core/http/contract';

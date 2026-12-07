@@ -3,6 +3,7 @@ import { buildRelations } from '../src/kernel/views/relations.js';
 import { role, type CodeUnit, type Entry } from '../src/kernel/ir/index.js';
 import type { Link } from '../src/kernel/ir/link.js';
 import type { MethodEdge } from '../src/kernel/ir/index.js';
+import { findEdge, hasOnChainMethod } from './helpers/mergeClasses.js';
 
 /**
  * ★★★ v18 回归：**入口 / 方法中心的链路必须收敛到「一条链路」**。
@@ -138,23 +139,29 @@ describe('★ v18 回归 —— 选中一个方法只看这个方法的链路', 
     const v = buildRelations(`${CTRL}#list`, opts)!;
     const ids = v.nodes.map((n) => n.id);
 
-    // ★ 本方法链路上的
-    expect(ids).toContain(`${SVC}#list`);
-    expect(ids).toContain(`${MAPPER}#selectPage`);
+    // ★ 本方法链路上的（v30：**类框**里的槽位）
+    expect(hasOnChainMethod(v, SVC, 'list')).toBe(true);
+    expect(hasOnChainMethod(v, MAPPER, 'selectPage')).toBe(true);
 
     // ★★★ 核心断言 —— 另一个方法的链路不能出现 ★★★
-    expect(ids).not.toContain(`${OTHER_SVC}#run`);
-    expect(ids).not.toContain(`${CTRL}#collect`);
+    //
+    // ★ v30：类去重后「其它方法」是**同一个框里的灰显槽位** ——
+    //   所以判据从「没有这个节点」变成
+    //   「这个方法**不在链路上**」（不是中心方法、也不是 onChain 兄弟）。
+    expect(hasOnChainMethod(v, OTHER_SVC, 'run')).toBe(false);
+    expect(ids).not.toContain(OTHER_SVC);
+    expect(hasOnChainMethod(v, CTRL, 'collect')).toBe(false);
   });
 
   it('★ 选中 Controller#collect —— 不该出现 list() 的那条链路', () => {
     const v = buildRelations(`${CTRL}#collect`, opts)!;
     const ids = v.nodes.map((n) => n.id);
 
-    expect(ids).toContain(`${OTHER_SVC}#run`);
+    expect(hasOnChainMethod(v, OTHER_SVC, 'run')).toBe(true);
     // ★★ list() 的链路不能出现
-    expect(ids).not.toContain(`${SVC}#list`);
-    expect(ids).not.toContain(`${MAPPER}#selectPage`);
+    expect(hasOnChainMethod(v, SVC, 'list')).toBe(false);
+    expect(ids).not.toContain(SVC);
+    expect(ids).not.toContain(MAPPER);
   });
 
   it('★ 入口中心 —— 只接这条接口的链路，不接同一个 Controller 的其它接口', () => {
@@ -162,11 +169,11 @@ describe('★ v18 回归 —— 选中一个方法只看这个方法的链路', 
     const ids = v.nodes.map((n) => n.id);
 
     // ★ 本接口的链路
-    expect(ids).toContain(`${SVC}#list`);
+    expect(hasOnChainMethod(v, SVC, 'list')).toBe(true);
 
     // ★★★ 核心断言 —— 同 Controller 的另一个接口的链路不能出现 ★★★
-    expect(ids).not.toContain(`${OTHER_SVC}#run`);
-    expect(ids).not.toContain(`${CTRL}#collect`);
+    expect(ids).not.toContain(OTHER_SVC);
+    expect(hasOnChainMethod(v, CTRL, 'collect')).toBe(false);
   });
 
   it('★ 入口中心 —— 中心框是入口框，handler 方法在 depth 1', () => {
@@ -178,13 +185,17 @@ describe('★ v18 回归 —— 选中一个方法只看这个方法的链路', 
     expect(v.center.label).toBe('GET /api/pools');
 
     // ★ handler 方法框在 depth 1
-    const handler = v.nodes.find((n) => n.id === `${CTRL}#list`)!;
+    //
+    // ★ v30：框是**类框**（`kind: 'unit'`，id 是类 id）——
+    //   handler 方法是框里**高亮的那个槽位**（`method`）。
+    const handler = v.nodes.find((n) => n.id === CTRL)!;
     expect(handler).toBeDefined();
-    expect(handler.kind).toBe('method');
+    expect(handler.kind).toBe('unit');
+    expect(handler.method?.name).toBe('list');
     expect(handler.depth).toBe(1);
 
     // ★ 入口 → handler 的边
-    const edge = v.edges.find((e) => e.from === 'entry:e-pools' && e.to === `${CTRL}#list`);
+    const edge = findEdge(v, 'entry:e-pools', CTRL);
     expect(edge).toBeDefined();
     expect(edge!.kind).toBe('http');
     expect(edge!.via).toBe('/api/pools');
@@ -194,10 +205,11 @@ describe('★ v18 回归 —— 选中一个方法只看这个方法的链路', 
     const v = buildRelations('entry:e-collect', opts)!;
     const ids = v.nodes.map((n) => n.id);
 
-    expect(ids).toContain(`${OTHER_SVC}#run`);
+    expect(hasOnChainMethod(v, OTHER_SVC, 'run')).toBe(true);
     // ★★ list() 的链路不能出现
-    expect(ids).not.toContain(`${SVC}#list`);
-    expect(ids).not.toContain(`${MAPPER}#selectPage`);
+    expect(hasOnChainMethod(v, SVC, 'list')).toBe(false);
+    expect(ids).not.toContain(SVC);
+    expect(ids).not.toContain(MAPPER);
   });
 
   it('★ 入口中心 —— 有链路时走 v8 的合并视图（保留 Controller 全部方法）', () => {

@@ -1,9 +1,9 @@
 {
-  "name": "@harness/launcher",
-  "version": "0.3.0",
+  "name": "@codial/launcher",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Harness 启动器 —— 一条命令拉起内核 + 指定客户端",
+  "description": "Codial 启动器 —— 一条命令拉起内核 + 指定客户端",
   "license": "MIT",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -14,7 +14,7 @@
     }
   },
   "bin": {
-    "harness": "./dist/cli.js"
+    "codial-launch": "./dist/cli.js"
   },
   "files": [
     "dist"

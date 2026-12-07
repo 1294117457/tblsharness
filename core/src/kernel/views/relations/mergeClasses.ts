@@ -109,11 +109,23 @@ export function mergeClasses(args: {
     methodsByClass.set(classId, arr);
   }
 
-  // ★ 只有一个方法的类 —— 不需要合并（合并反而多一层无谓的转换）
-  const singleMethodClasses = new Set<string>();
-  for (const [classId, list] of methodsByClass) {
-    if (list.length === 1) singleMethodClasses.add(classId);
-  }
+  // ★★★ v30：**统一合并** —— 单方法类也合成类框 ★★★
+  //
+  //   ★ 旧行为：单方法类**保持方法框**（id = `X#foo`）。
+  //
+  //   ★ 为什么现在要统一：
+  //     ① **id 一致** —— 同一个类在画布上的 id 必须是同一个。
+  //        旧行为下，多方法的类是 `X`，单方法的类是 `X#foo` ——
+  //        双击定位的行为在两种框之间**不一致**（一个跳类、一个跳方法）。
+  //     ② **前端不分叉** —— 前端不用判断「这是方法框还是类框」。
+  //     ③ **视觉一致** —— 画布上所有框都是「类框」语义。
+  //
+  //   ★ 代价：单方法类无法双击直接跳到方法 ——
+  //     但框内的**方法行可以单独双击**定位到方法
+  //     （前端 `onMethodDoubleClick`），所以能力没丢。
+  //
+  //   ★ 注意：`singleMethodClasses` 已不再需要 ——
+  //     保留它只是历史包袱，直接删掉。
 
   // ══════════════════════════════════════════════════════════
   // 2) 合并后的节点
@@ -127,10 +139,18 @@ export function mergeClasses(args: {
   }
 
   for (const [classId, list] of methodsByClass) {
-    // ── 只有一个方法 —— 保持原样（方法框）──
+    // ── 只有一个方法 —— **也合成类框**（统一语义）──
     if (list.length === 1) {
       const only = list[0]!;
-      out.set(only.id, only);
+      out.set(classId, {
+        ...only,
+        id: classId,
+        kind: 'unit',
+        // ★ 中心方法保持 active
+        method: only.method ? { ...only.method, active: true } : undefined,
+        // ★ 同文件其它方法保留（它们在类框里灰显）
+        siblings: only.siblings,
+      });
       methodToClass.set(only.id, classId);
       continue;
     }

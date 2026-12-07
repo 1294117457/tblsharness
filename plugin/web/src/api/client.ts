@@ -1,4 +1,4 @@
-import { EcpClient } from '@harness/core/http/client';
+import { EcpClient } from 'codial-core/http/client';
 import type {
   Chain,
   CodeUnit,

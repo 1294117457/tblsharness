@@ -1000,11 +1000,28 @@ function resolveHelperRedirect(args: {
  *
  * @param path     方法级链路
  * @param unitById 单元索引
+ * @param helperKindOf 辅助方法判定 —— 给链路上每个方法打 `helper` 标记
  * @returns method id → MethodRef
  */
 export function methodRefsOf(
   path: MethodPath,
   unitById: Map<string, CodeUnit>,
+  /**
+   * ★★★ v30：**辅助方法判定** —— 链路上每个方法都要标。
+   *
+   * ★ 为什么必须在这里标：
+   *   用户诉求是「根据调用关系链路，
+   *     区分入口、功能、持久层中的**辅助方法和核心方法**」——
+   *   链路上出现过的辅助方法（比如 `listRows`）
+   *   在画布上也必须能看出它是辅助方法。
+   *
+   * ★ v30 之前的问题：
+   *   `buildRef` 不带 `helper` 字段 →
+   *   链路上方法合并进类框后（onChain 槽位）**丢了** helper 标记，
+   *   只有「同文件其它方法」（灰显槽位）还带着 ——
+   *   于是链路上恰好是最该区分的那批方法区分不出来 ❌
+   */
+  helperKindOf?: (unitId: string, methodName: string) => 'core' | 'helper',
 ): Map<string, MethodRef> {
   const out = new Map<string, MethodRef>();
   for (const mid of path.methodIds) {
@@ -1023,6 +1040,8 @@ export function methodRefsOf(
         //   ★ 辅助方法被重定向时，
         //     真正的高亮是「核心方法」而不是用户点的那个辅助方法。
         mid === (path.effectiveCenterId ?? path.centerMethodId),
+        // ★★★ v30：辅助方法标记
+        helperKindOf?.(parsed.unitId, parsed.name) === 'helper' || undefined,
       ),
     );
   }
@@ -1032,7 +1051,13 @@ export function methodRefsOf(
 /**
  * ★ 构造方法引用。
  */
-function buildRef(unit: CodeUnit, sig: MethodSigLike, active: boolean): MethodRef {
+function buildRef(
+  unit: CodeUnit,
+  sig: MethodSigLike,
+  active: boolean,
+  /** ★★★ v30：辅助方法标记 */
+  helper?: boolean,
+): MethodRef {
   const params = sig.params ?? [];
   const signature = `${sig.name}(${params.map((p) => `${p.type} ${p.name}`).join(', ')})${
     sig.returns ? `: ${sig.returns}` : ''
@@ -1051,6 +1076,8 @@ function buildRef(unit: CodeUnit, sig: MethodSigLike, active: boolean): MethodRe
     order: (unit.methods ?? []).findIndex((m) => m.name === sig.name),
     role: 'chain',
     active,
+    // ★★★ v30：辅助方法标记 —— 链路上也要区分核心/辅助
+    helper,
   };
 }
 

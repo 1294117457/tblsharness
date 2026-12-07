@@ -1,5 +1,5 @@
 import * as esbuild from 'esbuild';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
 /**
@@ -16,7 +16,8 @@ import { spawnSync } from 'node:child_process';
  * ★ 本包**不依赖 @harness/core** —— 客户端不认识内核实现，只认 HTTP 协议。
  */
 const watch = process.argv.includes('--watch');
-const production = process.env.NODE_ENV === 'production';
+// ★ 发布构建：NODE_ENV=production 或 --prod（压缩 + 不产出 sourcemap）
+const production = process.env.NODE_ENV === 'production' || process.argv.includes('--prod');
 
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
 
@@ -44,6 +45,10 @@ if (watch) {
   }
   console.log(`[watch] ${pkg.name} ${pkg.version} 构建中…`);
 } else {
+  // ★ 生产构建前先清掉 dist/（避免上次开发构建的 .map 混进 npm 包）
+  if (production) {
+    rmSync(new URL('./dist/', import.meta.url), { recursive: true, force: true });
+  }
   for (const options of builds) {
     await esbuild.build(options);
   }

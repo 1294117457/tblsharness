@@ -1,10 +1,9 @@
 {
-  "name": "@harness/sdk",
-  "version": "0.3.0",
-  "private": true,
-  "type": "module",
-  "description": "Harness 客户端 SDK —— 纯 fetch，零 Node 依赖，所有客户端通用",
+  "name": "codial-sdk",
+  "version": "0.1.0",
+  "description": "Codial 客户端 SDK —— 纯 fetch，零 Node 依赖，浏览器 / Node / 任意客户端通用",
   "license": "MIT",
+  "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -20,13 +19,39 @@
     "./contract": {
       "types": "./dist/contract.d.ts",
       "import": "./dist/contract.js"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "files": [
-    "dist"
+    "dist",
+    "README.md",
+    "LICENSE"
   ],
+  "keywords": [
+    "code-intelligence",
+    "context-engineering",
+    "sdk",
+    "client",
+    "fetch",
+    "browser",
+    "developer-tools",
+    "agent"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/1294117457/codial.git"
+  },
+  "homepage": "https://github.com/1294117457/codial#readme",
+  "bugs": {
+    "url": "https://github.com/1294117457/codial/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "node build.mjs",
+    "build:prod": "node build.mjs --prod",
+    "prepack": "node build.mjs --prod",
     "watch": "node build.mjs --watch",
     "typecheck": "tsc --noEmit -p .",
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\""

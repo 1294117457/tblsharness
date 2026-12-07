@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { buildRelations } from '../src/kernel/views/relations.js';
 import { isRedundantEntryNode } from '../src/kernel/views/relations/common.js';
 import type { CodeUnit, Entry, Link, MethodEdge, RelationNode } from '../src/kernel/ir/index.js';
+import { findEdge } from './helpers/mergeClasses.js';
 
 /**
  * ★★★ v27：**入口框去重** —— 三种视角都不再出现多余的入口框。
@@ -125,8 +126,9 @@ describe('★ v27 —— 入口框去重（三视角统一）', () => {
     expect(v.nodes.some((n) => n.id.startsWith('entry:'))).toBe(false);
 
     // ★ 路由串在方法框的副标题上
-    const ctrl = v.nodes.find((n) => n.id === `${CTRL}#list`)!;
-    expect(ctrl.kind).toBe('method');
+    // ★★★ v30：节点是**类框**（方法已合并进去）
+    const ctrl = v.nodes.find((n) => n.id === CTRL)!;
+    expect(ctrl.kind).toBe('unit');
     expect(ctrl.layer).toBe('entry');
     expect(ctrl.sub).toContain('GET /api/pools');
   });
@@ -140,18 +142,17 @@ describe('★ v27 —— 入口框去重（三视角统一）', () => {
     expect(v.nodes.some((n) => n.id.startsWith('entry:'))).toBe(false);
 
     // ★ 但入口层的方法框**在** —— 上游看得见
-    const ctrl = v.nodes.find((n) => n.id === `${CTRL}#list`)!;
+    // ★★★ v30：类框
+    const ctrl = v.nodes.find((n) => n.id === CTRL)!;
     expect(ctrl).toBeDefined();
-    expect(ctrl.kind).toBe('method');
+    expect(ctrl.kind).toBe('unit');
     expect(ctrl.layer).toBe('entry');
 
     // ★ 路由串并进了它的副标题 —— 信息没丢
     expect(ctrl.sub).toContain('GET /api/pools');
 
     // ★ 链路没断 —— Controller → Service 的边还在
-    expect(
-      v.edges.find((e) => e.from === `${CTRL}#list` && e.to === `${SVC}#list`),
-    ).toBeDefined();
+    expect(findEdge(v, CTRL, SVC)).toBeDefined();
   });
 
   it('★★★ 选**持久层方法** —— 没有入口框（v27 的核心修复）', () => {
@@ -160,14 +161,14 @@ describe('★ v27 —— 入口框去重（三视角统一）', () => {
     expect(v.entries).toHaveLength(0);
     expect(v.nodes.some((n) => n.kind === 'entry')).toBe(false);
 
-    // ★ 完整的三段链路都在
+    // ★ 完整的三段链路都在（类级 id）
     const ids = v.nodes.map((n) => n.id);
-    expect(ids).toContain(`${CTRL}#list`);
-    expect(ids).toContain(`${SVC}#list`);
-    expect(ids).toContain(`${MAPPER}#selectPage`);
+    expect(ids).toContain(CTRL);
+    expect(ids).toContain(SVC);
+    expect(ids).toContain(MAPPER);
 
     // ★ 路由串在入口层方法框的副标题上
-    const ctrl = v.nodes.find((n) => n.id === `${CTRL}#list`)!;
+    const ctrl = v.nodes.find((n) => n.id === CTRL)!;
     expect(ctrl.sub).toContain('GET /api/pools');
   });
 
@@ -198,7 +199,8 @@ describe('★ v27 —— 入口框去重（三视角统一）', () => {
     expect(v.center.id).toBe('entry:e-pools');
 
     // ★ handler 方法框降为 depth 1
-    const handler = v.nodes.find((n) => n.id === `${CTRL}#list`)!;
+    // ★★★ v30：handler 的节点是**类框**（id = 类级）
+    const handler = v.nodes.find((n) => n.id === CTRL)!;
     expect(handler).toBeDefined();
     expect(handler.depth).toBe(1);
   });

@@ -15,6 +15,12 @@ import { buildTypeIndex } from '../src/kernel/taxonomy/methodEdges.js';
 import { mergeInterfaceImpls } from '../src/kernel/taxonomy/implMerge.js';
 import { role, type CodeUnit, type Entry, type MethodEdge } from '../src/kernel/ir/index.js';
 import type { Link } from '../src/kernel/ir/link.js';
+import {
+  findEdge,
+  findEdgeWithMethod,
+  hasOnChainMethod,
+  methodNamesOf,
+} from './helpers/mergeClasses.js';
 
 /**
  * ════════════════════════════════════════════════════════════
@@ -467,8 +473,10 @@ describe('★ v26 点辅助方法 → 显示核心方法的链路', () => {
     expect(v).not.toBeNull();
 
     // ★ 中心不再是辅助方法
-    expect(v.center.id).not.toBe(`${SVC}#listRows`);
+    //   ★ v30：中心是**类框** —— id 是类级的
+    expect(v.center.id).toBe(SVC);
     expect(v.center.method?.name).toBe('listBars');
+    expect(v.center.method?.active).toBe(true);
   });
 
   it('★ 点 listRows → 链路包含基础层（QuantClient#configBars）', () => {
@@ -478,30 +486,46 @@ describe('★ v26 点辅助方法 → 显示核心方法的链路', () => {
     // ★ ★ 核心回归：
     //   原本点 listRows 只看到 `listRows → QuantCall#invoke`（支撑层），
     //   现在应该看到完整链路 `listBars → QuantClient#configBars`（基础层）
-    expect(ids).toContain(`${SVC}#listBars`);
-    expect(ids).toContain(`${CLIENT}#configBars`);
+    expect(ids).toContain(SVC);
+    expect(ids).toContain(CLIENT);
+    // ★ 方法级信息也在 —— `listBars` 和 `configBars` 都在链路上
+    expect(hasOnChainMethod(v, SVC, 'listBars')).toBe(true);
+    expect(hasOnChainMethod(v, CLIENT, 'configBars')).toBe(true);
+    // ★ 边 `SVC → CLIENT` 上带着方法信息
+    const edge = findEdgeWithMethod(v, SVC, CLIENT, 'listBars', 'configBars');
+    expect(edge).toBeDefined();
   });
 
   it('★ 点 listRows → 链路上游能连到入口层', () => {
     const v = buildRelations(`${SVC}#listRows`, opts)!;
     const ids = v.nodes.map((n) => n.id);
-    expect(ids).toContain(`${CTRL}#listBars`);
+    expect(ids).toContain(CTRL);
+    expect(hasOnChainMethod(v, CTRL, 'listBars')).toBe(true);
+    // ★ 上游的边也在
+    expect(findEdge(v, CTRL, SVC)).toBeDefined();
   });
 
   it('★ 点核心方法 listBars → **不发生**重定向', () => {
     const v = buildRelations(`${SVC}#listBars`, opts)!;
-    expect(v.center.id).toBe(`${SVC}#listBars`);
+    // ★ v30：中心是**类框** —— id 是类级的
+    expect(v.center.id).toBe(SVC);
+    expect(v.center.method?.name).toBe('listBars');
     expect(v.center.method?.active).toBe(true);
   });
 
   it('★ 孤儿辅助方法（没人调）→ 不重定向，仍显示自己', () => {
     const v = buildRelations(`${SVC}#blankToNull`, opts)!;
-    expect(v.center.id).toBe(`${SVC}#blankToNull`);
+    // ★ v30：中心是**类框** —— id 是类级的
+    expect(v.center.id).toBe(SVC);
+    // ★ 但中心方法仍是**它自己**（没有重定向到核心方法）
+    expect(v.center.method?.name).toBe('blankToNull');
+    expect(v.center.method?.active).toBe(true);
   });
 
   it('★ 入口 handler 点它 → 不重定向', () => {
     const v = buildRelations(`${CTRL}#listBars`, opts)!;
-    expect(v.center.id).toBe(`${CTRL}#listBars`);
+    expect(v.center.id).toBe(CTRL);
+    expect(v.center.method?.name).toBe('listBars');
   });
 });
 
@@ -565,7 +589,39 @@ describe('★ v26 接口/实现合并 —— 契约 vs 实现细节', () => {
 describe('★ v26 呈现层区分核心 / 辅助方法', () => {
   it('★ 同框兄弟方法里，辅助方法带 helper 标记', () => {
     const v = buildRelations(`${SVC}#listBars`, opts)!;
-    const node = v.nodes.find((n) => n.id === `${SVC}#listBars`)!;
+    // ★ v30：框是**类框** —— id 是类级的
+    const node = v.nodes.find((n) => n.id === SVC)!;
+
+    const siblings = node.siblings ?? [];
+    const listFactors = siblings.find((s) => s.name === 'listFactors');
+    const saveOne = siblings.find((s) => s.name === 'saveOne');
+    const invokeVoid = siblings.find((s) => s.name === 'invokeVoid');
+    const blankToNull = siblings.find((s) => s.name === 'blankToNull');
+
+    // ★ 辅助方法标记（灰显的同文件私有方法）
+    expect(saveOne?.helper).toBe(true);
+    expect(invokeVoid?.helper).toBe(true);
+    expect(blankToNull?.helper).toBe(true);
+    // ★ 核心方法不带标记
+    expect(listFactors?.helper).toBeUndefined();
+
+    // ★ `listRows` 是**链路上**的辅助方法 —— 合并后它是框里的
+    //   一个「链路上」槽位（不是灰显槽位）
+    expect(hasOnChainMethod(v, SVC, 'listRows')).toBe(true);
+    // ★★★ v30：链路上槽位**也**保留 helper 标记 ★★★
+    //   （之前 `buildRef` 不带 helper 字段，链路上恰恰丢了这个信息 ❌）
+    const listRows = siblings.find((s) => s.name === 'listRows');
+    expect(listRows?.helper).toBe(true);
+    // ★ 它同时是「链路上」的 —— 两个标记可以共存
+    expect(listRows?.onChain).toBe(true);
+  });
+
+  it('★ 灰显槽位里的辅助方法（listRows）仍带 helper 标记', () => {
+    // ★ 以**孤儿**辅助方法为中心 → `listRows` 不在链路上，
+    //   于是它回到「同文件其它方法」的灰显槽位 ——
+    //   这时 helper 标记必须还在。
+    const v = buildRelations(`${SVC}#blankToNull`, opts)!;
+    const node = v.nodes.find((n) => n.id === SVC)!;
 
     const siblings = node.siblings ?? [];
     const listRows = siblings.find((s) => s.name === 'listRows');
@@ -581,5 +637,22 @@ describe('★ v26 呈现层区分核心 / 辅助方法', () => {
     const v = buildRelations(`${SVC}#listRows`, opts)!;
     expect(v.center.method?.active).toBe(true);
     expect(v.center.method?.name).toBe('listBars');
+  });
+
+  it('★ v30：被点的方法以**槽位**形式留在同一个类框里', () => {
+    const v = buildRelations(`${SVC}#listRows`, opts)!;
+    const node = v.nodes.find((n) => n.id === SVC)!;
+
+    // ★ 整个类只有**一个**框 —— 方法不再是独立节点
+    expect(v.nodes.filter((n) => n.id === SVC)).toHaveLength(1);
+    expect(v.nodes.some((n) => n.id.includes('#'))).toBe(false);
+
+    // ★ 用户点的 `listRows` 变成框里的一个**槽位**（链路上）
+    expect(hasOnChainMethod(v, SVC, 'listRows')).toBe(true);
+    // ★ 框里既有中心方法，也有被点的方法，还有同文件的其它方法
+    const names = methodNamesOf(node);
+    expect(names).toContain('listBars');
+    expect(names).toContain('listRows');
+    expect(names).toContain('blankToNull');
   });
 });

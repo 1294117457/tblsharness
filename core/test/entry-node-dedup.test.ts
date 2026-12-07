@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildRelations } from '../src/kernel/views/relations.js';
 import type { CodeUnit, Entry, Link, MethodEdge } from '../src/kernel/ir/index.js';
+import { findEdge, hasOnChainMethod } from './helpers/mergeClasses.js';
 
 /**
  * ★★★ v20：入口层方法 —— **不再挂重复的入口框**。
@@ -118,29 +119,30 @@ describe('★ v20 入口层方法 —— 不再挂重复的入口框', () => {
 
   it('★ 路由串进了方法框的**副标题** —— 信息没丢', () => {
     const v = buildRelations(`${CTRL}#list`, opts)!;
-    const center = v.nodes.find((n) => n.id === `${CTRL}#list`)!;
+    //
+    // ★ v30：框是**类框**（id 是类 id）—— 路由串落在类框的副标题上。
+    const center = v.nodes.find((n) => n.id === CTRL)!;
+    expect(center).toBeDefined();
     expect(center.sub).toContain('GET /api/pools');
   });
 
   it('★ 入口框的边也没了（端点不存在了）', () => {
     const v = buildRelations(`${CTRL}#list`, opts)!;
-    expect(
-      v.edges.find((e) => e.from === 'entry:e-pools' && e.to === `${CTRL}#list`),
-    ).toBeUndefined();
+    expect(findEdge(v, 'entry:e-pools', CTRL)).toBeUndefined();
   });
 
   it('★ 下游链路**没断** —— 方法级 BFS 照常', () => {
     const v = buildRelations(`${CTRL}#list`, opts)!;
     const ids = v.nodes.map((n) => n.id);
 
-    // ★ 方法级链路的下游还在
-    expect(ids).toContain(`${SVC}#list`);
-    expect(ids).toContain(`${MAPPER}#selectPage`);
+    // ★ 方法级链路的下游还在（v30：类框 + 槽位）
+    expect(ids).toContain(SVC);
+    expect(ids).toContain(MAPPER);
+    expect(hasOnChainMethod(v, SVC, 'list')).toBe(true);
+    expect(hasOnChainMethod(v, MAPPER, 'selectPage')).toBe(true);
 
     // ★ 边也没断
-    expect(
-      v.edges.find((e) => e.from === `${CTRL}#list` && e.to === `${SVC}#list`),
-    ).toBeDefined();
+    expect(findEdge(v, CTRL, SVC)).toBeDefined();
   });
 
   it('★ v27：选**功能层**方法 —— 上游的入口框**也去掉了**', () => {
@@ -154,23 +156,22 @@ describe('★ v20 入口层方法 —— 不再挂重复的入口框', () => {
     expect(v.nodes.some((n) => n.kind === 'entry')).toBe(false);
 
     // ★ 但**入口层的方法框**在 —— 链路的上游还是看得见
-    const ctrl = v.nodes.find((n) => n.id === `${CTRL}#list`)!;
+    //
+    // ★ v30：框是**类框** —— 入口层的方法是框里**高亮的那个槽位**。
+    const ctrl = v.nodes.find((n) => n.id === CTRL)!;
     expect(ctrl).toBeDefined();
-    expect(ctrl.kind).toBe('method');
+    expect(ctrl.kind).toBe('unit');
+    expect(ctrl.method?.name).toBe('list');
     expect(ctrl.layer).toBe('entry');
 
     // ★ 路由串并进了它的副标题 —— 信息没丢
     expect(ctrl.sub).toContain('GET /api/pools');
 
     // ★ 入口边也没了（端点不存在了）
-    expect(
-      v.edges.find((e) => e.from === 'entry:e-pools' && e.to === `${CTRL}#list`),
-    ).toBeUndefined();
+    expect(findEdge(v, 'entry:e-pools', CTRL)).toBeUndefined();
 
     // ★ 但 Controller → Service 的边还在 —— 链路没断
-    expect(
-      v.edges.find((e) => e.from === `${CTRL}#list` && e.to === `${SVC}#list`),
-    ).toBeDefined();
+    expect(findEdge(v, CTRL, SVC)).toBeDefined();
   });
 
   it('★ 类级粒度 —— 同样不再有重复的入口框', () => {

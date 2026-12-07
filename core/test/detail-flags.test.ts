@@ -9,6 +9,7 @@ import {
 } from '../src/kernel/views/relations/detail.js';
 import { role, type CodeUnit, type Entry } from '../src/kernel/ir/index.js';
 import type { MethodEdge } from '../src/kernel/ir/index.js';
+import { methodNamesOf } from './helpers/mergeClasses.js';
 
 /**
  * ★★★ v29：**显示开关** —— 「显示什么」的自由组合。
@@ -112,8 +113,8 @@ describe('★ v29 位掩码 —— 编解码', () => {
     expect(DEFAULT_DETAIL_FLAGS.support).toBe(false);
     expect(DEFAULT_DETAIL_FLAGS.helper).toBe(true);
     expect(DEFAULT_DETAIL_FLAGS.fields).toBe(true);
-    // ★ 类去重默认**关** —— 保持「一个方法一个框」的旧语义
-    expect(DEFAULT_DETAIL_FLAGS.mergeClasses).toBe(false);
+    // ★★★ v30：类去重**恒定生效** —— 这个值只是兼容占位
+    expect(DEFAULT_DETAIL_FLAGS.mergeClasses).toBe(true);
   });
 
   it('★ 编解码可逆（含「关」的开关）', () => {
@@ -147,7 +148,8 @@ describe('★ v29 位掩码 —— 编解码', () => {
     expect(f!.support).toBe(true);
     // ★ 没列的用默认值
     expect(f!.helper).toBe(true);
-    expect(f!.mergeClasses).toBe(false);
+    // ★★★ v30：类去重默认**开**（且恒定生效）
+    expect(f!.mergeClasses).toBe(true);
   });
 
   it('★ 认不出来的字符串 → undefined（回落旧逻辑）', () => {
@@ -227,21 +229,30 @@ describe('★ v29 开关 —— 实际效果', () => {
     expect(v.nodes.some((n) => n.kind === 'method')).toBe(false);
   });
 
-  it('★ nodeKind=method → 方法框', () => {
+  it('★ nodeKind=method → 也恒定是类框（v30 起无条件合并）', () => {
     const v = buildRelations(`${CTRL}#list`, {
       ...opts,
       flags: { ...DEFAULT_DETAIL_FLAGS, nodeKind: 'method' },
     })!;
-    expect(v.nodes.some((n) => n.kind === 'method')).toBe(true);
+    // ★★★ v30：类去重**无条件生效** ——
+    //   不管 nodeKind 是什么，节点恒定是类框。
+    expect(v.nodes.some((n) => n.kind === 'method')).toBe(false);
+    expect(v.nodes.some((n) => n.id === SVC)).toBe(true);
   });
 
-  it('★ mergeClasses 默认关 → 同类的多个方法是多个节点', () => {
+  it('★ mergeClasses 恒定生效 → 同类的多个方法合并成一个节点', () => {
     const v = buildRelations(`${CTRL}#list`, {
       ...opts,
+      // ★ 即使显式传 false，也**照样合并**（字段已废弃）
       flags: { ...DEFAULT_DETAIL_FLAGS, mergeClasses: false },
     })!;
     const ids = v.nodes.map((n) => n.id);
-    expect(ids).toContain(`${SVC}#list`);
+    // ★ 一个类只出现一次
+    expect(ids).toContain(SVC);
+    expect(ids).not.toContain(`${SVC}#list`);
+    // ★ 方法在框里的槽位上
+    const svc = v.nodes.find((n) => n.id === SVC)!;
+    expect(methodNamesOf(svc)).toContain('list');
   });
 
   it('★ helper 关 → 辅助方法不出现', () => {

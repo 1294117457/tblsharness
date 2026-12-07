@@ -1,9 +1,10 @@
 {
-  "name": "@harness/plugin-web",
-  "version": "0.2.0",
+  "name": "@codial/plugin-web",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "ECP Web 查看端 —— 通过浏览器查看工程现状",
+  "description": "Codial Web 查看端 —— 通过浏览器查看工程现状",
+  "license": "MIT",
   "harness": {
     "client": "web",
     "title": "Web 查看端",
@@ -19,6 +20,9 @@
       "staticDir": "dist"
     }
   },
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
@@ -27,7 +31,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@harness/core": "file:../../core",
+    "codial-core": "file:../../core",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

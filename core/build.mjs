@@ -1,5 +1,5 @@
 import * as esbuild from 'esbuild';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, rmSync } from 'node:fs';
 import path from 'node:path';
 
 /**
@@ -21,7 +21,9 @@ import path from 'node:path';
  *   一旦有人往客户端里 import fs/path，构建直接失败。
  */
 const watch = process.argv.includes('--watch');
-const production = process.env.NODE_ENV === 'production';
+// ★ 发布构建：NODE_ENV=production 或 --prod
+//   压缩 + 不产出 sourcemap（sourcemap 会让 npm 包膨胀到 13MB）。
+const production = process.env.NODE_ENV === 'production' || process.argv.includes('--prod');
 
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
 
@@ -100,6 +102,12 @@ if (watch) {
   }
   console.log(`[watch] ${pkg.name} ${pkg.version} 构建中…`);
 } else {
+  // ★ 生产构建前先清掉 dist/ ——
+  //   否则上一次开发构建留下的 .map 文件会混进 npm 包
+  //   （每个 sourcemap 2MB+，会把包撑到 13MB）。
+  if (production) {
+    rmSync(new URL('./dist/', import.meta.url), { recursive: true, force: true });
+  }
   for (const options of builds) {
     await esbuild.build(options);
   }

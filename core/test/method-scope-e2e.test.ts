@@ -3,6 +3,7 @@ import { buildRelations } from '../src/kernel/views/relations.js';
 import { type CodeUnit, type Entry } from '../src/kernel/ir/index.js';
 import type { Link } from '../src/kernel/ir/link.js';
 import type { MethodEdge } from '../src/kernel/ir/index.js';
+import { findEdgeWithMethod, hasMethod, hasOnChainMethod, methodNamesOf } from './helpers/mergeClasses.js';
 
 /**
  * ★★★ v18 端到端：**复刻用户报告的场景**。
@@ -177,24 +178,27 @@ describe('v18 端到端 —— 复刻用户报告的场景', () => {
     const v = buildRelations(`${CTRL}#create`, opts)!;
     const ids = v.nodes.map((n) => n.id);
 
-    // ★ 节点必须是**方法**节点（不是类节点）
-    expect(v.center.kind).toBe('method');
-    expect(v.nodes.every((n) => n.kind === 'method' || n.kind === 'entry')).toBe(true);
+    // ★ v30：**类去重** —— 节点恒定是**类框**（`kind: 'unit'`），
+    //   同类的多个方法合并进**一个框**，用槽位区分：
+    //   `method`（active）= 中心方法，`siblings`（onChain）= 链路上出现过的。
+    expect(v.center.kind).toBe('unit');
+    expect(v.center.id).toBe(CTRL);
+    expect(v.center.method?.name).toBe('create');
+    expect(v.nodes.every((n) => n.kind === 'unit' || n.kind === 'entry')).toBe(true);
 
     // ★ 本方法链路上的
-    expect(ids).toContain(`${SVC}#create`);
+    expect(hasOnChainMethod(v, SVC, 'create')).toBe(true);
 
     // ★★★ 其它方法的链路全部不该出现 ★★★
-    for (const other of [
-      `${COLLECT_SVC}#run`,
-      `${INFO_SVC}#list`,
-      `${CTRL}#list`,
-      `${CTRL}#collect`,
-      `${CTRL}#validate`,
-      `${CTRL}#catalog`,
-      `${CTRL}#convert`,
-    ]) {
+    //
+    // ★ v30：其它方法的**类**不该进画布 ——
+    //   它们只是 Controller 框里的**灰显槽位**（不在链路上）。
+    for (const other of [COLLECT_SVC, INFO_SVC]) {
       expect(ids).not.toContain(other);
+    }
+    // ★ Controller 的其它方法**不在链路上**（灰显而已）
+    for (const other of ['list', 'collect', 'validate', 'catalog', 'convert']) {
+      expect(hasOnChainMethod(v, CTRL, other)).toBe(false);
     }
   });
 
@@ -207,10 +211,29 @@ describe('v18 端到端 —— 复刻用户报告的场景', () => {
 
   it('★ 边带方法名（`create() → create()`）', () => {
     const v = buildRelations(`${CTRL}#create`, opts)!;
-    const edge = v.edges.find((e) => e.from === `${CTRL}#create` && e.to === `${SVC}#create`);
+    //
+    // ★ v30：边的端点是**类 id** —— 用 `findEdgeWithMethod` 找那条
+    //   带方法信息的类边。
+    const edge = findEdgeWithMethod(v, CTRL, SVC, 'create', 'create');
 
     expect(edge).toBeDefined();
     expect(edge!.method).toEqual({ from: 'create', to: 'create' });
+  });
+
+  it('★ v30：同类的多个方法合并成**一个框**，框里有槽位', () => {
+    const v = buildRelations(`${CTRL}#create`, opts)!;
+
+    // ★ Controller 只出现**一次**（类去重）
+    const ctrlNodes = v.nodes.filter((n) => n.id === CTRL);
+    expect(ctrlNodes).toHaveLength(1);
+
+    // ★ 框里列出了这个类的全部方法
+    expect(methodNamesOf(ctrlNodes[0]).sort()).toEqual(
+      ['catalog', 'collect', 'convert', 'create', 'list', 'validate'].sort(),
+    );
+    // ★ 其中只有 `create` 在链路上（中心方法）
+    expect(hasMethod(v, CTRL, 'list')).toBe(true);
+    expect(hasOnChainMethod(v, CTRL, 'list')).toBe(false);
   });
 
   it('★ 对照：类级中心（不带 #）—— 确实会拉进所有 service', () => {

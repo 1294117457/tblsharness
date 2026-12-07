@@ -1,14 +1,14 @@
 {
-  "name": "@harness/core",
+  "name": "codial-core",
   "version": "0.1.0",
-  "description": "ECP 工程上下文协议内核 —— 扫描工程、生成事实、维护上下文包",
+  "description": "Codial 工程上下文协议内核 —— 扫描工程、生成事实、维护上下文包，为开发者和 AI Agent 提供同一份工程事实",
   "license": "MIT",
-  "private": true,
   "type": "module",
   "engines": {
     "node": ">=18"
   },
   "bin": {
+    "codial": "./dist/cli/index.js",
     "ecp": "./dist/cli/index.js"
   },
   "main": "./dist/index.cjs",
@@ -35,15 +35,43 @@
     "./mcp": {
       "types": "./dist/expose/mcp/index.d.ts",
       "import": "./dist/mcp/index.js"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "files": [
-    "dist"
+    "dist",
+    "README.md",
+    "LICENSE"
   ],
+  "keywords": [
+    "code-intelligence",
+    "context-engineering",
+    "mcp",
+    "model-context-protocol",
+    "architecture",
+    "call-graph",
+    "codebase",
+    "developer-tools",
+    "java",
+    "agent"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/1294117457/codial.git"
+  },
+  "homepage": "https://github.com/1294117457/codial#readme",
+  "bugs": {
+    "url": "https://github.com/1294117457/codial/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "dev": "tsx src/expose/cli/index.ts",
     "dev:watch": "tsx watch src/expose/cli/index.ts",
     "build": "node build.mjs",
+    "build:prod": "node build.mjs --prod",
+    "prepack": "node build.mjs --prod",
     "watch": "node build.mjs --watch",
     "start": "node dist/cli/index.js",
     "typecheck": "tsc --noEmit -p .",

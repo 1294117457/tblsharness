@@ -1,9 +1,9 @@
 {
-  "name": "harness",
-  "version": "0.3.0",
+  "name": "codial",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Harness —— 内核 + 各类客户端的 monorepo",
+  "description": "Codial —— 让开发者和 AI Agent 共用同一份工程事实的驱动工具",
   "workspaces": [
     "sdk",
     "core",
@@ -11,17 +11,17 @@
     "plugin/*"
   ],
   "scripts": {
-    "build": "npm run build -w @harness/sdk && npm run build -w @harness/core && npm run build -w @harness/launcher && npm run build -w @harness/plugin-web",
-    "build:sdk": "npm run build -w @harness/sdk",
-    "build:core": "npm run build -w @harness/core",
-    "build:launcher": "npm run build -w @harness/launcher",
-    "build:web": "npm run build -w @harness/plugin-web",
-    "dev": "npm run dev --workspace @harness/launcher --",
-    "start": "npm run start --workspace @harness/launcher --",
-    "list": "npm run list --workspace @harness/launcher --",
-    "test": "npm run test -w @harness/core && npm run test -w @harness/launcher && npm run test -w @harness/plugin-web",
-    "typecheck": "npm run typecheck -w @harness/sdk && npm run typecheck -w @harness/core && npm run typecheck -w @harness/launcher && npm run typecheck -w @harness/plugin-web",
-    "typecheck:test": "npm run typecheck:test -w @harness/core",
+    "build": "npm run build -w codial-sdk && npm run build -w codial-core && npm run build -w @codial/launcher && npm run build -w @codial/plugin-web",
+    "build:sdk": "npm run build -w codial-sdk",
+    "build:core": "npm run build -w codial-core",
+    "build:launcher": "npm run build -w @codial/launcher",
+    "build:web": "npm run build -w @codial/plugin-web",
+    "dev": "npm run dev --workspace @codial/launcher --",
+    "start": "npm run start --workspace @codial/launcher --",
+    "list": "npm run list --workspace @codial/launcher --",
+    "test": "npm run test -w codial-core && npm run test -w @codial/launcher && npm run test -w @codial/plugin-web",
+    "typecheck": "npm run typecheck -w codial-sdk && npm run typecheck -w codial-core && npm run typecheck -w @codial/launcher && npm run typecheck -w @codial/plugin-web",
+    "typecheck:test": "npm run typecheck:test -w codial-core",
     "clean": "node -e \"for (const p of ['sdk','core','launcher','plugin/web']) require('fs').rmSync(p+'/dist',{recursive:true,force:true})\""
   },
   "engines": {

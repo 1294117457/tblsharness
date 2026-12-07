@@ -15,6 +15,12 @@ import {
   unitFanout,
   BARRIER_FANOUT_THRESHOLD,
 } from '../src/kernel/views/relations/methodPath.js';
+import {
+  findEdge,
+  findEdgeWithMethod,
+  hasOnChainMethod,
+  onChainSiblings,
+} from './helpers/mergeClasses.js';
 
 /**
  * ★★★ v16.2：**语义屏障** + **显示层级** 回归测试。
@@ -213,40 +219,50 @@ describe('★ v16.2 语义屏障 —— 不穿过共享横切设施', () => {
     const ids = v.nodes.map((n) => n.id);
 
     // ★★ 核心回归：没有屏障时，这些全都会进来
-    expect(ids).not.toContain(`${MODEL_CTRL}#list`);
-    expect(ids).not.toContain(`${MODEL_CTRL}#create`);
-    expect(ids).not.toContain(`${MODEL_CTRL}#update`);
-    expect(ids).not.toContain(`${MODEL_CTRL}#delete`);
-    expect(ids).not.toContain(`${USER_CTRL}#assignRole`);
+    //   ★ v30：类去重后，节点是**类级**的 ——
+    //     「拉进来」= 这个类出现在画布上。
+    expect(ids).not.toContain(MODEL_CTRL);
+    expect(ids).not.toContain(USER_CTRL);
   });
 
   it('★ 选 controller 方法 —— 不再拉进自己 Controller 的兄弟方法', () => {
     const v = buildRelations(`${CHAT_CTRL}#chat`, opts)!;
-    const ids = v.nodes.map((n) => n.id);
 
     // ★★ 核心回归：`conversations` / `messages` / `delete`
     //   都是通过 `UserContext` 扇进来的，不是 chat 真正调的
-    expect(ids).not.toContain(`${CHAT_CTRL}#conversations`);
-    expect(ids).not.toContain(`${CHAT_CTRL}#messages`);
-    expect(ids).not.toContain(`${CHAT_CTRL}#delete`);
+    //
+    // ★ v30：它们不再是**独立的节点**，而是同一个类框里的**灰显槽位** ——
+    //   所以判据从「没有这个节点」变成「这个方法**不在链路上**」。
+    const node = v.nodes.find((n) => n.id === CHAT_CTRL)!;
+    expect(node).toBeDefined();
+    // ★ 兄弟方法都在框里（灰显占位）
+    expect(onChainSiblings(node)).not.toContain('conversations');
+    expect(onChainSiblings(node)).not.toContain('messages');
+    expect(onChainSiblings(node)).not.toContain('delete');
+    expect(hasOnChainMethod(v, CHAT_CTRL, 'conversations')).toBe(false);
+    expect(hasOnChainMethod(v, CHAT_CTRL, 'messages')).toBe(false);
+    expect(hasOnChainMethod(v, CHAT_CTRL, 'delete')).toBe(false);
   });
 
   it('★ 共享工具本身**仍然显示**（它是链路的一环）', () => {
     const v = buildRelations(`${CHAT_CTRL}#chat`, opts)!;
     const ids = v.nodes.map((n) => n.id);
-    expect(ids).toContain(`${USER_CONTEXT}#requireUserId`);
+    // ★ v30：共享工具也是一个**类框** —— `UserContext`
+    expect(ids).toContain(USER_CONTEXT);
+    // ★ 它的方法在框里，而且是**链路上**的
+    expect(hasOnChainMethod(v, USER_CONTEXT, 'requireUserId')).toBe(true);
   });
 
   it('★ 共享工具被标记为 barrier（UI 画成淡色虚线框）', () => {
     const v = buildRelations(`${CHAT_CTRL}#chat`, opts)!;
-    const node = v.nodes.find((n) => n.id === `${USER_CONTEXT}#requireUserId`);
+    const node = v.nodes.find((n) => n.id === USER_CONTEXT);
     expect(node).toBeDefined();
     expect(node!.trunk).toBe('barrier');
   });
 
   it('★ 真正的链路环节标记为 chain', () => {
     const v = buildRelations(`${CHAT_CTRL}#chat`, opts)!;
-    const node = v.nodes.find((n) => n.id === `${SVC}#chat`);
+    const node = v.nodes.find((n) => n.id === SVC);
     expect(node).toBeDefined();
     expect(node!.trunk).toBe('chain');
   });
@@ -256,11 +272,13 @@ describe('★ v16.2 语义屏障 —— 不穿过共享横切设施', () => {
     const ids = v.nodes.map((n) => n.id);
 
     // ★ 入口只有 AgentChatController#chat
-    expect(ids).toContain(`${CHAT_CTRL}#chat`);
+    expect(ids).toContain(CHAT_CTRL);
+    expect(hasOnChainMethod(v, CHAT_CTRL, 'chat')).toBe(true);
     // ★ 不该有别的 controller
-    expect(ids).not.toContain(`${MODEL_CTRL}#list`);
-    expect(ids).not.toContain(`${USER_CTRL}#assignRole`);
-    expect(ids).not.toContain(`${CHAT_CTRL}#conversations`);
+    expect(ids).not.toContain(MODEL_CTRL);
+    expect(ids).not.toContain(USER_CTRL);
+    // ★ 自己的兄弟方法也不在链路上
+    expect(hasOnChainMethod(v, CHAT_CTRL, 'conversations')).toBe(false);
   });
 
   it('★ 选 service 方法 —— 下游基础层仍然完整', () => {
@@ -268,9 +286,13 @@ describe('★ v16.2 语义屏障 —— 不穿过共享横切设施', () => {
     const ids = v.nodes.map((n) => n.id);
 
     // ★ 屏障不能把「真实下游」也挡掉
-    expect(ids).toContain(`${MAPPER}#insert`);
-    expect(ids).toContain(`${CLIENT}#stream`);
-    expect(ids).toContain(`${CFG_SVC}#resolveForChat`);
+    expect(ids).toContain(MAPPER);
+    expect(ids).toContain(CLIENT);
+    expect(ids).toContain(CFG_SVC);
+    // ★ 方法级信息也还在
+    expect(hasOnChainMethod(v, MAPPER, 'insert')).toBe(true);
+    expect(hasOnChainMethod(v, CLIENT, 'stream')).toBe(true);
+    expect(hasOnChainMethod(v, CFG_SVC, 'resolveForChat')).toBe(true);
   });
 
   it('★ v19：入口层方法**不再挂入口框**（路由串进副标题）', () => {
@@ -280,7 +302,8 @@ describe('★ v16.2 语义屏障 —— 不穿过共享横切设施', () => {
     expect(v.entries).toHaveLength(0);
 
     // ★ 路由串并进方法框的副标题 —— 信息没丢
-    const center = v.nodes.find((n) => n.id === `${CHAT_CTRL}#chat`)!;
+    //   ★ v30：框是**类框**，id 是类级的
+    const center = v.nodes.find((n) => n.id === CHAT_CTRL)!;
     expect(center.sub).toContain('POST /api/agent/chat');
   });
 });
@@ -294,7 +317,7 @@ describe('★ v16.2 专属协作者 —— 低扇出时仍是链路一环', () =
     // ★ 夹具里 AgentModelConfigService 只被 AgentConversationService 调用
     //   （扇出 1）→ 它是「专属协作者」，必须正常出现在链路上。
     const v = buildRelations(`${CHAT_CTRL}#chat`, opts)!;
-    const node = v.nodes.find((n) => n.id === `${CFG_SVC}#resolveForChat`);
+    const node = v.nodes.find((n) => n.id === CFG_SVC);
 
     expect(node).toBeDefined();
     // ★ 不是屏障
@@ -307,9 +330,11 @@ describe('★ v16.2 专属协作者 —— 低扇出时仍是链路一环', () =
     const v = buildRelations(`${CHAT_CTRL}#chat`, opts)!;
     const ids = v.nodes.map((n) => n.id);
     // ★ AgentModelConfigService → 它的方法在链路上
-    expect(ids).toContain(`${CFG_SVC}#resolveForChat`);
+    expect(ids).toContain(CFG_SVC);
+    expect(hasOnChainMethod(v, CFG_SVC, 'resolveForChat')).toBe(true);
     // ★ Client 也是低扇出的专属协作者
-    expect(ids).toContain(`${CLIENT}#stream`);
+    expect(ids).toContain(CLIENT);
+    expect(hasOnChainMethod(v, CLIENT, 'stream')).toBe(true);
   });
 });
 
@@ -452,27 +477,22 @@ describe('★ v16.2 显示层级 —— 旧参数映射', () => {
 // ══════════════════════════════════════════════════════════
 
 describe('★ v16.2 显示层级 —— 各档实际效果', () => {
-  it('★ chain 档 —— 方法节点，且无挂载点（无数据体/支撑层）', () => {
+  it('★ chain 档 —— 类节点，且无挂载点（无数据体/支撑层）', () => {
     const v = buildRelations(`${CHAT_CTRL}#chat`, { ...opts, detail: 'chain' })!;
-    expect(v.nodes.every((n) => n.kind === 'method' || n.kind === 'entry')).toBe(true);
+    // ★★★ v30：类去重**无条件生效** —— 画布上的框恒定是**类框**
+    //   （`kind === 'unit'`），不再是「一个方法一个框」。
+    expect(v.nodes.every((n) => n.kind === 'unit')).toBe(true);
     expect(v.mounts ?? []).toHaveLength(0);
   });
 
-  it('★ flow 档 —— 方法节点 + 数据体挂载点', () => {
+  it('★ flow 档 —— 类节点 + 数据体挂载点', () => {
     const v = buildRelations(`${CHAT_CTRL}#chat`, { ...opts, detail: 'flow' })!;
     const mounts = v.mounts ?? [];
     // ★★★ v28：数据体挂载对象也作为**类框**出现 ★★★
     //   （没有它 → 画布上数据体既没有框、也没有连线）
-    //   其余节点仍然是方法框 / 入口框。
-    const mountedIds = new Set(mounts.map((m) => m.unitId));
-    expect(
-      v.nodes.every(
-        (n) =>
-          n.kind === 'method' ||
-          n.kind === 'entry' ||
-          (n.kind === 'unit' && mountedIds.has(n.id)),
-      ),
-    ).toBe(true);
+    // ★★★ v30：类去重**无条件生效** —— 所有框都是**类框**，
+    //   不再区分「方法框」和「类框」。
+    expect(v.nodes.every((n) => n.kind === 'unit')).toBe(true);
     expect(mounts.length).toBeGreaterThan(0);
     // ★ 只有数据体，没有支撑层
     expect(mounts.some((m) => m.domain === 'data')).toBe(true);
@@ -502,8 +522,10 @@ describe('★ v16.2 显示层级 —— 各档实际效果', () => {
     for (const detail of ['chain', 'flow', 'class', 'full'] as const) {
       const v = buildRelations(`${CHAT_CTRL}#chat`, { ...opts, detail })!;
       const ids = v.nodes.map((n) => n.id);
-      expect(ids).not.toContain(`${MODEL_CTRL}#list`);
-      expect(ids).not.toContain(`${USER_CTRL}#assignRole`);
+      // ★ v30：类去重后，节点是类级的 ——
+      //   别的 controller 整个**类**都不该出现在画布上。
+      expect(ids).not.toContain(MODEL_CTRL);
+      expect(ids).not.toContain(USER_CTRL);
     }
   });
 });
@@ -513,17 +535,85 @@ describe('★ v16.2 显示层级 —— 各档实际效果', () => {
 // ══════════════════════════════════════════════════════════
 
 describe('★ v16.2 类上下文 —— 方法节点带 classLabel', () => {
-  it('★ 方法节点带 classLabel（所属类名）', () => {
+  it('★ 类节点带 classLabel（所属类名）', () => {
     const v = buildRelations(`${CHAT_CTRL}#chat`, opts)!;
-    const node = v.nodes.find((n) => n.id === `${SVC}#chat`);
+    // ★ v30：框是**类框**，id 是类级的
+    const node = v.nodes.find((n) => n.id === SVC);
     expect(node).toBeDefined();
     expect(node!.classLabel).toBe('AgentConversationService');
+    // ★ 中心方法仍在 `method` 上
     expect(node!.method?.name).toBe('chat');
   });
 
   it('★ classLabel 和 label 一致（label 就是类名）', () => {
     const v = buildRelations(`${CHAT_CTRL}#chat`, opts)!;
-    const node = v.nodes.find((n) => n.id === `${SVC}#chat`);
+    const node = v.nodes.find((n) => n.id === SVC);
     expect(node!.classLabel).toBe(node!.label);
+  });
+});
+
+// ══════════════════════════════════════════════════════════
+// ⑥ v30：**类去重** —— 一个类一个框，方法进槽位
+// ══════════════════════════════════════════════════════════
+
+describe('★ v30 类去重 —— 一个类一个框，方法进槽位', () => {
+  it('★ 同类的两个方法合并成**一个**节点（不再两个框）', () => {
+    const v = buildRelations(`${CHAT_CTRL}#chat`, opts)!;
+    const ids = v.nodes.map((n) => n.id);
+
+    // ★★ 核心断言：`AgentConversationService` 只有一个框
+    expect(ids.filter((id) => id === SVC)).toHaveLength(1);
+    // ★ 节点 id 是**类级**的 —— 不带 `#`
+    expect(ids.some((id) => id.includes('#'))).toBe(false);
+  });
+
+  it('★ 同类的两个方法合并进**同一个框的两个槽位**', () => {
+    const v = buildRelations(`${CHAT_CTRL}#chat`, opts)!;
+    const node = v.nodes.find((n) => n.id === SVC)!;
+    expect(node).toBeDefined();
+
+    // ★ 中心方法 `chat` 在 `method` 上（带 active）
+    expect(node.method?.name).toBe('chat');
+    expect(node.method?.active).toBe(true);
+    // ★ 链路上出现过的 `insertUserMessage` 是兄弟槽位（带 onChain）
+    expect(hasOnChainMethod(v, SVC, 'insertUserMessage')).toBe(true);
+    expect(onChainSiblings(node)).toContain('insertUserMessage');
+    // ★ 同文件的其它方法（`loadHistory`）灰显 —— 不在链路上
+    expect(hasOnChainMethod(v, SVC, 'loadHistory')).toBe(false);
+  });
+
+  it('★ 类内自调用记到 selfRefs（不画成「自己连自己」的边）', () => {
+    const v = buildRelations(`${CHAT_CTRL}#chat`, opts)!;
+    const node = v.nodes.find((n) => n.id === SVC)!;
+
+    // ★ `chat() → insertUserMessage()` 是类内协作
+    expect(node.selfRefs).toBeDefined();
+    expect(node.selfRefs!.some((r) => r.includes('chat()') && r.includes('insertUserMessage()'))).toBe(
+      true,
+    );
+    // ★ 不存在「自己连自己」的边
+    expect(findEdge(v, SVC, SVC)).toBeUndefined();
+  });
+
+  it('★ 跨类边保留**方法级信息**（`from` / `to`）', () => {
+    const v = buildRelations(`${CHAT_CTRL}#chat`, opts)!;
+
+    // ★ `AgentConversationService → AgentConversationMapper`
+    //   边上带着「哪个方法调的、调的哪个方法」
+    const edge = findEdgeWithMethod(v, SVC, MAPPER, 'insertUserMessage', 'insert');
+    expect(edge).toBeDefined();
+    expect(edge!.method).toEqual({ from: 'insertUserMessage', to: 'insert' });
+  });
+
+  it('★ 类的**不同方法**合并后，同一个类对只保留**第一条**方法级信息', () => {
+    const v = buildRelations(`${CHAT_CTRL}#chat`, opts)!;
+    const edge = findEdge(v, CHAT_CTRL, SVC);
+
+    expect(edge).toBeDefined();
+    // ★ 端点是**类 id**
+    expect(edge!.from).toBe(CHAT_CTRL);
+    expect(edge!.to).toBe(SVC);
+    // ★ 边只带一条方法级信息
+    expect(edge!.method).toBeDefined();
   });
 });

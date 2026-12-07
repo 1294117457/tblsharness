@@ -3,6 +3,12 @@ import { buildRelations } from '../src/kernel/views/relations.js';
 import { role, type CodeUnit, type Entry } from '../src/kernel/ir/index.js';
 import type { Link } from '../src/kernel/ir/link.js';
 import type { MethodEdge } from '../src/kernel/ir/index.js';
+import {
+  findEdge,
+  findEdgeWithMethod,
+  hasOnChainMethod,
+  onChainSiblings,
+} from './helpers/mergeClasses.js';
 
 /**
  * ★★★ v23：**方向纯净 + 兄弟剪枝** 回归测试。
@@ -149,27 +155,64 @@ const opts = { units, links, entries, chains: [], methodEdges, tables: [] };
 describe('★ v23 方向纯净 —— 上游链不会「往回走」', () => {
   it('★★ 选 list —— 兄弟方法**不被拉进来**（核心回归）', () => {
     const v = buildRelations(`${CTRL}#list`, { ...opts, detail: 'chain' })!;
-    const ids = v.nodes.map((n) => n.id);
+    const node = v.nodes.find((n) => n.id === SVC)!;
 
     // ★★★ 核心断言：这三个是「只因调了同一个转换器」而被误拉进来的
-    expect(ids).not.toContain(`${SVC}#create`);
-    expect(ids).not.toContain(`${SVC}#patch`);
-    expect(ids).not.toContain(`${SVC}#members`);
+    //
+    // ★ v30：类去重后，`PoolService` 本身**在**画布上（它是链路的一环）——
+    //   但这三个兄弟方法**不在链路上**（只是框里的灰显槽位）。
+    expect(node).toBeDefined();
+    expect(hasOnChainMethod(v, SVC, 'create')).toBe(false);
+    expect(hasOnChainMethod(v, SVC, 'patch')).toBe(false);
+    expect(hasOnChainMethod(v, SVC, 'members')).toBe(false);
+    expect(onChainSiblings(node)).not.toContain('create');
+    expect(onChainSiblings(node)).not.toContain('patch');
+    expect(onChainSiblings(node)).not.toContain('members');
   });
 
   it('★★ 选 list —— 兄弟入口也不被拉进来', () => {
     const v = buildRelations(`${CTRL}#list`, { ...opts, detail: 'chain' })!;
-    const ids = v.nodes.map((n) => n.id);
-    expect(ids).not.toContain(`${CTRL}#create`);
+    // ★ `PoolController#create` 是兄弟入口 —— 不该在链路上
+    expect(hasOnChainMethod(v, CTRL, 'create')).toBe(false);
+    // ★ 但 `list` 本身在
+    expect(hasOnChainMethod(v, CTRL, 'list')).toBe(true);
   });
 
   it('★ 真实下游**完整保留**', () => {
     const v = buildRelations(`${CTRL}#list`, { ...opts, detail: 'chain' })!;
     const ids = v.nodes.map((n) => n.id);
-    expect(ids).toContain(`${SVC}#list`);
-    expect(ids).toContain(`${CONV}#toVO`);
-    expect(ids).toContain(`${STOCK_MAPPER}#selectPage`);
-    expect(ids).toContain(`${STOCK_MAPPER}#selectCount`);
+
+    expect(ids).toContain(SVC);
+    expect(ids).toContain(CONV);
+    expect(ids).toContain(STOCK_MAPPER);
+    // ★ 方法级信息也还在 —— 每个类的关键方法都在链路上
+    expect(hasOnChainMethod(v, SVC, 'list')).toBe(true);
+    expect(hasOnChainMethod(v, CONV, 'toVO')).toBe(true);
+    expect(hasOnChainMethod(v, STOCK_MAPPER, 'selectPage')).toBe(true);
+    expect(hasOnChainMethod(v, STOCK_MAPPER, 'selectCount')).toBe(true);
+  });
+
+  it('★★ 同类调用要能走通（list → memberCounts → MemberMapper）', () => {
+    const v = buildRelations(`${CTRL}#list`, { ...opts, detail: 'chain' })!;
+
+    // ★ `memberCounts` 和 `list` 属于**同一个类** —— 合并进同一个框
+    const svc = v.nodes.find((n) => n.id === SVC)!;
+    expect(svc).toBeDefined();
+    expect(hasOnChainMethod(v, SVC, 'memberCounts')).toBe(true);
+    expect(onChainSiblings(svc)).toContain('memberCounts');
+
+    // ★ 类内自引用记到 `selfRefs`（不画成「自己连自己」的边）
+    expect(svc.selfRefs!.some((r) => r.includes('list()') && r.includes('memberCounts()'))).toBe(
+      true,
+    );
+
+    // ★ 但链路**没断** —— `PoolMemberMapper#selectMemberCounts` 照样在，
+    //   而且边 `SVC → MEMBER_MAPPER` 上带着方法信息
+    expect(v.nodes.map((n) => n.id)).toContain(MEMBER_MAPPER);
+    expect(hasOnChainMethod(v, MEMBER_MAPPER, 'selectMemberCounts')).toBe(true);
+    const edge = findEdgeWithMethod(v, SVC, MEMBER_MAPPER, 'memberCounts', 'selectMemberCounts');
+    expect(edge).toBeDefined();
+    expect(edge!.method).toEqual({ from: 'memberCounts', to: 'selectMemberCounts' });
   });
 
   it('★ 入口只挂**上游那一个**（不是所有 handler）', () => {
@@ -183,14 +226,16 @@ describe('★ v23 数据体方法不进路径', () => {
   it('★ 数据体的 getter/setter 不作为节点出现', () => {
     const v = buildRelations(`${CTRL}#list`, { ...opts, detail: 'chain' })!;
     const ids = v.nodes.map((n) => n.id);
-    expect(ids).not.toContain(`${PO}#getId`);
-    expect(ids).not.toContain(`${PO}#setId`);
+    // ★ 数据体整个类都不在画布上（更不用说它的 getter/setter）
+    expect(ids).not.toContain(PO);
+    expect(hasOnChainMethod(v, PO, 'getId')).toBe(false);
+    expect(hasOnChainMethod(v, PO, 'setId')).toBe(false);
   });
 
   it('★ 数据体信息仍然通过**挂载点**承载', () => {
     const v = buildRelations(`${CTRL}#list`, { ...opts, detail: 'flow' })!;
     // ★ 数据体只做挂载点，不做节点
-    expect(v.nodes.map((n) => n.id)).not.toContain(`${PO}#getId`);
+    expect(v.nodes.map((n) => n.id)).not.toContain(PO);
   });
 });
 
@@ -198,20 +243,20 @@ describe('★ v23 上游方向仍然完整', () => {
   it('★ 选功能层方法 —— 能看到上游入口层', () => {
     const v = buildRelations(`${SVC}#list`, { ...opts, detail: 'chain' })!;
     const ids = v.nodes.map((n) => n.id);
-    expect(ids).toContain(`${CTRL}#list`);
+    expect(ids).toContain(CTRL);
+    expect(hasOnChainMethod(v, CTRL, 'list')).toBe(true);
 
     // ★★★ v27：入口框**不接进来**了 ★★★
     //   入口层由 Controller 的**方法框**承载，路由串在它的副标题上。
     expect(v.entries).toHaveLength(0);
     expect(v.nodes.some((n) => n.kind === 'entry')).toBe(false);
 
-    // ★ 上游的方向没丢 —— Controller#list → Service#list 的边还在
-    expect(
-      v.edges.find((e) => e.from === `${CTRL}#list` && e.to === `${SVC}#list`),
-    ).toBeDefined();
+    // ★ 上游的方向没丢 —— Controller → Service 的边还在
+    expect(findEdge(v, CTRL, SVC)).toBeDefined();
+    expect(findEdgeWithMethod(v, CTRL, SVC, 'list', 'list')).toBeDefined();
 
     // ★ 路由串在入口层方法框的副标题上
-    const ctrl = v.nodes.find((n) => n.id === `${CTRL}#list`)!;
+    const ctrl = v.nodes.find((n) => n.id === CTRL)!;
     expect(ctrl.sub).toContain('GET /api/pools');
   });
 
@@ -221,8 +266,11 @@ describe('★ v23 上游方向仍然完整', () => {
       detail: 'chain',
     })!;
     const ids = v.nodes.map((n) => n.id);
-    expect(ids).toContain(`${SVC}#list`);
-    expect(ids).toContain(`${CTRL}#list`);
+    expect(ids).toContain(SVC);
+    expect(ids).toContain(CTRL);
+    // ★ 上游的方法级信息也在
+    expect(hasOnChainMethod(v, SVC, 'memberCounts')).toBe(true);
+    expect(hasOnChainMethod(v, CTRL, 'list')).toBe(true);
 
     // ★ v27：同样没有独立入口框
     expect(v.entries).toHaveLength(0);

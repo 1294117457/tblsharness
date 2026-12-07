@@ -3,6 +3,15 @@ import { buildRelations } from '../src/kernel/views/relations.js';
 import { role, type CodeUnit, type Entry } from '../src/kernel/ir/index.js';
 import type { Link } from '../src/kernel/ir/link.js';
 import type { MethodEdge } from '../src/kernel/ir/index.js';
+import {
+  findEdge,
+  findEdgeWithMethod,
+  hasMethod,
+  hasOnChainMethod,
+  isOnChain,
+  methodNamesOf,
+  onChainSiblings,
+} from './helpers/mergeClasses.js';
 
 /**
  * ★★★ v16：**方法级中心** —— 「以某个方法为中心看链路」。
@@ -182,39 +191,46 @@ describe('★ v16 方法级中心 —— 节点粒度', () => {
   it('★ 中心 id 带 `#` 时 —— 走方法级 BFS', () => {
     const v = buildRelations(`${CTRL}#list`, opts)!;
     expect(v).not.toBeNull();
-    expect(v.center.id).toBe(`${CTRL}#list`);
-    expect(v.center.kind).toBe('method');
-    expect(v.center.method?.name).toBe('list');
+    // ★★★ v30：中心节点是**类框**（方法已合并进类框）
+    expect(v.center.id).toBe(CTRL);
+    expect(v.center.kind).toBe('unit');
     // ★ 中心方法是「激活」状态
+    expect(v.center.method?.name).toBe('list');
     expect(v.center.method?.active).toBe(true);
   });
 
-  it('★ 一个方法一个框 —— 同类的两个方法是两个节点', () => {
+  it('★ 一个类一个框 —— 同类的两个方法合并成一个节点', () => {
     const v = buildRelations(`${CTRL}#list`, opts)!;
     const ids = v.nodes.map((n) => n.id);
 
-    // ★ ★ 核心回归：v14 会把这两个折叠成一个框
-    expect(ids).toContain(`${SVC}#list`);
-    expect(ids).toContain(`${SVC}#memberCounts`);
+    // ★★★ v30：类去重**无条件生效** —— 同类只出现一次
+    expect(ids).toContain(SVC);
+    expect(ids).not.toContain(`${SVC}#list`);
+    expect(ids).not.toContain(`${SVC}#memberCounts`);
 
-    // ★ 而且都是方法节点
-    expect(v.nodes.find((n) => n.id === `${SVC}#memberCounts`)!.kind).toBe('method');
+    // ★ 两个方法都在**框里的槽位**上
+    const svc = v.nodes.find((n) => n.id === SVC)!;
+    expect(methodNamesOf(svc)).toContain('list');
+    expect(methodNamesOf(svc)).toContain('memberCounts');
+
+    // ★ 而且是**类框**（kind='unit'）
+    expect(svc.kind).toBe('unit');
   });
 
   it('★ 只保留**方法路径上**的单元 —— 旁挂依赖被裁掉', () => {
     const v = buildRelations(`${CTRL}#list`, opts)!;
     const ids = v.nodes.map((n) => n.id);
 
-    // ★ 路径上的
-    expect(ids).toContain(`${CTRL}#list`);
-    expect(ids).toContain(`${SVC}#list`);
-    expect(ids).toContain(`${STOCK_MAPPER}#selectPage`);
-    expect(ids).toContain(`${MEMBER_MAPPER}#selectMemberCounts`);
-    expect(ids).toContain(`${CONVERTER}#toVO`);
+    // ★ 路径上的（类级 id）
+    expect(ids).toContain(CTRL);
+    expect(ids).toContain(SVC);
+    expect(ids).toContain(STOCK_MAPPER);
+    expect(ids).toContain(MEMBER_MAPPER);
+    expect(ids).toContain(CONVERTER);
 
     // ★ ★ 旁挂依赖（注入但没调）—— 这正是用户抱怨的噪声
-    expect(ids).not.toContain(`${OP_MAPPER}#insert`);
-    expect(ids).not.toContain(`${UNUSED_SVC}#analyze`);
+    expect(ids).not.toContain(OP_MAPPER);
+    expect(ids).not.toContain(UNUSED_SVC);
   });
 
   it('★ 类级中心的噪声 —— 方法级中心必须更精准', () => {
@@ -227,12 +243,12 @@ describe('★ v16 方法级中心 —— 节点粒度', () => {
     // ★ 新行为（方法级）—— 只有路径上的
     const methodView = buildRelations(`${CTRL}#list`, opts)!;
     const methodIds = methodView.nodes.map((n) => n.id);
-    expect(methodIds).not.toContain(`${OP_MAPPER}#insert`);
-    expect(methodIds).not.toContain(`${UNUSED_SVC}#analyze`);
+    expect(methodIds).not.toContain(OP_MAPPER);
+    expect(methodIds).not.toContain(UNUSED_SVC);
 
     // ★ 关键：**覆盖的类**要比类级中心少
-    //   （节点数不能直接比 —— 方法级视图一个方法一个框，
-    //     节点天然更多，但覆盖的**类**更少。）
+    //   （节点数不能直接比 —— 方法级视图虽然一个类一个框，
+    //     但覆盖的**类**更少。）
     // ★★★ v28：挂载对象（数据体）是**横切**的载体，
     //   不是链路上的一个环节 —— 统计「覆盖的类」时要排除它。
     const mountUnitsOf = (ids: string[], mounts: { unitId: string }[]): Set<string> => {
@@ -252,20 +268,17 @@ describe('★ v16 方法级中心 —— 节点粒度', () => {
 
   it('★ 同类调用要能走通（list → memberCounts → MemberMapper）', () => {
     const v = buildRelations(`${CTRL}#list`, opts)!;
-    const ids = v.nodes.map((n) => n.id);
     // ★ memberCounts 是 PoolService 的私有方法 —— 同一个单元
-    expect(ids).toContain(`${MEMBER_MAPPER}#selectMemberCounts`);
+    expect(hasOnChainMethod(v, MEMBER_MAPPER, 'selectMemberCounts')).toBe(true);
     // ★ 而且边要标出方法名
-    const edge = v.edges.find(
-      (e) => e.from === `${SVC}#memberCounts` && e.to === `${MEMBER_MAPPER}#selectMemberCounts`,
-    );
+    const edge = findEdgeWithMethod(v, SVC, MEMBER_MAPPER, 'memberCounts', 'selectMemberCounts');
     expect(edge).toBeDefined();
     expect(edge!.method).toEqual({ from: 'memberCounts', to: 'selectMemberCounts' });
   });
 
   it('★ 边要标出「谁调了谁的哪个方法」', () => {
     const v = buildRelations(`${CTRL}#list`, opts)!;
-    const edge = v.edges.find((e) => e.from === `${CTRL}#list` && e.to === `${SVC}#list`);
+    const edge = findEdgeWithMethod(v, CTRL, SVC, 'list', 'list');
     expect(edge).toBeDefined();
     expect(edge!.method).toEqual({ from: 'list', to: 'list' });
     expect(edge!.via).toContain('list()');
@@ -288,7 +301,7 @@ describe('★ v16 方法级中心 —— 节点粒度', () => {
     expect(v.nodes.some((n) => n.kind === 'entry')).toBe(false);
 
     // ★ 但**路由串**在方法框的副标题上
-    const center = v.nodes.find((n) => n.id === `${CTRL}#list`)!;
+    const center = v.nodes.find((n) => n.id === CTRL)!;
     expect(center.sub).toContain('GET /api/pools');
   });
 
@@ -301,10 +314,10 @@ describe('★ v16 方法级中心 —— 节点粒度', () => {
 
   it('★ 每个框只显示**路径上那个方法**', () => {
     const v = buildRelations(`${CTRL}#list`, opts)!;
-    const svc = v.nodes.find((n) => n.id === `${SVC}#list`)!;
+    const svc = v.nodes.find((n) => n.id === SVC)!;
     expect(svc.method?.name).toBe('list');
     // ★ 同文件的其它方法是「兄弟」，不当主角
-    expect(svc.siblings?.map((s) => s.name)).toContain('memberCounts');
+    expect(methodNamesOf(svc)).toContain('memberCounts');
   });
 
   it('★ 裁掉节点后 —— 边不能有悬空引用', () => {
@@ -342,20 +355,18 @@ describe('★ v16 方法级中心 —— 节点粒度', () => {
 describe('★ v16 双向遍历 —— 上游入口也要能看到', () => {
   it('★ 选**功能层方法** —— 能看到上游的入口方法', () => {
     const v = buildRelations(`${SVC}#list`, opts)!;
-    const ids = v.nodes.map((n) => n.id);
     // ★ ★ 上游：`PoolController#list` 调了 `PoolService#list`
-    expect(ids).toContain(`${CTRL}#list`);
+    expect(hasOnChainMethod(v, CTRL, 'list')).toBe(true);
     // ★ 而且方向标成 'up'
-    expect(v.nodes.find((n) => n.id === `${CTRL}#list`)!.direction).toBe('up');
+    expect(v.nodes.find((n) => n.id === CTRL)!.direction).toBe('up');
   });
 
   it('★ 选**基础层方法** —— 能看到上游的功能层 + 入口层', () => {
     const v = buildRelations(`${MEMBER_MAPPER}#selectMemberCounts`, opts)!;
-    const ids = v.nodes.map((n) => n.id);
     // ★ 上游链条：memberCounts ← list ← Controller#list
-    expect(ids).toContain(`${SVC}#memberCounts`);
-    expect(ids).toContain(`${SVC}#list`);
-    expect(ids).toContain(`${CTRL}#list`);
+    expect(hasOnChainMethod(v, SVC, 'memberCounts')).toBe(true);
+    expect(hasOnChainMethod(v, SVC, 'list')).toBe(true);
+    expect(hasOnChainMethod(v, CTRL, 'list')).toBe(true);
   });
 
   it('★ 选**私有方法** —— 上游也要能看到', () => {
@@ -363,23 +374,22 @@ describe('★ v16 双向遍历 —— 上游入口也要能看到', () => {
     //   必须靠**全局**方法边 + **双向**遍历才能找到它的上游。
     const v = buildRelations(`${SVC}#memberCounts`, opts)!;
     expect(v.center.method?.name).toBe('memberCounts');
-    const ids = v.nodes.map((n) => n.id);
-    expect(ids).toContain(`${MEMBER_MAPPER}#selectMemberCounts`);
     // ★ ★ v14 这里看不到 CTRL —— v16 能看到
-    expect(ids).toContain(`${CTRL}#list`);
+    expect(hasOnChainMethod(v, CTRL, 'list')).toBe(true);
+    expect(hasOnChainMethod(v, MEMBER_MAPPER, 'selectMemberCounts')).toBe(true);
   });
 
   it('★ 下游方向标成 down', () => {
     const v = buildRelations(`${CTRL}#list`, opts)!;
-    expect(v.nodes.find((n) => n.id === `${SVC}#list`)!.direction).toBe('down');
-    expect(v.nodes.find((n) => n.id === `${STOCK_MAPPER}#selectPage`)!.direction).toBe('down');
+    expect(v.nodes.find((n) => n.id === SVC)!.direction).toBe('down');
+    expect(v.nodes.find((n) => n.id === STOCK_MAPPER)!.direction).toBe('down');
   });
 
   it('★ 双向不引入噪声 —— 旁挂依赖仍然被裁', () => {
     const v = buildRelations(`${SVC}#list`, opts)!;
     const ids = v.nodes.map((n) => n.id);
-    expect(ids).not.toContain(`${OP_MAPPER}#insert`);
-    expect(ids).not.toContain(`${UNUSED_SVC}#analyze`);
+    expect(ids).not.toContain(OP_MAPPER);
+    expect(ids).not.toContain(UNUSED_SVC);
   });
 });
 
@@ -401,7 +411,7 @@ describe('★ v17 上游入口 —— 选功能层/基础层也要看到入口',
   it('★ 选**功能层方法** —— 入口层的方法框在（但**没有**独立入口框）', () => {
     const v = buildRelations(`${SVC}#list`, opts)!;
     // ★ 上游的 Controller 方法在
-    expect(v.nodes.map((n) => n.id)).toContain(`${CTRL}#list`);
+    expect(hasOnChainMethod(v, CTRL, 'list')).toBe(true);
 
     // ★★★ v27：不再有独立的 `entry:<id>` 入口框 ★★★
     //   入口框和承载它的 Controller 方法框说的是同一件事。
@@ -410,33 +420,30 @@ describe('★ v17 上游入口 —— 选功能层/基础层也要看到入口',
     expect(v.nodes.some((n) => n.id.startsWith('entry:'))).toBe(false);
 
     // ★ 但**路由串**并进了入口层方法框的副标题 —— 信息没丢
-    const ctrl = v.nodes.find((n) => n.id === `${CTRL}#list`)!;
+    const ctrl = v.nodes.find((n) => n.id === CTRL)!;
     expect(ctrl.sub).toContain('GET /api/pools');
   });
 
   it('★ 选**基础层方法** —— 完整链路在，也没有独立入口框', () => {
     const v = buildRelations(`${MEMBER_MAPPER}#selectMemberCounts`, opts)!;
     // ★ 完整链路：Mapper ← Service ← Controller
-    const ids = v.nodes.map((n) => n.id);
-    expect(ids).toContain(`${SVC}#memberCounts`);
-    expect(ids).toContain(`${SVC}#list`);
-    expect(ids).toContain(`${CTRL}#list`);
+    expect(hasOnChainMethod(v, SVC, 'memberCounts')).toBe(true);
+    expect(hasOnChainMethod(v, SVC, 'list')).toBe(true);
+    expect(hasOnChainMethod(v, CTRL, 'list')).toBe(true);
 
     // ★★★ v27：入口框被去掉了 ★★★
     expect(v.entries).toHaveLength(0);
     expect(v.nodes.some((n) => n.kind === 'entry')).toBe(false);
 
     // ★ 路由串在入口层方法框的副标题上
-    const ctrl = v.nodes.find((n) => n.id === `${CTRL}#list`)!;
+    const ctrl = v.nodes.find((n) => n.id === CTRL)!;
     expect(ctrl.sub).toContain('GET /api/pools');
   });
 
   it('★ 入口层方法框和它下游的边**都连着**（链路没断）', () => {
     const v = buildRelations(`${SVC}#list`, opts)!;
     // ★ Controller#list → Service#list 的边还在
-    const edge = v.edges.find(
-      (e) => e.from === `${CTRL}#list` && e.to === `${SVC}#list`,
-    );
+    const edge = findEdge(v, CTRL, SVC);
     expect(edge).toBeDefined();
     expect(edge!.kind).toBe('code');
     expect(edge!.direction).toBe('out');
@@ -444,9 +451,7 @@ describe('★ v17 上游入口 —— 选功能层/基础层也要看到入口',
 
   it('★ 选**基础层方法** —— 上游的边同样连着', () => {
     const v = buildRelations(`${MEMBER_MAPPER}#selectMemberCounts`, opts)!;
-    const edge = v.edges.find(
-      (e) => e.from === `${CTRL}#list` && e.to === `${SVC}#list`,
-    );
+    const edge = findEdge(v, CTRL, SVC);
     expect(edge).toBeDefined();
   });
 
@@ -458,11 +463,11 @@ describe('★ v17 上游入口 —— 选功能层/基础层也要看到入口',
     const v = buildRelations(`${CTRL}#list`, opts)!;
     expect(v.entries).toHaveLength(0);
     expect(
-      v.edges.find((e) => e.from === 'entry:e-pools' && e.to === `${CTRL}#list`),
+      v.edges.find((e) => e.from === 'entry:e-pools' && e.to === CTRL),
     ).toBeUndefined();
 
     // ★ 路由串并进方法框的副标题 —— 信息没丢
-    const center = v.nodes.find((n) => n.id === `${CTRL}#list`)!;
+    const center = v.nodes.find((n) => n.id === CTRL)!;
     expect(center.sub).toContain('GET /api/pools');
   });
 
@@ -543,9 +548,10 @@ describe('★ v16 数据体 / 支撑层挂载', () => {
 
   it('★ 在路径上的支撑层 —— 是**节点**，不是挂载点（不重复）', () => {
     const v = buildRelations(`${CTRL}#list`, { ...opts, density: 'full' })!;
-    // ★ PoolConverter#toVO 在方法路径上 → 节点
+    // ★ PoolConverter#toVO 在方法路径上 → 节点（类框）
     const ids = v.nodes.map((n) => n.id);
-    expect(ids).toContain(`${CONVERTER}#toVO`);
+    expect(ids).toContain(CONVERTER);
+    expect(hasOnChainMethod(v, CONVERTER, 'toVO')).toBe(true);
     // ★ 且不再重复挂载
     expect(v.mounts?.some((m) => m.unitId === CONVERTER)).toBe(false);
   });
@@ -555,10 +561,10 @@ describe('★ v16 数据体 / 支撑层挂载', () => {
     expect(v.mounts?.length ?? 0).toBe(0);
     // ★ 主干三层**不减**
     const ids = v.nodes.map((n) => n.id);
-    expect(ids).toContain(`${CTRL}#list`);
-    expect(ids).toContain(`${SVC}#list`);
-    expect(ids).toContain(`${STOCK_MAPPER}#selectPage`);
-    expect(ids).toContain(`${MEMBER_MAPPER}#selectMemberCounts`);
+    expect(ids).toContain(CTRL);
+    expect(ids).toContain(SVC);
+    expect(ids).toContain(STOCK_MAPPER);
+    expect(ids).toContain(MEMBER_MAPPER);
   });
 
   it('★ 标准档 —— 数据体挂载出现，支撑层不出现', () => {
@@ -600,8 +606,8 @@ describe('★ showInjected —— 旁挂依赖', () => {
   it('★ 默认关闭 —— 旁挂依赖不出现', () => {
     const v = buildRelations(`${CTRL}#list`, injectedOpts)!;
     const ids = v.nodes.map((n) => n.id);
-    expect(ids).not.toContain(`${OP_MAPPER}#insert`);
-    expect(ids).not.toContain(`${UNUSED_SVC}#analyze`);
+    expect(ids).not.toContain(OP_MAPPER);
+    expect(ids).not.toContain(UNUSED_SVC);
   });
 
   it('★ 打开 showInjected —— 旁挂依赖回来，并标成 injected', () => {
@@ -611,7 +617,7 @@ describe('★ showInjected —— 旁挂依赖', () => {
     expect(ids).toContain(UNUSED_SVC);
     expect(v.nodes.find((n) => n.id === OP_MAPPER)!.trunk).toBe('injected');
     // ★ 路径上的仍然是 chain
-    expect(v.nodes.find((n) => n.id === `${SVC}#list`)!.trunk).toBe('chain');
+    expect(v.nodes.find((n) => n.id === SVC)!.trunk).toBe('chain');
   });
 
   it('★ showInjected —— 旁挂依赖要有边（不能孤零零飘着）', () => {
@@ -621,8 +627,8 @@ describe('★ showInjected —— 旁挂依赖', () => {
       expect(nodeIds.has(e.from)).toBe(true);
       expect(nodeIds.has(e.to)).toBe(true);
     }
-    // ★ 旁挂依赖要挂在宿主**的方法**上（方法级节点）
-    const edge = v.edges.find((e) => e.from === OP_MAPPER && e.to === `${SVC}#list`);
+    // ★ 旁挂依赖要挂在宿主上（类框）
+    const edge = v.edges.find((e) => e.from === OP_MAPPER && e.to === SVC);
     expect(edge).toBeDefined();
   });
 });

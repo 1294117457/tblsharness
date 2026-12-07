@@ -34,7 +34,7 @@ export interface CanvasNode {
   /** 所属层 —— 决定颜色 */
   layer: string;
   /** 节点种类 */
-  kind: 'entry' | 'unit' | 'table';
+  kind: 'entry' | 'unit' | 'table' | 'method';
   /** 是否是当前焦点 */
   focus?: boolean;
   /** 副标题 */
@@ -58,6 +58,22 @@ export interface CanvasNode {
    *     而不是「谁用了它」那一大堆别的层。
    */
   fields?: CanvasField[];
+  /**
+   * ★★★ v30：**类内关联** —— 「这个类内部的方法互相调用」。
+   *
+   *   ★ 用户原话：
+   *     「一个类多个方法关联时，使用类内关联的形式显示」
+   *
+   *   ★ 为什么需要它：
+   *     合并成类框后，`PoolService#list → PoolService#memberCounts`
+   *     这条边聚合后变成「PoolService 连 PoolService」——
+   *     **自己连自己**，视觉上等于消失 ❌
+   *     所以内核把这类自引用单独记在这里：
+   *     `['list() → memberCounts()']`
+   *
+   *   ★ 语义：这是「类内部的协作」，不是「跨类的链路」。
+   */
+  selfRefs?: string[];
   /** ★ 落点坐标（由布局算法算出） */
   x: number;
   y: number;
@@ -115,6 +131,21 @@ export interface CanvasMethod {
    *     和核心方法在视觉上分开。
    */
   helper?: boolean;
+  /**
+   * ★★★ v30：**它在这条链路上出现过吗** —— 「类内关联」的次级高亮。
+   *
+   *   ★ 用户原话：
+   *     「一个类多个方法关联时，使用类内关联的形式显示」
+   *
+   *   ★ 三个层次（UML 类图的「槽位」区分）：
+   *     · `active`  = 中心方法      → 实心高亮（当前焦点）
+   *     · `onChain` = 链路上出现过的 → 次级高亮（蓝框）
+   *     · 无标记    = 同文件其它方法 → 灰显
+   *
+   *   ★ `onChain` 是**内核合并类框时**打的标记 ——
+   *     合并前它是「方法节点」，合并后它是「类框里的一个槽位」。
+   */
+  onChain?: boolean;
 }
 
 /** 边的种类。 */
@@ -206,6 +237,22 @@ const MAX_SIBLING_METHODS = 6;
  *   混排时不会跳。
  */
 const FIELD_ROW_H = 15;
+
+/**
+ * ★★★ v30：**类内关联行高** —— 类框底部那行「内部调用」的占高。
+ *
+ * ★ 与 `METHOD_ROW_H` 一致（15px）——
+ *   它也是一行文字，混排时不会跳。
+ */
+const SELFREF_ROW_H = 15;
+
+/**
+ * ★★★ v30：类内关联最多显示几行。
+ *
+ * ★ 类内部调用通常就 1~2 条（`list()` 调 `memberCounts()`），
+ *   很少超过 4 条 —— 超了就折叠，避免类框变成一堵墙。
+ */
+const MAX_SELFREFS = 4;
 
 /**
  * ★ 字段最多显示几个 —— 超过就折叠成「还有 N 个字段…」。
@@ -359,12 +406,14 @@ export function layoutCanvas(
     id: string;
     label: string;
     layer: string;
-    kind: 'entry' | 'unit' | 'table';
+    kind: 'entry' | 'unit' | 'table' | 'method';
     sub?: string;
     focus?: boolean;
     methods?: CanvasMethod[];
     /** ★★★ v21：字段 —— 数据体框里的字段（占高度） */
     fields?: CanvasField[];
+    /** ★★★ v30：类内关联 —— 类框底部那几行（占高度） */
+    selfRefs?: string[];
   }[],
   edges: CanvasEdge[],
   direction: CanvasDirection,
@@ -425,11 +474,33 @@ export function layoutCanvas(
   // ★★★ v21：**字段也占高度** ★★★
   //   数据体中心模式下那个框显示的是**字段** ——
   //   框要撑得开，字段行才挤得出来。
+  //
+  // ★★★ v30：**类内关联也占高度** ★★★
+  //   类框底部那几行「内部调用」也是内容 ——
+  //   布局算的高度必须和渲染出来的行数一致，否则会溢出/留白。
   const heightOf = (n: (typeof nodes)[number]): number => {
     const count = visibleRowsOf(n);
     const fieldCount = visibleFieldRowsOf(n);
-    if (!count && !fieldCount) return NODE_H;
-    return NODE_H + count * METHOD_ROW_H + fieldCount * FIELD_ROW_H;
+    const selfRefCount = visibleSelfRefRowsOf(n);
+    if (!count && !fieldCount && !selfRefCount) return NODE_H;
+    return (
+      NODE_H +
+      count * METHOD_ROW_H +
+      fieldCount * FIELD_ROW_H +
+      selfRefCount * SELFREF_ROW_H
+    );
+  };
+
+  /**
+   * ★★★ v30：类内关联的**可见行数**。
+   *
+   * ★ 与 `visibleRowsOf` / `visibleFieldRowsOf` 同一个口径 ——
+   *   布局算的高度和渲染出来的行数必须一致。
+   */
+  const visibleSelfRefRowsOf = (n: (typeof nodes)[number]): number => {
+    const all = n.selfRefs ?? [];
+    if (!all.length) return 0;
+    return Math.min(all.length, MAX_SELFREFS);
   };
 
   /**
@@ -1542,6 +1613,8 @@ export function layoutCanvas(
       methods: n.methods,
       // ★★★ v21：字段 —— 数据体框里显示的字段
       fields: n.fields,
+      // ★★★ v30：类内关联 —— 类框底部那几行
+      selfRefs: n.selfRefs,
       x: pos.x,
       y: pos.y,
       w: isMount ? MOUNT_W : NODE_W,
@@ -1663,8 +1736,15 @@ export interface RelationCanvasProps {
     id: string;
     label: string;
     layer: string;
-    kind: 'entry' | 'unit' | 'table';
+    kind: 'entry' | 'unit' | 'table' | 'method';
     sub?: string;
+    focus?: boolean;
+    /** ★ 类框里的方法槽位 */
+    methods?: CanvasMethod[];
+    /** ★ 数据体框里的字段 */
+    fields?: CanvasField[];
+    /** ★★★ v30：类内关联 —— 类框底部那几行 */
+    selfRefs?: string[];
   }[];
   edges: CanvasEdge[];
   /**
@@ -2179,6 +2259,11 @@ export function RelationCanvas({
             const shownFields = allFields.slice(0, MAX_FIELDS);
             const hiddenFields = allFields.length - shownFields.length;
 
+            // ★★★ v30：**类内关联** —— 折叠口径与 `visibleSelfRefRowsOf` 一致
+            const allSelfRefs = n.selfRefs ?? [];
+            const shownSelfRefs = allSelfRefs.slice(0, MAX_SELFREFS);
+            const hiddenSelfRefs = allSelfRefs.length - shownSelfRefs.length;
+
             return (
               <div
                 key={n.id}
@@ -2213,6 +2298,14 @@ export function RelationCanvas({
                         className={`rc-method ${m.active ? 'rc-method-active' : 'rc-method-sibling'}${
                           // ★★★ v26：辅助方法 —— 淡显 + 斜体，和核心方法区分开
                           m.helper ? ' rc-method-helper' : ''
+                        }${
+                          // ★★★ v30：**链路上出现过的方法** —— 次级高亮
+                          //
+                          //   ★ 三个层次（UML 类图的「槽位」区分）：
+                          //     active  = 中心方法      → 实心高亮
+                          //     onChain = 链路上出现过的 → 次级高亮
+                          //     无标记  = 同文件其它方法 → 灰显
+                          m.onChain ? ' rc-method-onchain' : ''
                         }`}
                         // ★★★ v11：双击方法行 —— 让左边的树定位到**这个方法**
                         //
@@ -2269,6 +2362,32 @@ export function RelationCanvas({
                     ))}
                     {hiddenFields > 0 && (
                       <div className="rc-method rc-method-more">还有 {hiddenFields} 个字段…</div>
+                    )}
+                  </div>
+                )}
+
+                {/* ★★★ v30：**类内关联** —— 「这个类内部的方法互相调用」 ★★★
+                    ★ 合并成类框后，`PoolService#list → PoolService#memberCounts`
+                      这条边聚合后变成「PoolService 连 PoolService」——
+                      自己连自己，视觉上等于消失 ❌
+                    ★ 所以内核把它抽到 `selfRefs`，这里渲染成一行。
+                    ★ 语义：这是「类内部的协作」，不是「跨类的链路」。 */}
+                {shownSelfRefs.length > 0 && (
+                  <div className="rc-node-methods rc-node-selfrefs">
+                    {shownSelfRefs.map((r, i) => (
+                      <div
+                        key={i}
+                        className="rc-method rc-selfref"
+                        title="类内部的方法调用 —— 不是跨类的链路"
+                      >
+                        <span className="rc-selfref-dot" />
+                        <span className="rc-selfref-text">{r}</span>
+                      </div>
+                    ))}
+                    {hiddenSelfRefs > 0 && (
+                      <div className="rc-method rc-method-more">
+                        还有 {hiddenSelfRefs} 条类内调用…
+                      </div>
                     )}
                   </div>
                 )}

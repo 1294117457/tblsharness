@@ -276,7 +276,12 @@ export function RelationPanel({
         methodEdges: false,
         helper: toggles.helper,
         fields: toggles.fields,
-        mergeClasses: false,
+        // ★★★ v30：**类去重无条件生效** ★★★
+        //
+        //   ★ 内核 v30 起**恒定合并**（不再有开关）——
+        //     这里仍然传 `true` 是为了**兼容旧内核**：
+        //     前端可能连着一个还没升级的内核。
+        mergeClasses: true,
       })
       .then((v) => {
         if (!cancelled) setView(v);
@@ -408,6 +413,11 @@ export function RelationPanel({
             order: s.order,
             // ★★★ v26：辅助方法标记 —— UI 据此淡显
             helper: s.helper,
+            // ★★★ v30：**链路上出现过的方法** —— 次级高亮
+            //
+            //   ★ 内核合并类框时打的标记 ——
+            //     合并前它是「方法节点」，合并后是「类框里的一个槽位」。
+            onChain: s.onChain,
           })),
         ],
         // ★★★ v21：**字段** —— 数据体框里显示的字段 ★★★
@@ -424,6 +434,13 @@ export function RelationPanel({
               comment: f.comment,
             }))
           : undefined,
+        // ★★★ v30：**类内关联** —— 类框底部那几行 ★★★
+        //
+        //   ★ 内核合并成类框后，
+        //     `PoolService#list → PoolService#memberCounts` 这条边
+        //     聚合后变成「自己连自己」——
+        //     所以内核把它抽出来记在这里。
+        selfRefs: n.selfRefs,
       })),
       edges: view.edges
         // ★ 指向被折叠入口的边 → 改指折叠节点

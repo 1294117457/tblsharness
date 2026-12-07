@@ -3480,6 +3480,30 @@ button.cb-group-head:hover { background: var(--panel2); }
   opacity: .5;
 }
 /* ==================================================================
+   v30: on-chain methods (methods that appear on the traced chain)
+   ------------------------------------------------------------------
+   Three levels inside a class box (UML "slot" distinction):
+     .rc-method-active   -> center method   (solid highlight)
+     .rc-method-onchain  -> on the chain    (secondary highlight)
+     .rc-method-sibling  -> same file only  (dimmed)
+
+   The on-chain level is the key one: after merging a class's
+   methods into a single box, the user must still be able to tell
+   "this method is part of the chain I am tracing" from
+   "this method is just another method in the same file".
+   ================================================================== */
+.rc-method-onchain {
+  color: #9fd4ff;
+  opacity: .92;
+}
+.rc-method-onchain .rc-method-dot {
+  background: #7fc7ff;
+  box-shadow: 0 0 0 2px rgba(127, 199, 255, .18);
+}
+.rc-method-onchain .rc-method-name {
+  font-weight: 600;
+}
+/* ==================================================================
    v26: helper methods (auxiliary methods) -- visual separation
    ------------------------------------------------------------------
    User requirement: "the display effect of methods in the corresponding
@@ -3553,6 +3577,45 @@ button.cb-group-head:hover { background: var(--panel2); }
   flex: 0 0 auto;
   color: #7fc7ff;
   font-weight: 700;
+}
+/* ==================================================================
+   v30: class-internal relations (self references)
+   ------------------------------------------------------------------
+   After merging a class's methods into one box, a call like
+   `PoolService#list -> PoolService#memberCounts` would aggregate into
+   "PoolService -> PoolService" (a node pointing at itself), which
+   reads as "no relation" and silently drops the information.
+
+   The kernel extracts such self references into `selfRefs`; here they
+   are rendered as an orange line at the bottom of the class box:
+
+     internal call: list() -> memberCounts()
+
+   Semantics: collaboration *inside* one class, not a cross-class link.
+   ================================================================== */
+.rc-node-selfrefs {
+  border-top-color: rgba(255, 180, 84, .2);
+}
+.rc-selfref {
+  color: #ffc98a;
+  opacity: .88;
+}
+.rc-selfref-dot {
+  flex: 0 0 auto;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #ffb454;
+  opacity: .7;
+  align-self: center;
+}
+.rc-selfref-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-style: italic;
 }
 /* ?? ?????? */
 .rc-node.rc-layer-entry { border-left: 3px solid #7fc7ff; }

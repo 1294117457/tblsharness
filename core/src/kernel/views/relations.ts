@@ -1445,13 +1445,32 @@ export function buildRelations(
       if (ownerUnitId && nodes.has(ownerUnitId)) {
         nodes.delete(center.id);
         // 边改指：所有原本指向中心入口的边 → 改指 Controller
+        //
+        // ★★★ v30：**剔除改指后变成自环的边** ★★★
+        //
+        //   ★ 问题（真实案例 · AgentChatController）：
+        //     原边是 `entry:e-pools → AgentChatController`，
+        //     改指后变成 `AgentChatController → AgentChatController`
+        //     —— **自己连自己**，画布上就是一条无意义的弧线 ❌
+        //
+        //   ★ 为什么它是**无意义**而不是「类内关联」：
+        //     这条边原本表达的是「HTTP 入口 → 承载它的 Controller」，
+        //     是**入口与承载类**的关系，不是「类内部的方法互调」。
+        //     类内关联（selfRefs）是另一回事 —— 那个由 `mergeClasses` 处理。
+        //
+        //   ★ 所以这里直接丢掉：入口框被摘掉后，
+        //     「入口 → 承载类」这条信息已经由**承载类的副标题**
+        //     （路由串）承载了。
+        const rewritten: RelationEdge[] = [];
         for (const e of edges) {
-          if (e.from === center.id) {
-            e.from = ownerUnitId;
-          } else if (e.to === center.id) {
-            e.to = ownerUnitId;
-          }
+          const from = e.from === center.id ? ownerUnitId : e.from;
+          const to = e.to === center.id ? ownerUnitId : e.to;
+          // ★ 自环 —— 丢掉
+          if (from === to) continue;
+          rewritten.push(from === e.from && to === e.to ? e : { ...e, from, to });
         }
+        edges.length = 0;
+        edges.push(...rewritten);
       }
     }
   }

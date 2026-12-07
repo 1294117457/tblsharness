@@ -608,6 +608,19 @@ export interface MethodRef {
   /** ★ 在链路中的角色 —— 参与链路 / 只是同文件的邻居 */
   role?: MethodRole;
   /**
+   * ★★★ v30：**这个方法在链路上出现过** —— 「不是中心，但参与链路」。
+   *
+   * ★ 用途（类去重后）：
+   *   一个类只显示**一个框**，框里列出这个类在链路上出现过的**所有方法**。
+   *   ★ 用户要「对应所有用到的方法都高亮或者有所区分」——
+   *     `active`  = 中心方法（实心高亮）
+   *     `onChain` = 链路上出现过的其它方法（次级高亮）
+   *     无标记    = 同文件的其它方法（灰显）
+   *
+   * ★ 缺省 = 灰显（保守）。
+   */
+  onChain?: boolean;
+  /**
    * ★★★ v26：**这是辅助方法吗** —— 「它是内部细节，不是对外契约」。
    *
    *   ★ 用户原话：
@@ -656,7 +669,15 @@ export type MethodEdgeVia = 'resolved' | 'inferred' | 'fallback';
 export interface RelationNode {
   /** 全局唯一 id —— 与 unitId / entryId / 表 key 同构 */
   id: string;
-  kind: 'entry' | 'unit' | 'table';
+  /**
+   * ★ 节点种类 —— 与内核 `RelationNode.kind` 保持一致。
+   *
+   * ★ `'method'` 是**方法框** —— v16~v29 的方法级视图用得。
+   *   ★★★ v30 起类去重**无条件生效**，方法框恒定被合并成类框
+   *     （`kind: 'unit'`），所以实际运行时不会再出现 `'method'`。
+   *     保留它是为了兼容旧服务端返回的数据。
+   */
+  kind: 'entry' | 'unit' | 'table' | 'method';
   label: string;
   file?: string;
   /**
@@ -701,6 +722,21 @@ export interface RelationNode {
    *   ★ 只有数据体单元才有字段 —— 其它层为 undefined。
    */
   fields?: FieldSig[];
+  /**
+   * ★★★ v30：**类内自引用** —— 「这个类的方法调了自己类的方法」。
+   *
+   *   ★ 场景：`PoolService#list` 调了 `PoolService#memberCounts` ——
+   *     类去重后它们在**同一个框**里，
+   *     画布上就看不到「它们之间有调用」了 ——
+   *     自引用边会变成「自己连自己」，视觉上等于消失。
+   *
+   *   ★ 所以内核把这类自引用**单独记下来**：
+   *     `['list() → memberCounts()']`
+   *     前端渲染成类框里的一行橙色提示。
+   *
+   *   ★ 语义：这是「类内部的协作」，不是「跨类的链路」。
+   */
+  selfRefs?: string[];
 }
 
 /** 一条关联边。 */

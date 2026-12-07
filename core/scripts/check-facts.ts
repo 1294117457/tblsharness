@@ -1,7 +1,7 @@
 /** 校验已持久化的 facts.json 的分层结果。 */
 import { readFile } from 'node:fs/promises';
 
-const path = process.argv[2] ?? './demo-workspace/ecp/facts.json';
+const path = process.argv[2] ?? '../demo-workspace/ecp/facts.json';
 const f = JSON.parse(await readFile(path, 'utf8'));
 const units: any[] = f.units ?? [];
 

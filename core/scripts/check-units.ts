@@ -6,7 +6,7 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
-const root = process.argv[2] ?? './demo-workspace';
+const root = process.argv[2] ?? '../demo-workspace';
 const keys = process.argv.slice(3);
 
 const cfg = JSON.parse(await readFile(path.join(root, 'ecp', 'workspace.json'), 'utf8'));

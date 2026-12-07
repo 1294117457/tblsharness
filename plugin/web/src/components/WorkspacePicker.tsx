@@ -15,7 +15,7 @@ import type { WorkspaceRecord } from '../api/types';
  *   5. 列表项**可拖拽排序**（按住拖到别的位置）。
  *
  * ★ 为什么只显示名字：
- *   路径很长（`D:\projects\example-service`），
+ *   路径通常很长（例如 `D:\projects\some-service`），
  *   挤在窄的下拉框里会撑爆布局。而路径是「偶尔要看」的信息，
  *   放 title（悬停提示）刚好。
  *
@@ -45,7 +45,7 @@ export function WorkspacePicker(): React.ReactElement {
    * ★ 判定「哪个工作区是当前工作区」。
    *
    *   为什么不能直接比字符串：
-   *     注册表里的 path 是当初写入时的字符串（可能是 `D:\work\...`），
+   *     注册表里的 path 是当初写入时的字符串（可能是 `d:\work\...`），
    *     而 /api/workspace 返回的 root 是解析过的绝对路径（`D:\work\...`）。
    *     同一个目录，字符串不一样 —— 直接 === 会一个都匹配不上，
    *     下拉框就显示「选择工作区」、也没有高亮项。
@@ -216,12 +216,12 @@ export function WorkspacePicker(): React.ReactElement {
  * ★ 处理三件事：
  *   1. 反斜杠 → 正斜杠（Windows 上两种都可能出现）
  *   2. 去掉末尾斜杠
- *   3. 整体小写（Windows 文件名不区分大小写，`D:\Work` 和 `D:\work` 是同一个目录）
+ *   3. 整体小写（Windows 文件名不区分大小写，`D:\Work` 和 `d:\work` 是同一个目录）
  *
  *   ★ 为什么整体小写是对的：
  *   这里只用来**判断「是不是同一个目录」**，不做任何路径操作。
  *   真要在 Windows 上按不区分大小写匹配目录，非盘符部分也必须小写 ——
- *   只归一盘符的话 `D:\work` 和 `D:\Work` 仍然匹配不上。
+ *   只归一盘符的话 `D:\work` 和 `d:\Work` 仍然匹配不上。
  */
 function normalizePath(p: string): string {
   return p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();

@@ -64,7 +64,7 @@ describe('daemon 注册表', () => {
 describe('samePath —— 路径归一化比较', () => {
   it('斜杠方向不同也算同一个目录', () => {
     // ★ 这就是服务发现 miss 的原因：注册表存 'd:\x'，调用方传 'd:/x'
-    expect(samePath('d:/work/demo', 'd:/work/demo')).toBe(true);
+    expect(samePath('d:/work/demo', 'd:\\work\\demo')).toBe(true);
   });
 
   it('尾部斜杠不影响判定', () => {

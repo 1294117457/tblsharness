@@ -55,7 +55,7 @@ function help(): void {
 示例：
   harness list
   harness start web
-  harness start web --dev --root ./demo-workspace
+  harness start web --dev --root ../demo-workspace
 `);
 }
 

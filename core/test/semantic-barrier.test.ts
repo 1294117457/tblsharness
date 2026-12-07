@@ -460,12 +460,27 @@ describe('★ v16.2 显示层级 —— 各档实际效果', () => {
 
   it('★ flow 档 —— 方法节点 + 数据体挂载点', () => {
     const v = buildRelations(`${CHAT_CTRL}#chat`, { ...opts, detail: 'flow' })!;
-    expect(v.nodes.every((n) => n.kind === 'method' || n.kind === 'entry')).toBe(true);
     const mounts = v.mounts ?? [];
+    // ★★★ v28：数据体挂载对象也作为**类框**出现 ★★★
+    //   （没有它 → 画布上数据体既没有框、也没有连线）
+    //   其余节点仍然是方法框 / 入口框。
+    const mountedIds = new Set(mounts.map((m) => m.unitId));
+    expect(
+      v.nodes.every(
+        (n) =>
+          n.kind === 'method' ||
+          n.kind === 'entry' ||
+          (n.kind === 'unit' && mountedIds.has(n.id)),
+      ),
+    ).toBe(true);
     expect(mounts.length).toBeGreaterThan(0);
     // ★ 只有数据体，没有支撑层
     expect(mounts.some((m) => m.domain === 'data')).toBe(true);
     expect(mounts.some((m) => m.domain === 'support')).toBe(false);
+    // ★ 节点和挂载**成对**
+    for (const m of mounts) {
+      expect(v.nodes.some((n) => n.id === m.unitId)).toBe(true);
+    }
   });
 
   it('★ class 档 —— 类节点（方法聚进类框）', () => {

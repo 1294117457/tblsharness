@@ -129,7 +129,10 @@ export interface BuildMethodMountsOptions {
  *   ★ 所以数据体的**类**作为挂载点出现，**方法**不出现。
  */
 export function buildMethodMounts(options: BuildMethodMountsOptions): MethodMount[] {
-  const { methodIds, unitOf, units, unitById, pathUnitIds } = options;
+  // ★ v28：`pathUnitIds` 不再用于过滤 ——
+  //   链路上已有的支撑层**也要**发挂载点（画布要靠它知道挂在哪个方法身上）。
+  //   选项本身保留（调用方还在传），但这里不再解构。
+  const { methodIds, unitOf, units, unitById } = options;
 
   // ── 数据体 / 支撑层 单元索引 ──
   const dataUnits = new Map<string, CodeUnit>();
@@ -201,27 +204,39 @@ export function buildMethodMounts(options: BuildMethodMountsOptions): MethodMoun
     // ② ③ 方法体里的调用 —— 数据体 / 支撑层
     // ══════════════════════════════════════════════════════════
     for (const call of sig.calls ?? []) {
-      const receiver = call.receiver;
+      // ★★★★ v28：**静态调用也要认** ★★★★
+      //
+      //   ★ 扫描器对静态调用（`AgentConversationConverter.toVOList()`）
+      //     常常**不给 receiver** —— 只有 `raw` 里有类名。
+      //     旧实现 `if (!receiver) continue` 直接跳过 ——
+      //     于是「转换器」这种最典型的支撑层**没有挂载点**，
+      //     画布上找不到宿主，只能当孤儿甩到最尾巴 ❌
+      //
+      //   ★ 兜底：从 `raw` 里把类名抠出来
+      //     `AgentConversationConverter.toVOList` → `AgentConversationConverter`
+      const receiver = call.receiver ?? receiverFromRaw(call.raw);
       if (!receiver) continue;
 
       // ── 支撑层 ──
       //
       //   ★ 分两种情况：
       //     ① 支撑层**在链路上** —— 它已经作为**节点**出现了，
-      //        这里不再挂（否则画布上同一个东西出现两次）。
+      //        但**挂载点还是要给** ——
+      //        因为画布需要知道「它挂在哪个方法身上」，
+      //        才能把它横切排在链路下方、而不是当成链路的一环。
+      //        ★ v28：不发挂载 → 画布找不到宿主
+      //          → 只能当孤儿甩到画布最尾巴 ❌
       //     ② 支撑层**不在链路上** —— 它是「被这个方法用到的工具」，
       //        作为挂载点出现。
       const support = resolveByType(receiver, unit, supportUnits, unitById);
       if (support) {
-        if (!pathUnitIds?.has(support.id)) {
-          push({
-            unitId: support.id,
-            domain: 'support',
-            hostMethod: mid,
-            kind: support.kind,
-            via: `调用 ${displayNameOf(support)}.${call.target}()`,
-          });
-        }
+        push({
+          unitId: support.id,
+          domain: 'support',
+          hostMethod: mid,
+          kind: support.kind,
+          via: `调用 ${displayNameOf(support)}.${call.target}()`,
+        });
         continue;
       }
 
@@ -239,6 +254,28 @@ export function buildMethodMounts(options: BuildMethodMountsOptions): MethodMoun
   }
 
   return mounts;
+}
+
+/**
+ * ★★★★ v28：从 `raw` 调用串里抠出**接收者类型名**。
+ *
+ * ★ 场景：静态调用 —— 扫描器只给了 `raw`，没给 `receiver`。
+ *
+ *     `AgentConversationConverter.toVOList` → `AgentConversationConverter`
+ *     `com.x.Foo.bar()`                   → `com.x.Foo`
+ *     `foo.bar()`                         → `foo`（局部变量，后面解析不到就作废）
+ *
+ * ★ 只取**最后一段**之前的那部分 —— 也就是「类名」。
+ */
+function receiverFromRaw(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const dot = raw.indexOf('.');
+  if (dot <= 0) return undefined;
+  const head = raw.slice(0, dot).trim();
+  if (!head) return undefined;
+  // ★ 只保留像类型名的部分（不含空格、不含 `new` / `return` 之类）
+  if (!/^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$/.test(head)) return undefined;
+  return head;
 }
 
 /**
@@ -264,10 +301,16 @@ function resolveByType(
     if (u.id === simple) return u;
   }
 
-  // ② 全局按简单名找，再判类别
+  // ② 全局按简单名找，**但必须属于候选类别**
+  //
+  // ★ v28：旧实现只看「同一个工程」，不看类别 ——
+  //   于是查支撑层时，`AgentConversationService`（功能层）也会被匹配上，
+  //   画布上就出现「功能层被当成支撑层挂到链路下方」❌
+  //
+  //   ★ 正确判据：候选类别（support / data）必须对得上。
   for (const u of unitById.values()) {
     if (u.fqn.split('.').pop() !== simple) continue;
-    if (candidates.has(u.id)) return u;
+    if (!candidates.has(u.id)) continue; // ★ 类别对不上 → 跳过
     if (u.projectId === fromUnit.projectId) return u;
   }
 

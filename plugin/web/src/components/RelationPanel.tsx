@@ -25,11 +25,18 @@ import { RelationCanvas, type CanvasDirection, type CanvasMount } from './Relati
  *   ② category='data'        → 'data'
  *   ③ category='support'      → 'support'（横切：工具 / 配置）
  *   ④ 表节点                  → 'table'
+ *
+ * ★★★ v28：补上 **未分类** ★★★
+ *
+ *   `category='unclassified'` 的单元**不能**塞进 'data' ——
+ *   那是「规则判不出层归属」的东西，和「PO/VO/DTO」完全是两回事。
+ *   混在一起会让人以为「它是数据体」，其实它只是「我们还不知道它是什么」。
  */
 function canvasLayerOf(n: RelationNode): string {
   if (n.layer) return n.layer;
   if (n.kind === 'table') return 'table';
   if (n.role?.category === 'support') return 'support';
+  if (n.role?.category === 'unclassified') return 'unclassified';
   return 'data';
 }
 

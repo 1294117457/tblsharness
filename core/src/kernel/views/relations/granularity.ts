@@ -102,8 +102,19 @@ export function applyGranularity(args: {
     //     把它剔除等于让开关失效 ❌
     //
     //     ★ 它的 id 是类级（没有 `#`），所以不会和方法节点撞。
+    //
+    //   ★★★ v28 例外：**挂载对象**（数据体 / 支撑层）要保留 ——
+    //     它们是 `kind === 'unit'` 的纯类框，
+    //     如果按「纯类节点」剔掉，
+    //     画布上就**既没有数据体的框、也没有它的连线** ❌
+    //     （挂载点还在，但挂载对象没了 —— 信息对不上）
+    const mountUnitIds = new Set(mounts.map((m) => m.unitId));
     const kept = [...nodes.values()].filter(
-      (n) => n.kind !== 'unit' || !!n.method || n.trunk === 'injected',
+      (n) =>
+        n.kind !== 'unit' ||
+        !!n.method ||
+        n.trunk === 'injected' ||
+        mountUnitIds.has(n.id),
     );
     const keptIds = new Set(kept.map((n) => n.id));
     return {

@@ -786,3 +786,141 @@ describe('buildRelations —— 分组', () => {
     }
   });
 });
+
+
+// ══════════════════════════════════════════════════════════
+// ★★★ v28：方法级视图 —— 挂载对象必须进节点表
+// ══════════════════════════════════════════════════════════
+//
+// ★ 用户原话：
+//   「支撑层、数据体在画布中显示是在对应链路位置横切摆开」
+//
+// ★ 前提：数据体得**先出现在画布上**。
+//
+// ★ v27 的 bug：
+//   方法级视图（`centerId` 带 `#`）里，
+//   `buildMethodMounts` 算出了数据体的 `unitId`
+//   （`ApiResponse` / `PoolCreateRequest`），
+//   但**数据体的方法**被有意排除出节点表，
+//   而数据体**本身**也没有被补进去 ——
+//   类级路径有「补进视图」那一步，方法级路径**漏了**。
+//
+// ★ 后果（前端）：
+//   `positions.has(m.unitId)` 为 false
+//   → 数据体既没有框、也没有连线 —— 挂载信息全丢。
+describe('★ v28 方法级视图 —— 挂载对象进节点表', () => {
+  /** 方法级边 —— 入口 → Service → Mapper。 */
+  const methodEdges = [
+    {
+      from: 'p:java:com.x.PoolController#create',
+      to: 'p:java:com.x.PoolService#create',
+      kind: 'code' as const,
+      confidence: 1,
+    },
+    {
+      from: 'p:java:com.x.PoolService#create',
+      to: 'p:java:com.x.PoolMapper#insert',
+      kind: 'code' as const,
+      confidence: 1,
+    },
+  ];
+
+  /** 带方法的数据体单元（`create(PoolPO)`）。 */
+  const methodUnits: CodeUnit[] = [
+    {
+      id: 'p:java:com.x.PoolController',
+      projectId: 'p',
+      stack: 'java',
+      role: role('entry'),
+      fqn: 'com.x.PoolController',
+      file: 'src/PoolController.java',
+      kind: 'controller',
+      belong: 'primary',
+      methods: [
+        { name: 'create', params: [{ name: 'po', type: 'PoolPO' }], returns: 'Long' },
+      ],
+    },
+    {
+      id: 'p:java:com.x.PoolService',
+      projectId: 'p',
+      stack: 'java',
+      role: role('function'),
+      fqn: 'com.x.PoolService',
+      file: 'src/PoolService.java',
+      kind: 'service',
+      belong: 'primary',
+      methods: [
+        { name: 'create', params: [{ name: 'po', type: 'PoolPO' }], returns: 'Long' },
+      ],
+    },
+    {
+      id: 'p:java:com.x.PoolMapper',
+      projectId: 'p',
+      stack: 'java',
+      role: role('foundation'),
+      fqn: 'com.x.PoolMapper',
+      file: 'src/PoolMapper.java',
+      kind: 'repository',
+      belong: 'primary',
+      methods: [{ name: 'insert', params: [], returns: 'int' }],
+    },
+    {
+      id: 'p:java:com.x.PoolPO',
+      projectId: 'p',
+      stack: 'java',
+      role: role('data'),
+      fqn: 'com.x.PoolPO',
+      file: 'src/PoolPO.java',
+      kind: 'po',
+      belong: 'primary',
+      fields: [
+        { name: 'id', type: 'String', required: true },
+        { name: 'name', type: 'String', required: false },
+      ],
+    },
+  ];
+
+  const mOpts = {
+    units: methodUnits,
+    links,
+    entries,
+    chains,
+    tables,
+    methodEdges,
+  };
+
+  it('★ 方法级中心 —— 数据体挂载点不丢', () => {
+    const v = buildRelations('p:java:com.x.PoolService#create', mOpts)!;
+    expect(v.mounts?.length).toBeGreaterThan(0);
+    expect(v.mounts!.some((m) => m.unitId === 'p:java:com.x.PoolPO')).toBe(true);
+  });
+
+  it('★ 方法级中心 —— 数据体本身在节点表里（这是关键）', () => {
+    // ★ 少了这一步 → 前端 `positions.has(unitId)` 为 false
+    //   → 数据体既没有框、也没有连线
+    const v = buildRelations('p:java:com.x.PoolService#create', mOpts)!;
+    expect(v.nodes.some((n) => n.id === 'p:java:com.x.PoolPO')).toBe(true);
+  });
+
+  it('★ 方法级中心 —— 数据体节点带**字段**（画布上显示结构）', () => {
+    const v = buildRelations('p:java:com.x.PoolService#create', mOpts)!;
+    const po = v.nodes.find((n) => n.id === 'p:java:com.x.PoolPO');
+    expect(po).toBeDefined();
+    expect(po!.fields?.length).toBe(2);
+  });
+
+  it('★ 方法级中心 —— 数据体节点**不占主干层**（是横切的）', () => {
+    const v = buildRelations('p:java:com.x.PoolService#create', mOpts)!;
+    const po = v.nodes.find((n) => n.id === 'p:java:com.x.PoolPO');
+    // ★ `role.layer` 是 undefined —— 它不属于入口/功能/基础任何一层
+    expect(po!.layer).toBeUndefined();
+    expect(po!.role?.category).toBe('data');
+  });
+
+  it('★ 方法级中心 —— 节点和挂载**成对**（有挂载必有节点）', () => {
+    const v = buildRelations('p:java:com.x.PoolService#create', mOpts)!;
+    for (const m of v.mounts ?? []) {
+      expect(v.nodes.some((n) => n.id === m.unitId)).toBe(true);
+    }
+  });
+});

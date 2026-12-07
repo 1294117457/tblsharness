@@ -878,6 +878,28 @@ export function buildRelations(
   const edges: RelationEdge[] = [];
   const edgeKeys = new Set<string>();
 
+  // ══════════════════════════════════════════════════════════
+  // ★★★★ v28：**中心所在链路上的单元**集合
+  // ══════════════════════════════════════════════════════════
+  //
+  //   ★ 用途：BFS 判断「这个横切单元（数据体 / 支撑层）要不要进视图」。
+  //
+  //   ★ 判据：只有**这条链路上的**主干节点引用的横切单元才进来。
+  //     理由：
+  //       · `PoolService` 用 `PoolPO` → 在链路上 → 显示 ✅
+  //       · `AuthController` 用 `LoginRequest` → 不在这条链路上 → 不显示 ✅
+  //
+  //   ★ 不这么做的话，类级 BFS 会 wander 到别的分支，
+  //     拖进来几十个跟当前链路无关的 DTO ❌
+  const chainUnitIds = new Set<string>();
+  for (const chainId of chainsOfUnit.get(center.id) ?? []) {
+    const chain = chains.find((c) => c.id === chainId);
+    if (!chain) continue;
+    for (const node of chain.layers ?? []) chainUnitIds.add(node.unitId);
+  }
+  // ★ 中心自己永远算「在链路上」
+  chainUnitIds.add(center.id);
+
   /** 队列 —— { id, depth } */
   let frontier: { id: string; depth: number }[] = [{ id: center.id, depth: 0 }];
 
@@ -909,6 +931,33 @@ export function buildRelations(
       const isCenter = cur.id === center.id;
       if (!isCenter && (cur.id.startsWith('entry:') || cur.id.startsWith('table:'))) {
         continue;
+      }
+
+      // ★★★★ v28：**数据体 / 支撑层是叶子** ★★★★
+      //
+      //   ★ 为什么：
+      //     数据体（PO/VO/DTO）和支撑层（工具/配置）是**横切**的 ——
+      //     它们不属于链路的任何一段，只是「被链路上的某一环使用」。
+      //
+      //   ★ 旧行为：BFS 会**穿过**它们继续扩 ——
+      //     `PoolController` → `PoolService` → `PoolConverter`(支撑层) → …
+      //     于是「别的业务域的 DTO」也被拖进来：
+      //     选 `PoolController` 却冒出 `LoginRequest` / `KlineVO` /
+      //     `ScheduleTaskRequest` …… ❌
+      //
+      //   ★ 新行为：
+      //     ① 数据体 / 支撑层**不作为 BFS 的中转站**（不再从它们往外扩）
+      //     ② 它们**只作为叶子**进来 ——
+      //        而且只有「被主干三层里的节点直接引用」时才进来
+      //        （见下面的 `curIsTrunk` 判据）。
+      //
+      //   ★ 结果：画布上的数据体/支撑层 = **这条链路上真实在用的**那些，
+      //     不再是「整个 package 里 import 过的都算」。
+      if (!isCenter) {
+        const curUnit = unitById.get(cur.id);
+        if (curUnit && (curUnit.role.category === 'data' || isCrossCut(curUnit.role))) {
+          continue;
+        }
       }
 
       for (const link of links) {
@@ -946,9 +995,64 @@ export function buildRelations(
         const otherNode = resolve(neighborId);
         if (!otherNode) continue;
 
+        // ★★★★ v28：**数据体 / 支撑层只作为「主干节点的挂载」进来** ★★★★
+        //
+        //   ★ 它们**不能**通过 BFS 扩散 ——
+        //     同一个 package 里 import 过的 DTO 一大把，
+        //     全拉进来画布就废了（选 PoolController 却冒出 LoginRequest）。
+        //
+        //   ★ 但**直接被主干节点引用**的要留 ——
+        //     `PoolService` 用了 `PoolPO` —— 那是这条链路上真实的数据载体，
+        //     不显示就丢了「数据在层间流动」这条信息。
+        //
+        //   ★ 判据：**引用方**（cur）必须在**中心所在的链路**上。
+        //     若 cur 只是 BFS  wander 到的别的分支 → 不进。
+        //     若 cur 是别的数据体/支撑层 → 不进（避免连锁扩散）。
+        const otherUnit = unitById.get(otherNode.id);
+        if (
+          otherUnit &&
+          otherNode.id !== center.id &&
+          (otherUnit.role.category === 'data' || isCrossCut(otherUnit.role))
+        ) {
+          const curUnit = unitById.get(cur.id);
+          const curIsTrunk =
+            !!curUnit && !!curUnit.role.layer && curUnit.role.layer !== undefined;
+          // ★ v28：**必须在这条链路上** ——
+          //   BFS 会 wander 到别的分支（比如 `AuthController`），
+          //   而它引用的一堆 DTO（`LoginRequest` / `CreateRoleRequest` …）
+          //   跟当前链路**毫无关系** ——
+          //   全拉进来画布就废了 ❌
+          const curOnChain = chainUnitIds.has(cur.id);
+          if (!curIsTrunk || !curOnChain) {
+            // ★ 无关分支 —— 只记边，不加节点
+            const edgeFrom = direction === 'in' ? neighborId : cur.id;
+            const edgeTo = direction === 'in' ? cur.id : neighborId;
+            const edgeKey = `${edgeFrom}->${edgeTo}`;
+            if (!edgeKeys.has(edgeKey)) {
+              edgeKeys.add(edgeKey);
+              edges.push({
+                from: edgeFrom,
+                to: edgeTo,
+                kind: link.kind === 'table' ? 'table' : link.kind === 'http' ? 'http' : 'code',
+                via: link.via ?? link.note,
+                direction,
+              });
+            }
+            continue;
+          }
+          // ★ 链路上主干节点引用的横切单元 —— 加进来，但**不再从它往外扩**
+          //   （`next.push` 省略），它只作为叶子。
+        }
+
         if (!nodes.has(otherNode.id)) {
           nodes.set(otherNode.id, { ...otherNode, depth: cur.depth + 1 });
-          next.push({ id: otherNode.id, depth: cur.depth + 1 });
+          // ★ v28：横切单元**不作为中转站** —— 它是叶子
+          const otherIsCrossCut =
+            otherUnit &&
+            (otherUnit.role.category === 'data' || isCrossCut(otherUnit.role));
+          if (!otherIsCrossCut) {
+            next.push({ id: otherNode.id, depth: cur.depth + 1 });
+          }
         }
 
         // ★★★ 边的 from/to 保持**真实的引用方向** ——
@@ -1716,8 +1820,21 @@ export function buildRelations(
   //
   //   ★ 判据：
   //     支撑层 —— `host` 在视图里
-  //     数据体 —— `from` 和 `to` **都在**视图里
-  //       （只挂一半的话画布上找不到另一端，没法画「中间」）
+  //     数据体 —— `from` / `to` **至少有一端**在视图里
+  //
+  //   ★★★★ v28：**单边挂载也要保留** ★★★★
+  //
+  //   ★ 旧实现要求 `from` 和 `to` **同时**存在 ——
+  //     但真实数据里大量数据体只有一边：
+  //     `ApiResponse` 只挂在入口的返回值上（`to` 有、`from` 空），
+  //     `PoolCreateRequest` 只挂在入参上（`from` 有、`to` 空）。
+  //
+  //   ★ 少了一边就整条挂载被丢掉 ——
+  //     而**节点却还在**（上面「补进视图」那步已经加进去了）——
+  //     于是画布上出现「有框、无线、不知道该挂哪」的孤儿 ❌
+  //
+  //   ★ 现在：只要有一端在视图里就保留，
+  //     另一端由画布按「单边线」处理（v28）。
   //
   //   ★ 来源：中心节点所在的链路 ——
   //     挂载点是链路的属性，跨链路的挂载没有意义。
@@ -1737,8 +1854,19 @@ export function buildRelations(
       if (m.domain === 'support') {
         if (!m.host || !visibleIds.has(m.host)) continue;
       } else {
-        if (!m.from || !m.to) continue;
-        if (!visibleIds.has(m.from) || !visibleIds.has(m.to)) continue;
+        // ★ v28：单边也要算 —— 只要有一端在视图里就保留
+        const hasFrom = !!m.from && visibleIds.has(m.from);
+        const hasTo = !!m.to && visibleIds.has(m.to);
+        if (!hasFrom && !hasTo) continue;
+        // ★ 两端都在时才是「流动」；只有一端时是「挂靠」——
+        //   后者画布会画**单边线**（不假装它流到另一端）。
+        if (hasFrom && hasTo) {
+          // 两端都在 —— 保持原样
+        } else {
+          // 单边 —— 只保留在视图里的那一端，另一端置空
+          if (!hasFrom) m.from = undefined;
+          if (!hasTo) m.to = undefined;
+        }
       }
       // ★ 挂载的单元本身也要在视图里
       if (!visibleIds.has(m.unitId)) continue;

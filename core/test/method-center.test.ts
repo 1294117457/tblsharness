@@ -233,9 +233,21 @@ describe('★ v16 方法级中心 —— 节点粒度', () => {
     // ★ 关键：**覆盖的类**要比类级中心少
     //   （节点数不能直接比 —— 方法级视图一个方法一个框，
     //     节点天然更多，但覆盖的**类**更少。）
+    // ★★★ v28：挂载对象（数据体）是**横切**的载体，
+    //   不是链路上的一个环节 —— 统计「覆盖的类」时要排除它。
+    const mountUnitsOf = (ids: string[], mounts: { unitId: string }[]): Set<string> => {
+      const mounted = new Set(mounts.map((m) => m.unitId));
+      return new Set(
+        ids
+          .map((id) => id.split('#')[0])
+          .filter((u) => !mounted.has(u)),
+      );
+    };
     const unitsOf = (ids: string[]): Set<string> =>
       new Set(ids.map((id) => id.split('#')[0]));
-    expect(unitsOf(methodIds).size).toBeLessThan(unitsOf(classIds).size);
+    expect(
+      mountUnitsOf(methodIds, methodView.mounts ?? []).size,
+    ).toBeLessThan(unitsOf(classIds).size);
   });
 
   it('★ 同类调用要能走通（list → memberCounts → MemberMapper）', () => {

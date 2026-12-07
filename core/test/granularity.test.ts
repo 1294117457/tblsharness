@@ -175,9 +175,27 @@ describe('★ v16 粒度 —— method（纯方法级）', () => {
       granularity: 'method',
       showInjected: true,
     })!;
-    const classNodes = v.nodes.filter((n) => n.kind === 'unit');
+    // ★★★ v28：挂载对象（数据体）**保留** ★★★
+    //   它们也是 `kind === 'unit'` 的类框，
+    //   但没有它们，画布上数据体既没有框、也没有连线。
+    //   这里断言的是「**旁挂依赖**（injected）被剔掉了」。
+    const mountedIds = new Set((v.mounts ?? []).map((m) => m.unitId));
+    const classNodes = v.nodes.filter(
+      (n) => n.kind === 'unit' && !mountedIds.has(n.id),
+    );
     // ★ 开了「旁挂依赖」才会有类节点 —— method 档要把它们剔掉
     expect(classNodes).toHaveLength(0);
+  });
+
+  it('★ v28：挂载对象（数据体）在 method 档**保留**', () => {
+    const v = buildRelations(`${CTRL}#list`, {
+      ...base,
+      granularity: 'method',
+    })!;
+    // ★ 有挂载 → 挂载对象必须在节点表里
+    for (const id of (v.mounts ?? []).map((m) => m.unitId)) {
+      expect(v.nodes.some((n) => n.id === id)).toBe(true);
+    }
   });
 
   it('★ 方法节点一个不少', () => {

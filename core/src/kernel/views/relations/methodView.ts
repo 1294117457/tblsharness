@@ -474,6 +474,47 @@ export function buildMethodView(options: BuildMethodViewOptions): RelationView |
   }));
 
   // ══════════════════════════════════════════════════════════
+  // ★★★ v28：**把挂载对象补进节点表**
+  // ══════════════════════════════════════════════════════════
+  //
+  // ★ 为什么需要这一步：
+  //   `buildMethodMounts` 算出了数据体 / 支撑层的 `unitId`
+  //   （`AgentChatRequest` / `AgentConversationConverter`），
+  //   但**数据体的方法**被有意排除出节点表（见上），
+  //   而支撑层只有「在方法路径上」时才有方法节点。
+  //
+  //   ★ 少了这一步 → `unitId` 在 `nodes` 里找不到
+  //     → 前端 `positions.has(m.unitId)` 为 false
+  //     → **数据体既没有框、也没有连线**，挂载信息全丢。
+  //
+  // ★ 类级路径早就做了同样的事（`relations.ts` 的「补进视图」段），
+  //   方法级路径漏了 —— 两边行为不一致。
+  //
+  // ★ 补进来的是**类框**（kind='unit'），不是方法框：
+  //   数据体的 getter/setter 会把画布淹掉（这正是被排除的原因）。
+  for (const m of visibleMounts) {
+    if (nodes.has(m.unitId)) continue;
+    const unit = unitById.get(m.unitId);
+    if (!unit) continue;
+    nodes.set(m.unitId, {
+      id: unit.id,
+      kind: 'unit',
+      label: unitName(unit),
+      file: unit.file,
+      // ★ 数据体 / 支撑层不占主干层 —— `role.layer` 是 undefined
+      layer: unit.role.layer,
+      role: unit.role,
+      // ★ 挂在链路下面 —— 比链路上任何一环都浅一档
+      depth: (path.depthOf.get(m.hostMethod ?? m.fromMethod ?? '') ?? 1) + 1,
+      chainIds: chainsOfUnit.get(unit.id),
+      // ★ 数据体显示**字段**（PO/VO 的结构）
+      fields: unit.role.category === 'data' ? (unit.fields ?? []) : undefined,
+      // ★ 挂载对象是**横切**的 —— 不是链路的一个环节
+      trunk: 'barrier',
+    });
+  }
+
+  // ══════════════════════════════════════════════════════════
   // 6) 中心节点
   // ══════════════════════════════════════════════════════════
   const centerParsed = parseMethodId(centerMethodId);

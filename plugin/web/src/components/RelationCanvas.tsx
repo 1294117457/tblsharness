@@ -232,8 +232,53 @@ const TRUNK_ORDER = ['entry', 'function', 'foundation', 'table'];
 const MOUNT_W = 156;
 const MOUNT_H = 34;
 
-/** 主干带之间的间距。 */
-const BAND_GAP = 60;
+/**
+ * ★★★ v28：主干带之间的间距 —— **三层统一**。
+ *
+ * ★ 用户原话：
+ *   「入口层、功能层、基础层要有相同间距，且间距大小要合适」
+ *
+ * ★ v27 及之前的实现：
+ *   `offset += NODE_W + laneWidth + BAND_GAP`
+ *   —— `laneWidth` 是「这条带有几个支撑挂载」的宽度。
+ *   于是**有支撑挂载的带**和**没有的带**间距不同 ——
+ *   画布上就变成「有的层挨得近、有的层离得远」，读不出层级的平行关系。
+ *
+ * ★ v28 的做法：
+ *   支撑挂载**不再占用主干推进方向的宽度** ——
+ *   它们改成**横切**（上下摆开），所以主干带可以等距排布。
+ */
+const BAND_GAP = 96;
+
+/**
+ * ★★★ v28：主干节点之间的间距（带内节点竖排 / 横排的间隔）。
+ */
+const NODE_GAP = 12;
+
+/**
+ * ★★★ v28：**挂载行**的偏移 —— 主干带上方 / 下方留出的空间。
+ *
+ * ★ 横向模式：
+ *   · 数据体 → 落在主干**上方**（横切摆开）
+ *   · 支撑层 → 落在主干**下方**（横切摆开）
+ *
+ * ★ 纵向模式：
+ *   · 数据体 → 落在主干**左侧**
+ *   · 支撑层 → 落在主干**右侧**
+ *
+ * ★ 为什么是「上方 / 下方」而不是「后面」：
+ *   用户原话「支撑层、数据体在画布中显示是在对应链路位置横切摆开，
+ *   不是在基础层后面，而是在链路的两边，比如数据体在上边，支撑层在下方」。
+ *
+ * ★ 这也符合语义：
+ *   数据体是**层间流动的载体**（横切在链路中间），
+ *   支撑层是**挂在这段上的工具**（横切在这段旁边）——
+ *   它们本来就不该占一条「主干带」。
+ */
+const MOUNT_ROW_OFFSET = 58;
+
+/** 挂载行内部的行距（同一条挂载行上多个框的间隔）。 */
+const MOUNT_ROW_GAP = 8;
 
 /** 横截面（垂直于主干方向）的起点。 */
 const CROSS_START = 40;
@@ -282,7 +327,19 @@ export function layoutCanvas(
   const metaById = new Map(nodes.map((n) => [n.id, n]));
 
   // ── 主干 vs 挂载 ──
-  const isMountLayer = (layer: string): boolean => layer === 'data' || layer === 'support';
+  //
+  // ★★★ v28：**未分类**也算挂载域 ★★★
+  //
+  //   未分类的单元**不属于链路上的任何一段** ——
+  //   它既不是「层间流动的载体」，也不是「挂在某段上的工具」，
+  //   而是「我们还不知道它在哪一层」。
+  //
+  //   ★ 如果把它当主干带，它会独占一条带（排到最后），
+  //     看起来就像「第四个层」—— 那是在撒谎。
+  //   ★ 所以它归到挂载域，横切排在支撑层下方，
+  //     视觉上就传达「这些是待定的，不在主链路上」。
+  const isMountLayer = (layer: string): boolean =>
+    layer === 'data' || layer === 'support' || layer === 'unclassified';
   const trunkNodes = nodes.filter((n) => !isMountLayer(n.layer));
   const mountNodes = nodes.filter((n) => isMountLayer(n.layer));
 
@@ -382,7 +439,29 @@ export function layoutCanvas(
   }
 
   // ── 数据体挂载 —— 挂在两节点之间 ──
-  const dataMounts = mounts.filter((m) => m.domain === 'data' && m.from && m.to);
+  // ★★★ v28：数据体挂载 —— **单边也要算** ★★★
+  //
+  //   ★ 旧实现要求 `m.from && m.to` 同时存在 ——
+  //     但真实数据里**大量**数据体只有一边：
+  //     `ApiResponse` 只挂在入口的返回值上（`to` 有、`from` 空），
+  //     `PoolCreateRequest` 只挂在入参上（`from` 有、`to` 空）。
+  //
+  //   ★ 少了一边就整条挂载被丢掉 ——
+  //     数据体既没有框、也没有连线 ❌
+  //
+  //   ★★★★ v28：**只有 host 的也要算** ★★★★
+  //
+  //   ★ 真实场景（方法级视图）：
+  //     `AgentModelRuntime` 的挂载是
+  //     `{ domain: 'data', host: 'X#method', from: '', to: '' }`
+  //     —— 它是「这个方法体里用到的数据体」，
+  //     没有明确的上下游，但**有宿主**。
+  //
+  //   ★ 旧实现 `m.from || m.to` 把它漏掉了 ——
+  //     结果它成了孤儿，被甩到画布最尾巴 ❌
+  const dataMounts = mounts.filter(
+    (m) => m.domain === 'data' && (m.from || m.to || m.host),
+  );
 
   // ── 每条带的「支撑车道数」──
   const lanesOf = new Map<string, number>();
@@ -432,22 +511,23 @@ export function layoutCanvas(
   //
   //   ★ 横向模式：推进方向 = x（带从左到右），横截面 = y
   //     · 带内节点竖排，占 y
-  //     · 支撑挂载往 **x** 的方向偏（带内的「车道」也在 x 上）
-  //       → 所以推进步长要把车道宽度算进去
   //
   //   ★ 纵向模式：推进方向 = y（带从上到下），横截面 = x
   //     · 带内节点横排，占 x
-  //     · 支撑挂载往 **y** 的方向偏（落在带与带之间的空隙里）
-  //       → 所以推进步长要把「挂载行」的高度算进去
-  const bandGapFor = (lanes: number): number =>
-    direction === 'horizontal'
-      ? BAND_GAP
-      : BAND_GAP + (lanes > 0 ? NODE_H + 12 + lanes * (MOUNT_H + 8) : 0);
+  //
+  // ★★★ v28：**推进步长不再受挂载影响** ★★★
+  //
+  //   旧实现：`offset += NODE_W + laneWidth + BAND_GAP`
+  //   —— laneWidth 是「这条带的支撑挂载占多宽」。
+  //   于是有支撑挂载的带和没有的带**间距不一样** ❌
+  //
+  //   新实现：`offset += NODE_W + BAND_GAP`
+  //   —— 每一层的间距**完全相同** ✅
+  //   挂载改成横切（上下摆开）后，本来就不该再占推进方向的宽度。
   let offset = CROSS_START;
   for (const layer of layers) {
     const ids = buckets.get(layer)!;
     const span = bandSpan.get(layer)!;
-    const lanes = lanesOf.get(layer) ?? 0;
 
     if (direction === 'horizontal') {
       // ★ 竖排 —— 逐个累加高度，在**总跨度**里居中
@@ -456,7 +536,7 @@ export function layoutCanvas(
         const meta = metaById.get(id)!;
         const h = heightOf(meta);
         positions.set(id, { x: offset, y });
-        y += h + 12;
+        y += h + NODE_GAP;
       }
     } else {
       // ★ 横排 —— 沿 x 排，在**总宽度**里居中
@@ -466,98 +546,354 @@ export function layoutCanvas(
       }
     }
 
-    // ★ 推进步长
-    if (direction === 'horizontal') {
-      // ★ 横向 —— 支撑车道在 x 上，要预留宽度
-      const laneWidth = lanes > 0 ? lanes * (MOUNT_W + 12) + 12 : 0;
-      offset += NODE_W + laneWidth + BAND_GAP;
-    } else {
-      // ★ 纵向 —— 支撑挂载落在带之间的空隙里
-      offset += NODE_H + bandGapFor(lanes);
-    }
-  }
-
-  // ══════════════════════════════════════════════════════════
-  // ★★★ v10：挂载节点的位置
-  // ══════════════════════════════════════════════════════════
-  //
-  //   ① **数据体** —— 落在「上游 → 下游」两节点的连线**中点**，
-  //     再沿横截面方向**偏开**（不压住连线）。
-  //
-  //   ② **支撑层** —— 落在**宿主节点旁边**，
-  //     占用宿主所在带的「支撑车道」。
-  //
-  //   ★ 数据体：同一段上挂多个时，往外**依次叠开**。
-  const dataSeq = new Map<string, number>();
-  for (const m of dataMounts) {
-    const a = positions.get(m.from!);
-    const b = positions.get(m.to!);
-    if (!a || !b) continue;
-
-    // ★ 中点（用节点中心）
-    const mx = (a.x + b.x) / 2;
-    const my = (a.y + b.y) / 2;
-
-    // ★ 同一段上的序号 —— 用于叠开
-    const slotKey = `${m.from}->${m.to}`;
-    const seq = dataSeq.get(slotKey) ?? 0;
-    dataSeq.set(slotKey, seq + 1);
-
-    // ★ 偏开方向：横向模式 → 沿 y 往下；纵向模式 → 沿 x 往右
-    const pos =
+    // ★ 推进步长 —— **每层都一样**
+    offset +=
       direction === 'horizontal'
-        ? { x: mx - MOUNT_W / 2, y: my + 10 + seq * (MOUNT_H + 8) }
-        : { x: mx + 10 + seq * (MOUNT_W + 8), y: my - MOUNT_H / 2 };
-
-    positions.set(m.unitId, pos);
-  }
-
-  // ★ 支撑挂载 —— 挂在宿主旁边（占支撑车道）
-  const hostLane = new Map<string, number>();
-  for (const [hostId, list] of supportByHost) {
-    const host = positions.get(hostId);
-    if (!host) continue;
-    for (const m of list) {
-      const lane = hostLane.get(hostId) ?? 0;
-      hostLane.set(hostId, lane + 1);
-
-      // ★ 横向模式 → 往右偏（宿主的右边，占一条 x 车道）
-      //   纵向模式 → 往下偏（宿主下面，占一条 y 车道）
-      const pos =
-        direction === 'horizontal'
-          ? {
-              x: host.x + NODE_W + 12 + lane * (MOUNT_W + 12),
-              y: host.y + (NODE_H - MOUNT_H) / 2,
-            }
-          : {
-              x: host.x,
-              y: host.y + NODE_H + 12 + lane * (MOUNT_H + 8),
-            };
-
-      positions.set(m.unitId, pos);
-    }
+        ? NODE_W + BAND_GAP
+        : NODE_H + BAND_GAP;
   }
 
   // ══════════════════════════════════════════════════════════
-  // ★★★ v10：没有挂载点的「孤儿」挂载节点
+  // ★★★★ v28：**主干的实际横截面范围**
+  // ══════════════════════════════════════════════════════════
+  //
+  //   ★ 用途：支撑层挂载行要排在**主干下方**，
+  //     数据体挂载行要排在**主干上方**。
+  //
+  //   ★ 为什么不能用 `CROSS_START + maxSpan`：
+  //     `maxSpan` 是「所有带里最大的那条带的高度」，
+  //     而每条带是在总跨度里**居中**的 ——
+  //     实际的主干范围可能是 `[CROSS_START + (maxSpan - span)/2, ...]`。
+  //     直接用 `CROSS_START + maxSpan` 会把支撑行排得**太靠上**，
+  //     压在别的带的节点上 ❌
+  //
+  //   ★ 所以这里直接量**实际坐标** —— 主干节点的最上/最下边。
+  const trunkExtent = (() => {
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const [id, pos] of positions) {
+      const meta = metaById.get(id);
+      if (!meta || isMountLayer(meta.layer)) continue;
+      const size = direction === 'horizontal' ? heightOf(meta) : NODE_W;
+      const start = direction === 'horizontal' ? pos.y : pos.x;
+      lo = Math.min(lo, start);
+      hi = Math.max(hi, start + size);
+    }
+    if (!Number.isFinite(lo)) return { lo: CROSS_START, hi: CROSS_START };
+    return { lo, hi };
+  })();
+  /** 主干最下边 —— 支撑层挂载行的基准。 */
+  const trunkBottom = trunkExtent.hi;
+  /** 主干最上边 —— 数据体挂载行的基准。 */
+  const trunkTop = trunkExtent.lo;
+
+  // 鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲
+  // 鈽呪槄鈽?v28锛氭寕杞借妭鐐圭殑浣嶇疆 鈥斺€?**妯垏鎽嗗紑**
+  // 鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲
+  //
+  // 鈽?鐢ㄦ埛鍘熻瘽锛?
+  //   銆屾敮鎾戝眰銆佹暟鎹綋鍦ㄧ敾甯冧腑鏄剧ず鏄湪瀵瑰簲閾捐矾浣嶇疆妯垏鎽嗗紑锛?
+  //     涓嶆槸鍦ㄥ熀纭€灞傚悗闈紝鑰屾槸鍦ㄩ摼璺殑涓よ竟锛?
+  //     姣斿鏁版嵁浣撳湪涓婅竟锛屾敮鎾戝眰鍦ㄤ笅鏂广€?
+  //
+  // 鈽?v27 鍙婁箣鍓嶇殑瀹炵幇锛堜袱涓瘺鐥咃級锛?
+  //   鈶?鏁版嵁浣撹惤鍦ㄣ€屼笂娓?鈫?涓嬫父銆嶈繛绾夸腑鐐癸紝鍐嶆部妯埅闈?*寰€涓?*鍋?鈥斺€?
+  //      妯悜妯″紡涓嬪氨鏄€屽帇鍦ㄩ摼璺腑闂淬€嶏紝鐢氳嚦鎺夊埌涓嬩竴鏉″甫閲屻€?
+  //   鈶?鏀拺灞傝惤鍦ㄥ涓荤殑**鍙宠竟**锛堟í鍚戞ā寮忥級鈥斺€?
+  //      閭ｆ鏄€屼笅涓€鏉″甫銆嶇殑鏂瑰悜锛岀瓑浜庢妸鏀拺灞傛帓鍒颁簡鍩虹灞傚悗闈?鉂?
+  //
+  // 鈽?v28 鐨勫仛娉?鈥斺€?鎶婁袱涓煙鍒嗗埌涓诲共**涓や晶**锛?
+  //
+  //     妯悜妯″紡锛堟帹杩涙柟鍚?= x锛屾í鎴潰 = y锛?
+  //       路 鏁版嵁浣?鈫?涓诲共**涓婃柟**涓€琛岋紙y 璐熸柟鍚戯級
+  //       路 鏀拺灞?鈫?涓诲共**涓嬫柟**涓€琛岋紙y 姝ｆ柟鍚戯級
+  //
+  //     绾靛悜妯″紡锛堟帹杩涙柟鍚?= y锛屾í鎴潰 = x锛?
+  //       路 鏁版嵁浣?鈫?涓诲共**宸︿晶**涓€鍒楋紙x 璐熸柟鍚戯級
+  //       路 鏀拺灞?鈫?涓诲共**鍙充晶**涓€鍒楋紙x 姝ｆ柟鍚戯級
+  //
+  // 鈽?鎸傝浇鐨?*鎺ㄨ繘鏂瑰悜浣嶇疆**浠嶇劧瀵瑰簲銆岄摼璺殑鍝竴娈点€嶏細
+  //   路 鏁版嵁浣?鈫?銆屼笂娓?鈫?涓嬫父銆嶈繖娈电殑涓偣
+  //   路 鏀拺灞?鈫?瀹夸富鎵€鍦ㄧ殑浣嶇疆
+  //   涔熷氨鏄锛?*妯悜浣嶇疆 = 鎸傚湪鍝竴娈?*锛?*鎺掑竷鏂瑰悜 = 妯垏鍦ㄥ摢涓€渚?*銆?
+
+  /** 鎸傝浇椤?鈥斺€?璁板綍瀹冩寕鍦ㄥ摢锛堟帹杩涙柟鍚戝潗鏍囷級銆?*/
+  interface MountItem {
+    unitId: string;
+    /** 沿推进方向的位置（锚点）。 */
+    anchor: number;
+  }
+
+  const dataItems: MountItem[] = [];
+  const supportItems: MountItem[] = [];
+
+  /**
+   * ★ 节点的宽度 —— 用来算挂载锚点（中心点）。
+   *
+   * ★ `positions` 只存 `{x, y}`（渲染时要的最小信息），
+   *   所以宽度要另外查 —— 主干节点一律 `NODE_W`，挂载节点一律 `MOUNT_W`。
+   */
+  const widthOf = (id: string): number => {
+    const meta = metaById.get(id);
+    if (!meta) return NODE_W;
+    return isMountLayer(meta.layer) ? MOUNT_W : NODE_W;
+  };
+
+  /**
+   * ★★★★ v28：**类 id → 方法节点 id** 的解析。
+   *
+   * ★ 为什么需要：
+   *   方法级视图里，**节点**是方法级的（`X#toVOList`），
+   *   而**挂载点的 unitId** 是类级的（`X`）——
+   *   两者对不上，挂载就找不到对应的框。
+   *
+   * ★ 真实场景：
+   *   节点   `backend:java:AgentConversationConverter#toVOList`
+   *   挂载   `{ unitId: 'backend:java:AgentConversationConverter', ... }`
+   *
+   * ★ 规则：按 `类 id + '#'` 前缀找**唯一**匹配的方法节点。
+   *   找到多个就放弃（不猜）—— 宁可少一条线，也不能挂错。
+   */
+  const methodNodeOf = (classId: string): string | undefined => {
+    if (classId.includes('#')) return undefined; // 已经是方法 id
+    const prefix = `${classId}#`;
+    const hits = nodes.filter((n) => n.id.startsWith(prefix));
+    return hits.length === 1 ? hits[0]!.id : undefined;
+  };
+
+  /**
+   * ★ 挂载对象在**画布上的节点 id**。
+   *
+   * ★ 挂载的 `unitId` 可能是类 id，而节点是方法 id ——
+   *   这里统一解析成「画布上真实存在的那个 id」。
+   */
+  const mountNodeIdOf = (unitId: string): string =>
+    metaById.get(unitId) ? unitId : (methodNodeOf(unitId) ?? unitId);
+
+  /**
+   * ★★★ v28：把挂载的锚点**解析到主干节点**上。
+   *
+   * ★ 为什么需要这一步：
+   *   挂载的 `host` / `from` / `to` 有可能指向**另一个挂载节点**
+   *   （比如「数据体 → 支撑层的方法」这种链式引用）——
+   *   而挂载节点自己不在主干带里，它的 x 是**横切排出来的**，
+   *   拿它当锚点会把挂载推到很偏的地方（v27 的老毛病）。
+   *
+   * ★ 规则（按优先级）：
+   *   ① 指向的节点在主干带里 → 直接用它
+   *   ② 指向的节点是挂载节点 → 顺着它的 host/from/to **再找一层**主干节点
+   *   ③ 还是找不到 → 退到**边的另一端**：
+   *      「谁调用了它」或「它调用了谁」——
+   *      那个端点通常在主干上（真实工程里就是这样：
+   *      `PoolService` 调 `PoolConverter.toVO()`，
+   *      而 `PoolConverter` 自己的 host 就是它自己）。
+   *   ④ 再找不到 → undefined（走孤儿兜底）
+   */
+  const trunkAnchorOf = (
+    id: string | undefined,
+    seen: Set<string> = new Set(),
+  ): number | undefined => {
+    if (!id) return undefined;
+    // ★ 防环 —— 挂载可能指向自己（`PoolConverter` 的 host 就是它自己）
+    if (seen.has(id)) return undefined;
+    seen.add(id);
+
+    // ── 直接命中主干 ──
+    const meta = metaById.get(id);
+    const pos = positions.get(id);
+    if (meta && pos && !isMountLayer(meta.layer)) {
+      return pos.x + widthOf(id) / 2;
+    }
+
+    // ── ★ v28：类 id → 方法节点 id ──
+    //
+    //   方法级视图里，节点是方法级的（`X#toVOList`），
+    //   而挂载的 host/from/to 有时是类级的（`X`）——
+    //   直接查表查不到，得先换成方法节点 id。
+    if (!id.includes('#')) {
+      const methodNode = methodNodeOf(id);
+      if (methodNode) {
+        const m2 = metaById.get(methodNode);
+        const p2 = positions.get(methodNode);
+        if (m2 && p2 && !isMountLayer(m2.layer)) {
+          return p2.x + widthOf(methodNode) / 2;
+        }
+      }
+    }
+
+    // ── 指向挂载节点 → 顺着它再找一层主干 ──
+    const mount = mounts.find((m) => m.unitId === id);
+    if (mount) {
+      const viaHost = trunkAnchorOf(mount.host, seen);
+      if (viaHost !== undefined) return viaHost;
+      const viaFrom = trunkAnchorOf(mount.from, seen);
+      if (viaFrom !== undefined) return viaFrom;
+      const viaTo = trunkAnchorOf(mount.to, seen);
+      if (viaTo !== undefined) return viaTo;
+    }
+
+    // ── ★ v28：退到**边的另一端** ──
+    //
+    //   「谁调用了它」或「它调用了谁」——
+    //   那个端点通常在主干上。
+    //
+    //   ★ 真实场景：
+    //     `PoolService` ──调用──> `PoolConverter#toVO`
+    //     而 `PoolConverter` 的 mount host 恰恰是**它自己** ——
+    //     顺着 host/from/to 找不到主干，只能从边找。
+    for (const e of edges) {
+      const other = e.from === id ? e.to : e.to === id ? e.from : undefined;
+      if (!other) continue;
+      const otherMeta = metaById.get(other);
+      const otherPos = positions.get(other);
+      if (otherMeta && otherPos && !isMountLayer(otherMeta.layer)) {
+        return otherPos.x + widthOf(other) / 2;
+      }
+    }
+    return undefined;
+  };
+
+  // ── ① 数据体 —— 锚在「上游 → 下游」这段的中点 ──
+  for (const m of dataMounts) {
+    const aCenter = trunkAnchorOf(m.from);
+    const bCenter = trunkAnchorOf(m.to);
+    // ★ v28：只有 host 的数据体 —— 锚在宿主那一段
+    const hCenter = aCenter === undefined && bCenter === undefined ? trunkAnchorOf(m.host) : undefined;
+    if (aCenter === undefined && bCenter === undefined && hCenter === undefined) continue;
+    const anchor =
+      aCenter !== undefined && bCenter !== undefined
+        ? (aCenter + bCenter) / 2
+        : (aCenter ?? bCenter ?? hCenter)!;
+    // ★ v28：挂载对象可能只有类 id，而节点是方法 id —— 统一解析
+    dataItems.push({ unitId: mountNodeIdOf(m.unitId), anchor });
+  }
+
+  // ── ② 支撑层 —— 锚在宿主上 ──
+  for (const [hostId, list] of supportByHost) {
+    const anchor = trunkAnchorOf(hostId);
+    if (anchor === undefined) continue;
+    for (const m of list) {
+      // ★ v28：同上 —— 类 id → 方法节点 id
+      supportItems.push({ unitId: mountNodeIdOf(m.unitId), anchor });
+    }
+  }
+
+  const placeMounts = (
+    items: MountItem[],
+    side: '-' | '+',
+    base: number,
+  ): void => {
+    if (!items.length) return;
+    const byAnchor = new Map<string, MountItem[]>();
+    for (const it of items) {
+      const key = String(Math.round(it.anchor));
+      const arr = byAnchor.get(key) ?? [];
+      arr.push(it);
+      byAnchor.set(key, arr);
+    }
+    for (const group of byAnchor.values()) {
+      // ★★★★ v28：**按这一组里最高的挂载框留出空间** ★★★★
+      //
+      //   ★ 旧实现固定用 `MOUNT_H`（34px）——
+      //     但数据体框会**撑高**（有字段 / 有方法时可达 154px），
+      //     于是它会**压到主干上** ❌
+      //
+      //   ★ 现在：这一组最高的框有多高，上方/下方就留多远。
+      //
+      //   ★ 注意：横截面方向要用**对应方向的尺寸** ——
+      //     横向模式的横截面是 y（看高度），
+      //     纵向模式的横截面是 x（看宽度）。
+      const tallest = group.reduce((max, it) => {
+        const meta = metaById.get(it.unitId);
+        if (!meta) return Math.max(max, MOUNT_H);
+        return direction === 'horizontal'
+          ? Math.max(max, mountHeightOf(meta))
+          : Math.max(max, MOUNT_W);
+      }, MOUNT_H);
+
+      group.forEach((it, i) => {
+        const lateral = i * (MOUNT_W + MOUNT_ROW_GAP);
+        if (direction === 'horizontal') {
+          const y =
+            side === '-'
+              ? base - MOUNT_ROW_OFFSET - tallest
+              : base + MOUNT_ROW_OFFSET;
+          positions.set(it.unitId, { x: it.anchor - MOUNT_W / 2 + lateral, y });
+        } else {
+          const x =
+            side === '-'
+              ? base - MOUNT_ROW_OFFSET - MOUNT_W
+              : base + MOUNT_ROW_OFFSET;
+          positions.set(it.unitId, { x, y: it.anchor - MOUNT_H / 2 });
+        }
+      });
+    }
+  };
+
+  // ★ 数据体挂载行 —— 主干**上方**（基准是主干的实际最上边）
+  placeMounts(dataItems, '-', trunkTop);
+  // ★ 支撑层挂载行 —— 主干**下方**（基准是主干的实际最下边）
+  placeMounts(supportItems, '+', trunkBottom + MOUNT_ROW_OFFSET);
+
+  // ══════════════════════════════════════════════════════════
+  // ★★★ v28：没有挂载点的「孤儿」挂载节点
   // ══════════════════════════════════════════════════════════
   //
   //   ★ 数据体 / 支撑层里，有一部分**不属于任何挂载点**
   //     （比如它只是「被引用」，但没有构成流动或挂载关系）。
-  //     这些节点不能被丢掉 —— 得排在最后一条带里兜底。
+  //   ★ 还有一部分是**链路上的参与者**（比如 `PoolConverter#toVO`
+  //     —— 它被 `PoolService` 调用，但内核没有为它生成挂载记录）。
+  //
+  //   ★ v28 的处理：按**边**找它在主干上的位置 ——
+  //     「谁调用了它」/「它调用了谁」，
+  //     那一端通常在主干带里。
+  //     找到就挂在那一段（横切在上/下方），
+  //     找不到才排到末尾兜底。
   const orphans = mountNodes.filter((n) => !positions.has(n.id));
   if (orphans.length) {
-    // ★ 排在所有主干带之后
-    const tailOffset = offset;
-    const perRow = direction === 'horizontal' ? 1 : 0;
-    orphans.forEach((n, i) => {
-      if (direction === 'horizontal') {
-        positions.set(n.id, { x: tailOffset, y: CROSS_START + i * (MOUNT_H + 8) });
-      } else {
-        positions.set(n.id, { x: CROSS_START + i * (MOUNT_W + 12), y: tailOffset });
+    // ── 先按边找锚点 ──
+    const anchored: MountItem[] = [];
+    const unanchored: string[] = [];
+    for (const n of orphans) {
+      let anchor: number | undefined;
+      for (const e of edges) {
+        const other = e.from === n.id ? e.to : e.to === n.id ? e.from : undefined;
+        if (!other) continue;
+        const otherMeta = metaById.get(other);
+        const otherPos = positions.get(other);
+        if (otherMeta && otherPos && !isMountLayer(otherMeta.layer)) {
+          anchor = otherPos.x + widthOf(other) / 2;
+          break;
+        }
       }
-    });
-    void perRow;
+      if (anchor === undefined) unanchored.push(n.id);
+      else anchored.push({ unitId: n.id, anchor });
+    }
+
+    // ── 有锚点的 → 挂到对应那一段（横向模式下「上方」是数据体，撑住层次）──
+    //
+    //   ★ 支撑层 / 未分类统一排在**下方** ——
+    //     它们不是「层间流动的载体」，不该占用上方那条数据体行。
+    placeMounts(anchored, '+', trunkBottom + MOUNT_ROW_OFFSET);
+
+    // ── 真孤儿 → 排在末尾兜底 ──
+    if (unanchored.length) {
+      const tailOffset = offset;
+      const orphanBase = trunkBottom + MOUNT_ROW_OFFSET * 2;
+      unanchored.forEach((id, i) => {
+        if (direction === 'horizontal') {
+          positions.set(id, {
+            x: tailOffset + i * (MOUNT_W + MOUNT_ROW_GAP),
+            y: orphanBase,
+          });
+        } else {
+          positions.set(id, {
+            x: trunkBottom + MOUNT_ROW_OFFSET * 2,
+            y: tailOffset + i * (MOUNT_H + MOUNT_ROW_GAP),
+          });
+        }
+      });
+    }
   }
 
   // ══════════════════════════════════════════════════════════
@@ -612,37 +948,73 @@ export function layoutCanvas(
   //   ★ 这两类边**独立于**主干边 —— 它们表达的是
   //     「谁挂在哪」，不是「谁调用谁」。
   for (const m of mounts) {
-    if (m.domain === 'data' && m.from && m.to) {
-      if (!positions.has(m.from) || !positions.has(m.to)) continue;
-      if (!positions.has(m.unitId)) continue;
+    // ★★★ v28：数据体挂载**单边也要画** ★★★
+    //
+    //   ★ 旧实现要求 `m.from && m.to` 同时存在 ——
+    //     但真实数据里大量数据体只有一边：
+    //     `ApiResponse` 只挂在入口的返回值上（只有 `to`），
+    //     `PoolCreateRequest` 只挂在入参上（只有 `from`）。
+    //     少一边 → 整条挂载的线都消失 ❌
+    //
+    // ★ v28：挂载的 id 可能是**类 id**，而节点是**方法 id** ——
+    //   统一解析成画布上真实存在的 id。
+    const unitId = mountNodeIdOf(m.unitId);
+    const fromId = m.from ? mountNodeIdOf(m.from) : undefined;
+    const toId = m.to ? mountNodeIdOf(m.to) : undefined;
+    const hostId = m.host ? mountNodeIdOf(m.host) : undefined;
+
+    if (m.domain === 'data' && (fromId || toId || hostId)) {
+      if (!positions.has(unitId)) continue;
+
+      // ── 上游那一段（有 from 才有）──
+      if (fromId && positions.has(fromId)) {
+        outEdges.push({
+          from: fromId,
+          to: unitId,
+          kind: 'data',
+          via: m.via,
+          // ★★★ v12：标出「哪个方法把这个数据体带进来的」
+          //   —— `chat(AgentChatRequest)` → `AgentChatRequest`
+          method: m.fromMethod
+            ? { from: m.fromMethod, to: unitId }
+            : undefined,
+          label: m.fromMethod,
+        });
+      }
+
+      // ── 下游那一段（有 to 才有）──
+      if (toId && positions.has(toId)) {
+        outEdges.push({
+          from: unitId,
+          to: toId,
+          kind: 'data',
+          via: m.via,
+          // ★ 同理 —— 下游哪个方法消费了它
+          method: m.toMethod
+            ? { from: unitId, to: m.toMethod }
+            : undefined,
+          label: m.toMethod,
+        });
+      }
+
+      // ── 只有 host 的数据体（v28）──
+      //
+      //   「这个方法体里用到了它」—— 没有明确的上下游，
+      //   但有宿主 —— 连一条**宿主 → 数据体**的线。
+      if (!fromId && !toId && hostId && positions.has(hostId)) {
+        outEdges.push({
+          from: hostId,
+          to: unitId,
+          kind: 'data',
+          via: m.via,
+          label: m.hostMethod,
+        });
+      }
+    } else if (m.domain === 'support' && hostId) {
+      if (!positions.has(hostId) || !positions.has(unitId)) continue;
       outEdges.push({
-        from: m.from,
-        to: m.unitId,
-        kind: 'data',
-        via: m.via,
-        // ★★★ v12：标出「哪个方法把这个数据体带进来的」
-        //   —— `chat(AgentChatRequest)` → `AgentChatRequest`
-        method: m.fromMethod
-          ? { from: m.fromMethod, to: m.unitId }
-          : undefined,
-        label: m.fromMethod,
-      });
-      outEdges.push({
-        from: m.unitId,
-        to: m.to,
-        kind: 'data',
-        via: m.via,
-        // ★ 同理 —— 下游哪个方法消费了它
-        method: m.toMethod
-          ? { from: m.unitId, to: m.toMethod }
-          : undefined,
-        label: m.toMethod,
-      });
-    } else if (m.domain === 'support' && m.host) {
-      if (!positions.has(m.host) || !positions.has(m.unitId)) continue;
-      outEdges.push({
-        from: m.host,
-        to: m.unitId,
+        from: hostId,
+        to: unitId,
         kind: 'mount',
         via: m.via,
         // ★★★ v12：支撑层也要标出「宿主是哪个方法用它的」
@@ -770,11 +1142,23 @@ export function RelationCanvas({
   const bounds = useMemo(() => {
     let maxX = 0;
     let maxY = 0;
+    // ★ v28：数据体挂到主干**上方**，y 可能是负的 ——
+    //   所以这里也要跟踪**最小值**，否则画布会把它裁掉。
+    let minX = 0;
+    let minY = 0;
     for (const n of data.nodes) {
       maxX = Math.max(maxX, n.x + n.w);
       maxY = Math.max(maxY, n.y + n.h);
+      minX = Math.min(minX, n.x);
+      minY = Math.min(minY, n.y);
     }
-    return { w: maxX + 60, h: maxY + 60 };
+    return {
+      w: maxX - minX + 60,
+      h: maxY - minY + 60,
+      // ★ 内容左上角相对原点的偏移 —— 渲染时要把负坐标平移进来
+      minX,
+      minY,
+    };
   }, [data]);
 
   // ── 缩放（以光标为锚点）──
@@ -1073,7 +1457,12 @@ export function RelationCanvas({
         <div
           className="rc-stage"
           style={{
-            transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
+            // ★ v28：把内容整体平移进来 ——
+            //   数据体挂到主干上方时 y 可能是负的，
+            //   不平移的话会被画布裁掉。
+            transform: `translate(${offset.x - bounds.minX * scale}px, ${
+              offset.y - bounds.minY * scale
+            }px) scale(${scale})`,
           }}
         >
           {/* ── 边（先画，压在节点下面）── */}

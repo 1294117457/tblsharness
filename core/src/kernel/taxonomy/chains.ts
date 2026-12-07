@@ -817,6 +817,21 @@ function collectMounts(
   //   ★ 判据：
   //     from 的层序 < to 的层序（严格向下）
   //     且两者都**直接**引用这个数据体
+  //
+  //   ★★★★ v28：**单边挂载** ★★★★
+  //
+  //   ★ 真实数据里大量数据体**只有一边**：
+  //     · 入参 DTO —— 入口把它交给功能层，但功能层**不再往下传**
+  //       （`PoolCreateRequest` 就是这样：Service 收到就建 PO，不再往下带 DTO）
+  //     · 返回包装 —— `ApiResponse<T>` 只在**出口**出现
+  //
+  //   ★ 旧实现：`if (!toId) continue` —— 找不到下游就**整条丢掉**。
+  //     而节点还在（类级 BFS 按 links 拉进来的）——
+  //     于是画布上出现「有框、无线、不知道挂哪」的孤儿 ❌
+  //     孤儿兜底会把它们甩到画布**最尾巴**，跟链路完全脱节。
+  //
+  //   ★ 现在：找不到下游 → 发**单边**挂载（`from` 有、`to` 空），
+  //     画布把它横切挂在 `from` 所在那一段的上方 ✅
   for (const unitId of chainUnitIds) {
     const fromId = canonicalOf.get(unitId) ?? unitId;
     const fromUnit = unitById.get(fromId);
@@ -837,16 +852,29 @@ function collectMounts(
         unitById,
         fromLayer,
       );
-      if (!toId) continue;
 
-      const key = `data:${fromId}:${toId}:${data.id}`;
+      // ★ v28：找不到下游 → 单边挂载（只挂在上游那一段）
+      //
+      //   ★ 判据「这层是不是最靠上的引用者」——
+      //     同一个 DTO 可能被多层引用（比如入口 + 功能层都引它），
+      //     那就只让**最靠上**的那层当 from，
+      //     否则会重复出好几条单边挂载。
+      const key = toId
+        ? `data:${fromId}:${toId}:${data.id}`
+        : `data:solo:${fromId}:${data.id}`;
       if (seen.has(key)) continue;
+
+      // ★ 单边时 —— 只有「它是最靠上的引用者」才发这一条
+      if (!toId && !isTopmostToucher(data.id, chainUnitIds, canonicalOf, unitById, fromId)) {
+        continue;
+      }
       seen.add(key);
 
       mounts.push({
         unitId: data.id,
         domain: 'data',
         from: fromId,
+        // ★ 单边挂载 —— `to` 留空，画布会画单边线
         to: toId,
         kind: data.kind,
         via: link.via,
@@ -856,6 +884,45 @@ function collectMounts(
   }
 
   return mounts;
+}
+
+/**
+ * ★★★★ v28：这个数据体是不是**最靠上**的引用者。
+ *
+ * ★ 用途：
+ *   单边挂载时，多个层可能都引用同一个 DTO
+ *   （入口层把它当入参，功能层也 import 它）。
+ *   只让最靠上的那层发单边挂载 —— 否则同一个框会挂好几次。
+ *
+ * ★ 判据：链路上**没有**层序比它更靠上、且也引用它的节点。
+ */
+function isTopmostToucher(
+  dataId: string,
+  chainUnitIds: Set<string>,
+  canonicalOf: Map<string, string>,
+  unitById: Map<string, CodeUnit>,
+  selfId: string,
+): boolean {
+  const self = unitById.get(selfId);
+  if (!self) return true;
+  const selfRank = layerRankOf(self);
+  if (selfRank < 0) return true;
+
+  for (const unitId of chainUnitIds) {
+    const canonical = canonicalOf.get(unitId) ?? unitId;
+    if (canonical === selfId) continue;
+    const target = unitById.get(canonical);
+    if (!target) continue;
+    const rank = layerRankOf(target);
+    if (rank < 0) continue;
+    // ★ 必须比 self 更靠上
+    if (rank >= selfRank) continue;
+    const outs = OUT_EDGES.get(unitId) ?? [];
+    if (!outs.some((o) => o.unit.id === dataId)) continue;
+    // ★ 找到了更靠上的引用者 —— self 不是最靠上的
+    return false;
+  }
+  return true;
 }
 
 /**

@@ -3523,12 +3523,15 @@ button.cb-group-head:hover { background: var(--panel2); }
 /* ? v10???? ?? ????? + ????????????? */
 .rc-node.rc-layer-support { border-left: 3px dashed #b9a6ff; }
 .rc-node.rc-layer-table { border-left: 3px solid #f5b942; }
+/* v28: unclassified - dashed gray, visually "unknown" */
+.rc-node.rc-layer-unclassified { border-left: 3px dotted #8b93a7; }
 
 /* ??? v10????? ???????????????
    ? ???? / ???? ???? ?? ??????
    ? ???? ?? ??? ??????????? */
 .rc-node.rc-layer-data,
-.rc-node.rc-layer-support {
+.rc-node.rc-layer-support,
+.rc-node.rc-layer-unclassified {
   display: flex;
   align-items: center;
   gap: 5px;
@@ -3547,15 +3550,23 @@ button.cb-group-head:hover { background: var(--panel2); }
   border-color: rgba(185, 166, 255, .35);
   background: rgba(185, 166, 255, .07);
 }
+/* v28: unclassified - gray dotted, reads as "not yet known" */
+.rc-node.rc-layer-unclassified {
+  border-style: dotted;
+  border-color: rgba(139, 147, 167, .45);
+  background: rgba(139, 147, 167, .08);
+}
 .rc-node.rc-layer-data .rc-node-label,
-.rc-node.rc-layer-support .rc-node-label {
+.rc-node.rc-layer-support .rc-node-label,
+.rc-node.rc-layer-unclassified .rc-node-label {
   font-size: 10.5px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .rc-node.rc-layer-data .rc-node-sub,
-.rc-node.rc-layer-support .rc-node-sub {
+.rc-node.rc-layer-support .rc-node-sub,
+.rc-node.rc-layer-unclassified .rc-node-sub {
   display: none;
 }
 

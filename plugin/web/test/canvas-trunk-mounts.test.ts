@@ -58,6 +58,18 @@ function center(n: { x: number; y: number; w: number; h: number }): {
   return { x: n.x + n.w / 2, y: n.y + n.h / 2 };
 }
 
+/** ★ v28：取某一层所有节点的 x 区间（band 的左右边界）。 */
+function bandOf(
+  data: { nodes: { layer: string; x: number; w: number }[] },
+  layer: string,
+): { left: number; right: number } {
+  const g = data.nodes.filter((n) => n.layer === layer);
+  return {
+    left: Math.min(...g.map((n) => n.x)),
+    right: Math.max(...g.map((n) => n.x + n.w)),
+  };
+}
+
 // ══════════════════════════════════════════════════════════
 // 测试
 // ══════════════════════════════════════════════════════════
@@ -94,7 +106,7 @@ describe('layoutCanvas —— 主干 + 挂载', () => {
     expect(po.x).toBeLessThan(to.x);
   });
 
-  it('支撑层落在宿主节点**旁边**（不占主干带）', () => {
+  it('支撑层落在主干**下方**（横切摆开，不占主干带）', () => {
     const mounts: CanvasMount[] = [
       { unitId: 'conv', domain: 'support', host: 'f', via: '引用' },
     ];
@@ -108,8 +120,8 @@ describe('layoutCanvas —— 主干 + 挂载', () => {
     const host = byId.get('f')!;
     const conv = byId.get('conv')!;
 
-    // ★ 支撑节点在宿主的**右侧**（横向模式）
-    expect(conv.x).toBeGreaterThan(host.x + host.w);
+    // ★ v28：支撑层在主干的**下方**（y 更大），而不是右侧
+    expect(conv.y).toBeGreaterThan(host.y + host.h);
   });
 
   it('支撑挂载不会压到下一条主干带', () => {
@@ -126,8 +138,10 @@ describe('layoutCanvas —— 主干 + 挂载', () => {
     const conv = byId.get('conv')!;
     const next = byId.get('b')!;
 
-    // ★ 支撑节点的右边界不能越过下一条带的左边界
-    expect(conv.x + conv.w).toBeLessThanOrEqual(next.x);
+    // ★ v28：支撑层横切在主干**下方** → 不再往 x 方向侵占下一条带
+    expect(conv.x + conv.w).toBeLessThanOrEqual(next.x + next.w);
+    // ★ 并且它和宿主**不重叠**（y 方向完全分开）
+    expect(conv.y).toBeGreaterThanOrEqual(next.y + next.h);
   });
 
   it('同宿主的多个支撑挂载**错开**，不叠在一起', () => {
@@ -177,7 +191,7 @@ describe('layoutCanvas —— 主干 + 挂载', () => {
     expect(data.nodes.find((n) => n.id === 'po')).toBeDefined();
   });
 
-  it('纵向模式下支撑层落在宿主**下方**', () => {
+  it('纵向模式下支撑层落在主干**右侧**（横切摆开）', () => {
     const mounts: CanvasMount[] = [
       { unitId: 'conv', domain: 'support', host: 'f', via: '引用' },
     ];
@@ -190,7 +204,9 @@ describe('layoutCanvas —— 主干 + 挂载', () => {
     const byId = new Map(data.nodes.map((n) => [n.id, n]));
     const host = byId.get('f')!;
     const conv = byId.get('conv')!;
-    expect(conv.y).toBeGreaterThan(host.y + host.h);
+    // ★ v28：纵向模式下「横截面」是 x ——
+    //   支撑层横切在主干的**右侧**（x 更大）
+    expect(conv.x).toBeGreaterThan(host.x + host.w);
   });
 
   it('主干节点尺寸不变，挂载节点更小', () => {
@@ -202,10 +218,268 @@ describe('layoutCanvas —— 主干 + 挂载', () => {
       [],
       'horizontal',
       mounts,
-    );
-    const byId = new Map(data.nodes.map((n) => [n.id, n]));
+    );    const byId = new Map(data.nodes.map((n) => [n.id, n]));
     expect(byId.get('f')!.w).toBe(NODE_W);
     expect(byId.get('conv')!.w).toBeLessThan(NODE_W);
     expect(byId.get('conv')!.h).toBeLessThan(NODE_H);
+  });
+});
+
+// ══════════════════════════════════════════════════════════
+// ★★★ v28：三层等距 + 挂载横切摆开
+// ══════════════════════════════════════════════════════════
+//
+// ★ 用户原话：
+//   「入口层、功能层、基础层要有相同间距，且间距大小要合适」
+//   「支撑层、数据体在画布中显示是在对应链路位置横切摆开，
+//     不是在基础层后面，而是在链路的两边，
+//     比如数据体在上边，支撑层在下方」
+//
+// ★ 这两条是**视觉契约** —— 破了就读不出结构。
+
+describe('★ v28 —— 三层等距', () => {
+  it('★ 入口 → 功能 → 基础 的间距**完全相同**', () => {
+    const data = layoutCanvas(
+      [trunk('e', 'entry'), trunk('f', 'function'), trunk('b', 'foundation')],
+      [],
+      'horizontal',
+    );
+    const e = bandOf(data, 'entry');
+    const f = bandOf(data, 'function');
+    const b = bandOf(data, 'foundation');
+
+    expect(f.left - e.right).toBe(b.left - f.right);
+  });
+
+  it('★ 有支撑挂载时，间距**仍然相同**（挂载不再撑宽带）', () => {
+    // ★ 这正是 v27 的 bug ——
+    //   旧实现 `offset += NODE_W + laneWidth + BAND_GAP`
+    //   → 有支撑挂载的那条带更宽 → 三层间距不等。
+    const mounts: CanvasMount[] = [
+      { unitId: 'conv', domain: 'support', host: 'f', via: '引用' },
+    ];
+    const data = layoutCanvas(
+      [
+        trunk('e', 'entry'),
+        trunk('f', 'function'),
+        trunk('b', 'foundation'),
+        mount('conv', 'support'),
+      ],
+      [],
+      'horizontal',
+      mounts,
+    );
+    const e = bandOf(data, 'entry');
+    const f = bandOf(data, 'function');
+    const b = bandOf(data, 'foundation');
+
+    expect(f.left - e.right).toBe(b.left - f.right);
+  });
+
+  it('★ 间距是**正数**且不小于 40px（不是挤在一起）', () => {
+    const data = layoutCanvas(
+      [trunk('e', 'entry'), trunk('f', 'function'), trunk('b', 'foundation')],
+      [],
+      'horizontal',
+    );
+    const e = bandOf(data, 'entry');
+    const f = bandOf(data, 'function');
+    const b = bandOf(data, 'foundation');
+    expect(f.left - e.right).toBeGreaterThanOrEqual(40);
+    expect(b.left - f.right).toBeGreaterThanOrEqual(40);
+  });
+});
+
+describe('★ v28 —— 挂载横切摆开', () => {
+  it('★ 数据体在主干**上方**（横向模式）', () => {
+    const mounts: CanvasMount[] = [
+      { unitId: 'po', domain: 'data', from: 'f', to: 'b', via: '返回' },
+    ];
+    const data = layoutCanvas(
+      [
+        trunk('e', 'entry'),
+        trunk('f', 'function'),
+        trunk('b', 'foundation'),
+        mount('po', 'data'),
+      ],
+      [],
+      'horizontal',
+      mounts,
+    );
+    const byId = new Map(data.nodes.map((n) => [n.id, n]));
+    const po = byId.get('po')!;
+    const trunkTop = Math.min(
+      ...data.nodes
+        .filter((n) => n.layer !== 'data' && n.layer !== 'support')
+        .map((n) => n.y),
+    );
+
+    // ★ 数据体的下边界在主干上边界**之上**
+    expect(po.y + po.h).toBeLessThanOrEqual(trunkTop);
+  });
+
+  it('★ 支撑层在主干**下方**（横向模式）', () => {
+    const mounts: CanvasMount[] = [
+      { unitId: 'conv', domain: 'support', host: 'f', via: '引用' },
+    ];
+    const data = layoutCanvas(
+      [
+        trunk('e', 'entry'),
+        trunk('f', 'function'),
+        trunk('b', 'foundation'),
+        mount('conv', 'support'),
+      ],
+      [],
+      'horizontal',
+      mounts,
+    );
+    const byId = new Map(data.nodes.map((n) => [n.id, n]));
+    const conv = byId.get('conv')!;
+    const trunkBottom = Math.max(
+      ...data.nodes
+        .filter((n) => n.layer !== 'data' && n.layer !== 'support')
+        .map((n) => n.y + n.h),
+    );
+
+    // ★ 支撑层的上边界在主干下边界**之下**
+    expect(conv.y).toBeGreaterThanOrEqual(trunkBottom);
+  });
+
+  it('★ 挂载的横向位置仍对应「链路的哪一段」', () => {
+    const mounts: CanvasMount[] = [
+      { unitId: 'po', domain: 'data', from: 'f', to: 'b', via: '返回' },
+    ];
+    const data = layoutCanvas(
+      [
+        trunk('e', 'entry'),
+        trunk('f', 'function'),
+        trunk('b', 'foundation'),
+        mount('po', 'data'),
+      ],
+      [],
+      'horizontal',
+      mounts,
+    );
+    const byId = new Map(data.nodes.map((n) => [n.id, n]));
+    const po = center(byId.get('po')!);
+    const f = center(byId.get('f')!);
+    const b = center(byId.get('b')!);
+
+    // ★ 横向位置在「上游 → 下游」之间
+    expect(po.x).toBeGreaterThan(f.x);
+    expect(po.x).toBeLessThan(b.x);
+  });
+
+  it('★ 纵向模式下：数据体在左侧、支撑层在右侧', () => {
+    const mounts: CanvasMount[] = [
+      { unitId: 'po', domain: 'data', from: 'f', to: 'b', via: '返回' },
+      { unitId: 'conv', domain: 'support', host: 'f', via: '引用' },
+    ];
+    const data = layoutCanvas(
+      [
+        trunk('f', 'function'),
+        trunk('b', 'foundation'),
+        mount('po', 'data'),
+        mount('conv', 'support'),
+      ],
+      [],
+      'vertical',
+      mounts,
+    );
+    const byId = new Map(data.nodes.map((n) => [n.id, n]));
+    const po = byId.get('po')!;
+    const conv = byId.get('conv')!;
+    const f = byId.get('f')!;
+
+    expect(po.x + po.w).toBeLessThanOrEqual(f.x);
+    expect(conv.x).toBeGreaterThanOrEqual(f.x + f.w);
+  });
+
+  it('★ 挂载**不侵占**主干带的推进方向空间', () => {
+    const mounts: CanvasMount[] = [
+      { unitId: 'conv', domain: 'support', host: 'f', via: '引用' },
+    ];
+    const data = layoutCanvas(
+      [
+        trunk('e', 'entry'),
+        trunk('f', 'function'),
+        trunk('b', 'foundation'),
+        mount('conv', 'support'),
+      ],
+      [],
+      'horizontal',
+      mounts,
+    );
+    const byId = new Map(data.nodes.map((n) => [n.id, n]));
+    const conv = byId.get('conv')!;
+    const foundation = bandOf(data, 'foundation');
+
+    // ★ 支撑层的**左边界**不越过基础层的右边界 ——
+    //   即它没有排到「基础层后面」。
+    expect(conv.x).toBeLessThan(foundation.right);
+  });
+
+  it('★ 单边挂载（只有 from 或只有 to）也要能定位', () => {
+    // ★ 真实场景：`ApiResponse` 只挂在入口的返回值上（只有 `to`）
+    const mounts: CanvasMount[] = [
+      { unitId: 'resp', domain: 'data', to: 'e', via: '返回 ApiResponse' },
+    ];
+    const data = layoutCanvas(
+      [
+        trunk('e', 'entry'),
+        trunk('f', 'function'),
+        trunk('b', 'foundation'),
+        mount('resp', 'data'),
+      ],
+      [],
+      'horizontal',
+      mounts,
+    );
+    const byId = new Map(data.nodes.map((n) => [n.id, n]));
+    const resp = byId.get('resp')!;
+    const entry = byId.get('e')!;
+
+    // ★ 单边挂载也要定位到对应那一段
+    expect(resp).toBeDefined();
+    expect(Math.abs(resp.x + resp.w / 2 - (entry.x + entry.w / 2))).toBeLessThan(2);
+  });
+
+  it('★ 单边挂载也要画出连线', () => {
+    const mounts: CanvasMount[] = [
+      { unitId: 'resp', domain: 'data', to: 'e', via: '返回 ApiResponse' },
+    ];
+    const data = layoutCanvas(
+      [trunk('e', 'entry'), mount('resp', 'data')],
+      [],
+      'horizontal',
+      mounts,
+    );
+    const keys = new Set(data.edges.map((e) => `${e.from}->${e.to}:${e.kind}`));
+    // ★ 只有 `to` 也有「数据体 → 下游」这一段
+    expect(keys.has('resp->e:data')).toBe(true);
+  });
+
+  it('★ 指向挂载节点的挂载，会顺到主干上定位', () => {
+    // ★ 真实场景：`PoolConverter` 的 host 是它自己
+    //   （`PoolConverter#toVO` 既是支撑层节点，也是自己的宿主）
+    const mounts: CanvasMount[] = [
+      { unitId: 'conv', domain: 'support', host: 'conv', via: '引用' },
+    ];
+    const data = layoutCanvas(
+      [
+        trunk('f', 'function'),
+        trunk('b', 'foundation'),
+        mount('conv', 'support'),
+      ],
+      [{ from: 'f', to: 'conv', kind: 'code' }],
+      'horizontal',
+      mounts,
+    );
+    const byId = new Map(data.nodes.map((n) => [n.id, n]));
+    const conv = byId.get('conv')!;
+    const f = byId.get('f')!;
+
+    // ★ 它挂到调用它的那个主干节点所在的位置
+    expect(Math.abs(conv.x + conv.w / 2 - (f.x + f.w / 2))).toBeLessThan(2);
   });
 });

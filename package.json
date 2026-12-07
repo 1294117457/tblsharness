@@ -5,24 +5,19 @@
   "type": "module",
   "description": "Codial —— 让开发者和 AI Agent 共用同一份工程事实的驱动工具",
   "workspaces": [
-    "sdk",
     "core",
-    "launcher",
     "plugin/*"
   ],
   "scripts": {
-    "build": "npm run build -w @dustporridge/codial-sdk && npm run build -w @dustporridge/codial-core && npm run build -w @dustporridge/codial-launcher && npm run build -w @dustporridge/codial-plugin-web",
-    "build:sdk": "npm run build -w @dustporridge/codial-sdk",
+    "build": "npm run build -w @dustporridge/codial-core && npm run build -w @dustporridge/codial",
     "build:core": "npm run build -w @dustporridge/codial-core",
-    "build:launcher": "npm run build -w @dustporridge/codial-launcher",
-    "build:web": "npm run build -w @dustporridge/codial-plugin-web",
-    "dev": "npm run dev --workspace @dustporridge/codial-launcher --",
-    "start": "npm run start --workspace @dustporridge/codial-launcher --",
-    "list": "npm run list --workspace @dustporridge/codial-launcher --",
-    "test": "npm run test -w @dustporridge/codial-core && npm run test -w @dustporridge/codial-launcher && npm run test -w @dustporridge/codial-plugin-web",
-    "typecheck": "npm run typecheck -w @dustporridge/codial-sdk && npm run typecheck -w @dustporridge/codial-core && npm run typecheck -w @dustporridge/codial-launcher && npm run typecheck -w @dustporridge/codial-plugin-web",
+    "build:web": "npm run build -w @dustporridge/codial",
+    "dev": "npm run dev --workspace @dustporridge/codial-core -- dev",
+    "start": "npm run start --workspace @dustporridge/codial-core --",
+    "test": "npm run test -w @dustporridge/codial-core && npm run test -w @dustporridge/codial",
+    "typecheck": "npm run typecheck -w @dustporridge/codial-core && npm run typecheck -w @dustporridge/codial",
     "typecheck:test": "npm run typecheck:test -w @dustporridge/codial-core",
-    "clean": "node -e \"for (const p of ['sdk','core','launcher','plugin/web']) require('fs').rmSync(p+'/dist',{recursive:true,force:true})\""
+    "clean": "node -e \"for (const p of ['core','plugin/web']) require('fs').rmSync(p+'/dist',{recursive:true,force:true})\""
   },
   "engines": {
     "node": ">=18"

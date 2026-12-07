@@ -37,7 +37,9 @@ function help(): void {
   ② HTTP       codial serve  +  import { CodialClient } from '@dustporridge/codial-core/http/client'
   ③ MCP        codial mcp    +  IDE 里直接给 Agent 用（stdio）
 
-  ★ 所有客户端（Web / IDE 插件 / Electron）统一走 ② HTTP。
+    ★ 所有客户端（Web / IDE 插件 / Electron）统一走 ② HTTP。
+    ★ 内核**不认识**任何客户端 —— 每个客户端产物自带一份内核副本，
+      由它的 bin 注入 --static 指向自己的界面产物。
 
 工作区：
   codial workspace list                  列出所有工作区

@@ -2,11 +2,19 @@
 
 本 MVP 包含：
 
-- `@dustporridge/codial-core`：**工作区内核**（扫描、事实层、边图、上下文包）+ **三种暴露方式**
-  - `@dustporridge/codial-core/http` —— HTTP 服务端
-  - `@dustporridge/codial-core/http/client` —— **客户端 SDK**（零 Node 依赖，所有客户端通用）
-  - `@dustporridge/codial-core/http/contract` —— **协议契约**（客户端与服务端之间唯一的类型真相源）
-- `@dustporridge/codial-plugin-web`：浏览器查看端（工作区/工程/模块/绑定/漂移/交互矩阵）
+- `core/`：**工作区内核**（扫描、事实层、边图、上下文包）+ **三种暴露方式**
+  - `core/src/expose/http/index.ts` —— HTTP 服务端
+  - `core/src/expose/http/client.ts` —— **客户端 SDK**（零 Node 依赖，所有客户端通用）
+  - `core/src/expose/http/contract.ts` —— **协议契约**（客户端与服务端之间唯一的类型真相源）
+- `plugin/web/`：浏览器查看端（工作区/工程/模块/绑定/漂移/交互矩阵）
+
+## 发布形态：只有一个 npm 包
+
+`@dustporridge/codial` —— 内核与 Web 客户端**打包在一起**（内核被内联进产物）：
+
+- 用户装一个包就能跑，不需要额外装内核
+- 客户端与内核版本天然一致（同一份产物）
+- 每个客户端可以有自己的发布物（Web 包 / Codex 插件 / …），内核改动要重新发各客户端产物
 
 ## 架构：一个内核，一个出口
 

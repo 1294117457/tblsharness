@@ -1,31 +1,47 @@
 {
-  "name": "@dustporridge/codial-plugin-web",
+  "name": "@dustporridge/codial",
   "version": "0.1.0",
   "type": "module",
-  "description": "Codial Web 查看端 —— 通过浏览器查看工程现状",
+  "description": "Codial —— 让开发者和 AI Agent 共用同一份工程事实：扫描工程、生成事实、查看关联图",
   "license": "MIT",
-  "codial": {
-    "client": "web",
-    "title": "Web 查看端",
-    "description": "浏览器里查看工程现状 —— 事实、链路、关系、分类",
-    "dev": {
-      "command": "npm",
-      "args": [
-        "run",
-        "dev"
-      ],
-      "cwd": ".",
-      "url": "http://127.0.0.1:5199",
-      "port": 5199
+  "bin": {
+    "codial": "./bin/codial.js"
+  },
+  "main": "./dist/core/index.js",
+  "module": "./dist/core/index.js",
+  "types": "./dist/core/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/core/index.d.ts",
+      "import": "./dist/core/index.js"
     },
-    "prod": {
-      "staticDir": "dist"
-    }
+    "./http/client": {
+      "types": "./dist/core/expose/http/client.d.ts",
+      "import": "./dist/http/client.js"
+    },
+    "./http/contract": {
+      "types": "./dist/core/expose/http/contract.d.ts",
+      "import": "./dist/http/contract.js"
+    },
+    "./package.json": "./package.json"
   },
   "files": [
+    "bin",
     "dist",
     "README.md",
     "LICENSE"
+  ],
+  "keywords": [
+    "code-intelligence",
+    "context-engineering",
+    "mcp",
+    "model-context-protocol",
+    "architecture",
+    "call-graph",
+    "codebase",
+    "developer-tools",
+    "java",
+    "agent"
   ],
   "repository": {
     "type": "git",
@@ -39,21 +55,25 @@
     "access": "public"
   },
   "scripts": {
-    "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "dev": "node dev.mjs",
+    "build": "node build.mjs",
+    "build:prod": "node build.mjs --prod",
+    "prepack": "node build.mjs --prod",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
-    "@dustporridge/codial-sdk": "^0.1.0",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "fast-glob": "^3.3.3",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^4.7.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "typescript": "^5.9.3",
     "vite": "^6.4.1",
     "vitest": "^3.2.7"

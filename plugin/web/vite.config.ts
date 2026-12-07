@@ -1,12 +1,34 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
+/**
+ * Web 端构建配置。
+ *
+ * ★ Web 消费的是 **core 的构建产物**，通过包导出映射解析：
+ *   @dustporridge/codial-core/http/client   →  core/dist/http/client.js
+ *     （browser 构建，零 Node 依赖）
+ *   @dustporridge/codial-core/http/contract →  core/dist/http/contract.js
+ *     （协议契约）
+ *
+ * ★ 为什么走包名而不是相对路径：
+ *   产物的实际路径由 core 的 package.json `exports` 决定（.js 和 .d.ts
+ *   分别落在不同目录）。走包名让 TS 和 Vite 用同一套解析规则，
+ *   路径只有一处真相 —— 改 core 的输出布局时，Web 侧不用动。
+ *
+ * ★ 构建顺序由 plugin/web/build.mjs 保证（它会先确保 core 已构建）。
+ */
 export default defineConfig({
   root: '.',
+  // ★ 必须相对路径 —— 内核可能把 Web 托管在任意子路径下（反代 / 子目录部署）。
   base: './',
   plugins: [react()],
   build: {
-    outDir: 'dist',
+    // ★ 输出到 dist/web/ —— 与 core 的产物并列，互不覆盖。
+    //   最终布局：
+    //     dist/core/…   内核
+    //     dist/http/…   内核的 browser 产物（客户端 SDK + 契约）
+    //     dist/web/…   本包的 Web 界面
+    outDir: 'dist/web',
     emptyOutDir: true,
   },
   server: {

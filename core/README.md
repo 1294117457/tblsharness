@@ -67,8 +67,10 @@ const status = await client.status();
 
 > 客户端 SDK 用 `platform: 'browser'` 构建 —— 一旦有人往客户端里 import `fs`/`path`，构建直接失败。这是「客户端零 Node 依赖」的硬防线。
 >
-> 客户端实现住在 [`@dustporridge/codial-sdk`](../sdk) 里（协议契约也住那儿），
-> 本包只是转出 —— 所以客户端和内核**永远不会各走各的**。
+> 客户端实现住在 [`src/expose/http/client.ts`](./src/expose/http/client.ts) 里（协议契约也住那儿，
+> 在 [`contract.ts`](./src/expose/http/contract.ts)）—— 所以客户端和内核**永远不会各走各的**。
+> 这两个文件会被单独构建成 browser 产物（`dist/http/client.js` / `dist/http/contract.js`），
+> 客户端（Web / IDE 插件 / Electron）消费的就是这份产物。
 
 ### ③ MCP Server —— 给 IDE 里的 Agent
 

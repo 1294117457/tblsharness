@@ -72,21 +72,22 @@
 
 ```
 ┌──────────────────────────────────────────────────────────┐
-│  客户端层                                                   │
+│  客户端产物层（各自独立打包，自带内核副本）                  │
 │                                                          │
 │   plugin/web      Web 画布（React + Vite）                  │
+│                   → npm: @dustporridge/codial               │
 │   codial-cursor  Cursor / VSCode 插件                     │
 └──────────────────────────┬───────────────────────────────┘
                            │ HTTP /api/*
 ┌──────────────────────────▼───────────────────────────────┐
-│  接入层  @dustporridge/codial-core/expose                             │
+│  接入层  core/src/expose                                  │
 │                                                          │
 │   http/      Server + Client + 契约（唯一跨进程边界）        │
 │   cli/       命令行入口                                    │
 │   mcp/       MCP Server（stdio，供 IDE Agent 调用）          │
 └──────────────────────────┬───────────────────────────────┘
 ┌──────────────────────────▼───────────────────────────────┐
-│  内核层  @dustporridge/codial-core/kernel                              │
+│  内核层  core/src/kernel                                  │
 │                                                          │
 │   scan/       多语言适配器 + 符号表 + 关系抽取                │
 │   taxonomy/   角色分类、硬规则、领域划分                     │
@@ -94,23 +95,39 @@
 │   views/      分层图、关系图、上下文、漂移检查                │
 │   connection/ 数据库连接配置与脱敏                          │
 └──────────────────────────────────────────────────────────┘
-┌──────────────────────────────────────────────────────────┐
-│  SDK 层  @dustporridge/codial-sdk   类型契约 + 客户端封装                │
-└──────────────────────────────────────────────────────────┘
 ```
+
+**关键点：内核不认识任何客户端。**
+
+每个客户端在打包时**消费内核的构建产物**（`core/dist/`），并把它**内联进自己的发布物**：
+
+```
+core/dist/  →  plugin/web/dist/core/     （内核副本）
+core/dist/http/  →  plugin/web/dist/http/ （browser 产物：客户端 SDK + 契约）
+vite 产物  →  plugin/web/dist/web/       （Web 界面）
+```
+
+于是：
+
+- 用户装**一个** npm 包就能跑，不需要额外装内核
+- 客户端与内核**版本天然一致**（同一份产物，不会错配）
+- 内核**不需要**单独发 npm
+- 每个客户端可以有自己的产品形态（Web 包 / Codex 插件 / …），互不影响
 
 ### 目录结构
 
 | 路径 | 说明 |
 | :-- | :-- |
-| `sdk/` | 对外类型契约与客户端封装，客户端只依赖它，不依赖内核实现 |
-| `core/` | 内核：扫描、分类、存储、视图、接入层 |
+| `core/` | 内核：扫描、分类、存储、视图、接入层（**唯一的构建产物源**） |
 | `core/src/kernel/scan/` | 各语言适配器（`java.ts`、`python.ts`、`vue.ts`、`react.ts`、`mybatis.ts`） |
 | `core/src/kernel/taxonomy/` | 角色分类与硬规则裁决 |
 | `core/src/kernel/views/` | 关系图、分层、上下文生成 |
-| `core/src/expose/` | HTTP / CLI / MCP 接入层 |
-| `launcher/` | 客户端启动器，统一拉起内核与插件 |
-| `plugin/web/` | Web 画布前端 |
+| `core/src/expose/http/` | HTTP 服务端 + 客户端 SDK + 协议契约 |
+| `core/src/expose/cli/` | 命令行入口 |
+| `core/src/expose/mcp/` | MCP Server |
+| `plugin/web/` | Web 画布前端（**打包入口**，npm 发布物在这里） |
+| `plugin/web/build.mjs` | 打包编排：core 构建 → vite 构建 → 组合产物 |
+| `plugin/web/dev.mjs` | 开发编排：core 构建 → 内核 + vite + core 监听重建 |
 
 ---
 
@@ -129,6 +146,13 @@ npm install
 ```
 
 这是一个 npm workspaces monorepo，`npm install` 会一次性安装全部子包依赖。
+
+也可以直接从 npm 装（发布后）：
+
+```bash
+npm i -g @dustporridge/codial
+codial --help
+```
 
 ---
 
@@ -154,15 +178,21 @@ npm run dev -- scan
 ### 3. 起服务，打开画布
 
 ```bash
-# 终端 A：内核 + API
-npm run dev -- serve --root /path/to/your/project
-
-# 终端 B：Web 画布（Vite 开发服务器）
-cd plugin/web
+cd codial/plugin/web
 npm run dev
 ```
 
-浏览器打开 Vite 输出的地址即可看到关系画布。
+这一条命令就够了：内核（API）+ Vite（前端热更新）一起起。
+
+浏览器打开 http://127.0.0.1:5199 即可看到关系画布。
+
+> 生产模式下只需要内核托管静态产物，一个端口搞定：
+> ```bash
+> cd codial/plugin/web
+> npm run build        # 打包（core + Web 一起）
+> node bin/codial.js serve
+> # → http://127.0.0.1:3780
+> ```
 
 ---
 
@@ -211,8 +241,10 @@ codial --help
 
 ## 作为库使用
 
+`@dustporridge/codial` 内联了内核，所以装这一个包就能用：
+
 ```typescript
-import { createCodial } from '@dustporridge/codial-core';
+import { createCodial } from '@dustporridge/codial';
 
 // 第一个参数是工作区目录，默认取当前工作目录
 const codial = createCodial('/path/to/project');
@@ -221,16 +253,22 @@ const facts = await codial.scan();   // 扫描 → 写入 facts.json，返回结
 console.log(facts.units.length, facts.entries.length);
 ```
 
-HTTP 客户端：
+HTTP 客户端（零 Node 依赖，浏览器可用）：
 
 ```typescript
-import { CodialClient } from '@dustporridge/codial-core/http/client';
+import { CodialClient } from '@dustporridge/codial/http/client';
 
 const client = new CodialClient({ url: 'http://127.0.0.1:3780' });
 
 await client.ping();                      // 健康检查
 const workspaces = await client.workspaces();
 const facts = await client.facts();
+```
+
+协议契约（类型）：
+
+```typescript
+import type { Entry, Chain, Facts } from '@dustporridge/codial/http/contract';
 ```
 
 ---
@@ -253,12 +291,36 @@ const facts = await client.facts();
 
 ### 常用脚本
 
-在仓库根目录执行（`npm run` 会转发到对应 workspace）：
+**日常开发都在 `plugin/web/` 下**（它是唯一的客户端入口，也是打包入口）：
+
+```bash
+cd plugin/web
+
+npm run dev          # ★ 一条命令：core 构建 → 内核 + vite + core 监听重建
+npm run build        # ★ 打包：core 构建 → vite 构建 → 组合产物（= npm publish 的内容）
+npm run build:prod   # 生产打包（压缩、不带 sourcemap）
+npm test             # vitest
+npm run typecheck    # tsc --noEmit
+```
+
+`npm run dev` 会同时起三个东西：
+
+| 进程 | 作用 | 地址 |
+| :-- | :-- | :-- |
+| 内核 | tsx 跑 `core/src` 源码，只提供 `/api` | http://127.0.0.1:3780 |
+| vite | React 开发服务器（热更新），把 `/api` 代理到内核 | http://127.0.0.1:5199 |
+| core watcher | 监听 `core/src` 改动 → 重建 `core/dist` → vite 触发 HMR | — |
+
+> **为什么需要 core watcher**：Web 消费的是 core 的**构建产物**（`core/dist/http/client.js`），
+> 不是源码。改了契约/客户端而不重建，前端会安静地用旧产物 —— 最难查的一类问题。
+
+在仓库根目录执行（转发到对应 workspace）：
 
 | 脚本 | 作用 |
 | :-- | :-- |
-| `npm run build` | 按依赖顺序构建 sdk → core → launcher → plugin-web |
-| `npm run dev` | 启动 launcher 开发模式 |
+| `npm run build` | 构建 core → plugin/web（含产物组合） |
+| `npm run build:core` | 只构建 core |
+| `npm run build:web` | 只构建 plugin/web（会自动先构建 core） |
 | `npm run test` | 运行全部单元测试 |
 | `npm run typecheck` | 对全部子包做类型检查 |
 | `npm run typecheck:test` | 对测试代码做类型检查 |
@@ -269,6 +331,7 @@ const facts = await client.facts();
 ```bash
 cd core
 npm run dev -- serve --root <workspace>   # tsx 直接跑 TS，不用先 build
+npm run dev:watch                          # 改代码自动重启
 npm test                                   # vitest
 ```
 
@@ -277,6 +340,8 @@ npm test                                   # vitest
 - **TypeScript strict**：所有子包开启 `strict`，提交前必须通过 `npm run typecheck`
 - **注释用中文**：核心判定逻辑的注释解释「为什么」，而不是复述代码在做什么
 - **测试先行**：分类规则、扫描解析等核心逻辑都有对应单测（`core/test/`、`plugin/web/test/`）
+- **协议只有一份**：`core/src/expose/http/contract.ts` 是客户端与服务端之间唯一的类型真相源，
+  `core/test/ir-types.test.ts` 用「键集合相等」断言内核 IR ↔ 契约，改一边不另一边就编译失败
 
 ---
 

@@ -6,7 +6,6 @@ import { createCodial } from '../../kernel/codial.js';
 import { startServer } from '../http/index.js';
 import { globalWorkspaceIndexFile } from '../../kernel/store/paths.js';
 import { readWorkspaceIndex } from '../../kernel/store/workspaceRegistry.js';
-import { resolvePackageDir } from './resolve.js';
 
 /**
  * 内核启动器 —— 让 `codial serve` / `codial dev` 尽可能少打几个字。
@@ -67,10 +66,15 @@ async function isWorkspace(dir: string): Promise<boolean> {
 }
 
 /**
- * 探测同仓库里的 Web 插件构建产物。
+ * 探测同仓库里的 Web 构建产物（**仅开发态**）。
  *
  * 目的：让 `codial serve` 一条命令就能出完整界面，
  * 不必再手写 --static 的相对路径。
+ *
+ * ★ 发布态下内核**不**探测任何客户端：
+ *   每个客户端产物自带自己的内核副本（npm 包 @dustporridge/codial），
+ *   由它的 bin 注入 `--static <自己的 dist/web>`。
+ *   内核保持纯粹 —— 它不依赖、也不认识任何客户端。
  */
 export async function detectStaticDir(explicit?: string): Promise<string | undefined> {
   if (explicit) {
@@ -79,24 +83,20 @@ export async function detectStaticDir(explicit?: string): Promise<string | undef
     return ok ? abs : undefined;
   }
 
-  const candidates: string[] = [];
-
-  // ① 仓库内（开发态）
+  // ① 仓库内（开发态：monorepo 里直接跑 core 的 CLI）
   const here = path.dirname(fileURLToPath(import.meta.url));
   const repoRoot = findRepoRoot(here);
   if (repoRoot) {
-    candidates.push(path.join(repoRoot, 'plugin', 'web', 'dist'));
-    candidates.push(path.join(repoRoot, 'codial', 'plugin', 'web', 'dist'));
+    const candidates = [
+      path.join(repoRoot, 'plugin', 'web', 'dist'),
+      path.join(repoRoot, 'codial', 'plugin', 'web', 'dist'),
+    ];
+    for (const candidate of candidates) {
+      const ok = await fs.stat(path.join(candidate, 'index.html')).then((s) => s.isFile()).catch(() => false);
+      if (ok) return path.resolve(candidate);
+    }
   }
 
-  // ② npm 装出来的插件包（发布态）
-  const installed = resolvePackageDir('@dustporridge/codial-plugin-web');
-  if (installed) candidates.push(path.join(installed, 'dist'));
-
-  for (const candidate of candidates) {
-    const ok = await fs.stat(path.join(candidate, 'index.html')).then((s) => s.isFile()).catch(() => false);
-    if (ok) return path.resolve(candidate);
-  }
   return undefined;
 }
 

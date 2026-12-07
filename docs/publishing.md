@@ -1,13 +1,27 @@
 # 发布指南
 
-本仓库包含 4 个发布到 npm 的包，全部位于 `@dustporridge` scope 下。
+本仓库**只发布一个 npm 包**：`@dustporridge/codial`。
 
-| 包名 | 说明 | 依赖 |
+| 包名 | 说明 | 内容 |
 | --- | --- | --- |
-| `@dustporridge/codial-sdk` | 协议契约 + fetch 客户端（唯一真相源） | 无 |
-| `@dustporridge/codial-core` | 内核 + CLI（bin: `codial`） | `codial-sdk` |
-| `@dustporridge/codial-launcher` | 启动器（bin: `codial-launch`） | `codial-core` |
-| `@dustporridge/codial-plugin-web` | Web 查看端 | `codial-sdk` |
+| `@dustporridge/codial` | Codial 完整产品（内核 + Web 客户端） | `bin/codial.js`、`dist/core/`、`dist/http/`、`dist/web/` |
+
+## 为什么只有一个包
+
+每个客户端产物**自带一份内核副本**（打包时把 `core/dist` 内联进去）：
+
+```
+core/dist/       →  dist/core/     内核（进程内库 / HTTP 服务端 / CLI / MCP）
+core/dist/http/  →  dist/http/     browser 产物（客户端 SDK + 协议契约）
+vite 产物         →  dist/web/      Web 界面
+```
+
+于是：
+
+- 用户装**一个**包就能跑，不需要额外装内核
+- 客户端与内核**版本天然一致**（同一份产物，不会错配）
+- 内核**不需要**单独发 npm —— 也就不存在「先发 core 还是先发 web」的顺序问题
+- 别的客户端（Codex 插件等）可以按同样的方式各发一个包，彼此独立
 
 ## 前置条件
 
@@ -15,25 +29,17 @@
 2. 账号已启用 2FA。当前配置为 **auth-and-writes**，意味着 `npm publish` 会要求输入一次性验证码（OTP）。
 3. `@dustporridge` scope 权限可用。
 
-## 发布顺序
+## 发布
 
-依赖是单向的，必须按 **sdk → core → launcher → plugin/web** 的顺序发布，否则依赖方的安装会失败。
-
-先构建：
+**在 `plugin/web/` 下执行**（它是打包入口）：
 
 ```bash
-npm install
-npm run build
+cd plugin/web
+npm run build:prod     # core 构建 → vite 构建 → 组合产物
+npm publish
 ```
 
-然后逐个发布：
-
-```bash
-npm publish -w @dustporridge/codial-sdk
-npm publish -w @dustporridge/codial-core
-npm publish -w @dustporridge/codial-launcher
-npm publish -w @dustporridge/codial-plugin-web
-```
+`npm publish` 会自动触发 `prepack`（= `npm run build --prod`），所以直接 `npm publish` 也可以。
 
 每条命令都会提示输入 2FA 验证码（来自 npm 账号设置页或验证器 App）。
 
@@ -42,7 +48,7 @@ npm publish -w @dustporridge/codial-plugin-web
 如果 CI 或脚本里发布，用 granular access token 替代：
 
 ```bash
-npm publish -w @dustporridge/codial-sdk --otp=123456
+npm publish --otp=123456
 ```
 
 token 需在 npm 设置页创建时勾选 "Bypass 2FA"。
@@ -50,31 +56,47 @@ token 需在 npm 设置页创建时勾选 "Bypass 2FA"。
 ## 发布前检查
 
 ```bash
+cd plugin/web
+
 # 确认打包内容正确（不真正发布）
-npm pack --dry-run -w @dustporridge/codial-sdk
+npm pack --dry-run
+
+# 确认产物结构
+#   dist/core/…   内核
+#   dist/http/…   客户端 SDK + 契约
+#   dist/web/…    Web 界面
+#   bin/codial.js 命令行入口
+npm run build && ls -R dist | head -40
 
 # 确认版本号与已发布版本不冲突
-npm view @dustporridge/codial-sdk versions
+npm view @dustporridge/codial versions
 ```
 
 ## 发布后验证
 
+**在干净目录里装一个真实用户的环境**：
+
 ```bash
-# 在一个干净目录里安装并使用
 mkdir _verify && cd _verify
 npm init -y
-npm install @dustporridge/codial-launcher @dustporridge/codial-plugin-web
-npx codial-launch web
+npm install @dustporridge/codial
+
+# 起服务（bin 会自动注入 --static 指向内置的 Web 产物）
+npx codial serve --port 3780
 ```
+
+然后验证三个地址都返回 200：
+
+```bash
+curl -I http://127.0.0.1:3780/api/health   # 内核 API
+curl -I http://127.0.0.1:3780/              # Web 界面
+```
+
+> 注意：`@dustporridge/codial` 的 `dependencies` 只有 `fast-glob` / `zod` / `@modelcontextprotocol/sdk`，
+> **没有**内核包 —— 内核已经内联进产物了。装完只有一个包，这是预期行为。
 
 ## 迭代发布
 
-版本号在各包的 `package.json` 里，需手动同步：
+版本号在 `plugin/web/package.json` 里，需手动改成新的 semver（如 `0.1.1`）。
 
-- `sdk/package.json`
-- `core/package.json`
-- `launcher/package.json`
-- `plugin/web/package.json`
-
-发布新版本时把版本号改成新的 semver（如 `0.1.1`），并检查依赖方依赖范围是否覆盖
-（例如 `core` 依赖 `codial-sdk: ^0.1.0`，sdk 发 `0.2.0` 时 core 也要更新）。
+由于内核是内联的，改了 `core/` 里的代码也要**重新发布这个包**才会生效 —— 这就是「内核改动要重新发所有客户端产物」的代价。

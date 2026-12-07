@@ -1,4 +1,4 @@
-import { CodialClient } from '@dustporridge/codial-sdk/client';
+import { CodialClient } from '@dustporridge/codial-core/http/client';
 import type {
   Chain,
   CodeUnit,
@@ -32,7 +32,7 @@ import type {
 /**
  * Web 端的 API 门面 —— 薄适配层。
  *
- * ★ 真正的实现在 @dustporridge/codial-sdk/client 里（纯 fetch，零 Node 依赖，
+ * ★ 真正的实现在 core 的客户端产物里（纯 fetch，零 Node 依赖，
  *   浏览器 / Node / IDE / Electron 通用）。
  *   这里只做两件事：
  *   1. 固定内核地址（开发时走 Vite proxy，'/api' → 127.0.0.1:3780）；

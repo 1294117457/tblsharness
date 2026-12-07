@@ -10,7 +10,10 @@
     "description": "浏览器里查看工程现状 —— 事实、链路、关系、分类",
     "dev": {
       "command": "npm",
-      "args": ["run", "dev"],
+      "args": [
+        "run",
+        "dev"
+      ],
       "cwd": ".",
       "url": "http://127.0.0.1:5199",
       "port": 5199
@@ -24,6 +27,17 @@
     "README.md",
     "LICENSE"
   ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dustporridge/codial.git"
+  },
+  "homepage": "https://github.com/dustporridge/codial#readme",
+  "bugs": {
+    "url": "https://github.com/dustporridge/codial/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

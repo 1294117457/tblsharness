@@ -123,8 +123,8 @@
 ### 安装
 
 ```bash
-git clone https://github.com/dustporridge/tblsharness.git
-cd tblsharness/harness
+git clone https://github.com/dustporridge/codial.git
+cd codial
 npm install
 ```
 

@@ -590,6 +590,23 @@ export interface MethodRef {
   order?: number;
   /** ★ 在链路中的角色 —— 参与链路 / 只是同文件的邻居 */
   role?: MethodRole;
+  /**
+   * ★★★ v26：**这是辅助方法吗** —— 「它是内部细节，不是对外契约」。
+   *
+   * ★ 缺省 = 核心方法（保守：别把契约藏起来）。
+   */
+  helper?: boolean;
+  /**
+   * ★★★ v29：**这个方法在链路上出现过** —— 「不是中心，但参与链路」。
+   *
+   * ★ 用途（类去重后）：
+   *   一个类只显示**一个框**，框里列出这个类在链路上出现过的**所有方法**。
+   *   ★ 用户要「对应所有用到的方法都高亮或者有所区分」——
+   *     `active`  = 中心方法（实心高亮）
+   *     `onChain` = 链路上出现过的其它方法（次级高亮）
+   *     无标记    = 同文件的其它方法（灰显）
+   */
+  onChain?: boolean;
 }
 
 /** 方法在链路中的角色。 */
@@ -699,6 +716,19 @@ export interface RelationNode {
    *     这个字段让 UI 能明确区分「类名」和「方法名」。
    */
   classLabel?: string;
+  /**
+   * ★★★ v29：**类内自引用** —— 「这个类的方法调了自己类的方法」。
+   *
+   *   ★ 场景：`PoolService#list` 调了 `PoolService#memberCounts` ——
+   *     类去重后它们在**同一个框**里，
+   *     画布上就看不到「它们之间有调用」了 ——
+   *     自引用边会变成「自己连自己」，视觉上等于消失。
+   *
+   *   ★ 所以内核把这类自引用**单独记下来**：
+   *     `['list() → memberCounts()']`
+   *     前端渲染成类框里的一行橙色提示。
+   */
+  selfRefs?: string[];
 }
 
 /**
@@ -781,6 +811,158 @@ export type RelationGranularity = 'method' | 'class' | 'mixed';
  *   `density` + `granularity`（映射见 `detailFromLegacy`）。
  */
 export type RelationDetail = 'chain' | 'flow' | 'dense' | 'class' | 'full';
+
+/**
+ * ★★★ v29：**显示开关** —— 「显示什么」的**自由组合**。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★ 为什么从「档位」升级成「开关」
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   旧的五档（`RelationDetail`）是**加法**的 ——
+ *   用户想要的组合远不止五档：
+ *     · 类框 + 数据体（不要支撑层）
+ *     · 方法框 + 数据体 + 支撑层（不要辅助方法）
+ *     · 类框 + 数据体 + 字段（不要方法行）
+ *
+ *   ★ 用户原话（v29）：
+ *     「关于数据体、基础设施、辅助方法、字段，
+ *       都增加选择框在 rc-toolbar 让用户自由选择需要展示什么」
+ *
+ *   ★ 所以新增这组**独立开关** ——
+ *     `RelationDetail` 保留为**向后兼容的快捷档位**。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★ 走 HTTP 时怎么传
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   位掩码字符串：`?detail=method|data|support|helper|fields`
+ *   （竖线分隔，每个开关一个词）
+ *
+ *   ★ 与五档**共存** —— 按参数内容分流：
+ *     `?detail=full`               → 五档
+ *     `?detail=method|data|fields`  → 开关组
+ */
+export interface DetailFlags {
+  /** ★ 节点形态 —— 'method' 一个方法一个框 / 'class' 一个类一个框 */
+  nodeKind: 'method' | 'class';
+  /** ★ 数据体（PO / VO / DTO / Request） */
+  data: boolean;
+  /** ★ 基础设施 / 支撑层（util / converter / context / 配置） */
+  support: boolean;
+  /** ★ 方法级边 —— 连线上标出「调了哪个方法」 */
+  methodEdges: boolean;
+  /**
+   * ★ 辅助方法 —— 「内部细节，不是对外契约」。
+   *
+   * ★ **关掉 = 辅助方法完全不出现**（树和画布都看不到）。
+   *   开 = 出现但**淡显**。
+   */
+  helper: boolean;
+  /**
+   * ★ 字段 —— 只控制**数据体框里字段行**的显示。
+   */
+  fields: boolean;
+  /**
+   * ★ 类去重 —— 「一个类只显示一次」。
+   *
+   * ★ 开启后同一个类的所有方法合并成**一个类框**，
+   *   框里列出链路上出现过的所有方法。
+   *   ★ **默认关** —— 关闭时保持「一个方法一个框」的旧语义。
+   */
+  mergeClasses: boolean;
+}
+
+/**
+ * ★★★ v29：开关组 → 位掩码字符串（**完整快照**）。
+ *
+ *   `method|data|-support|-helper|fields|-methodEdges|-mergeClasses`
+ *
+ *   ★ 每个开关都出现 —— 关的带 `-` 前缀（保证可逆）。
+ */
+export function flagsToQuery(flags: DetailFlags): string {
+  const parts: string[] = [flags.nodeKind];
+  parts.push(flags.data ? 'data' : '-data');
+  parts.push(flags.support ? 'support' : '-support');
+  parts.push(flags.methodEdges ? 'methodEdges' : '-methodEdges');
+  parts.push(flags.helper ? 'helper' : '-helper');
+  parts.push(flags.fields ? 'fields' : '-fields');
+  parts.push(flags.mergeClasses ? 'mergeClasses' : '-mergeClasses');
+  return parts.join('|');
+}
+
+/**
+ * ★★★ v29：位掩码字符串 → 开关组。
+ *
+ *   ★ 支持两种写法：
+ *     ① 完整快照：`method|data|-support|-helper|fields`
+ *        —— `-` 前缀 = 明确关闭
+ *     ② 简写：`method|data|support`
+ *        —— 只列出「开着的」，没列的 = 默认值
+ *
+ *   ★ 解析不出任何已知开关 → undefined（让调用方回落旧逻辑）。
+ */
+export function flagsFromQuery(raw: string): DetailFlags | undefined {
+  if (!raw) return undefined;
+  const parts = raw
+    .split('|')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!parts.length) return undefined;
+
+  const flags: DetailFlags = {
+    nodeKind: 'method',
+    data: false,
+    support: false,
+    methodEdges: false,
+    helper: true,
+    fields: true,
+    mergeClasses: false,
+  };
+  let matched = false;
+
+  for (const rawPart of parts) {
+    const off = rawPart.startsWith('-');
+    const p = off ? rawPart.slice(1) : rawPart;
+    switch (p) {
+      case 'method':
+        flags.nodeKind = 'method';
+        matched = true;
+        break;
+      case 'class':
+        flags.nodeKind = 'class';
+        matched = true;
+        break;
+      case 'data':
+        flags.data = !off;
+        matched = true;
+        break;
+      case 'support':
+        flags.support = !off;
+        matched = true;
+        break;
+      case 'methodEdges':
+        flags.methodEdges = !off;
+        matched = true;
+        break;
+      case 'helper':
+        flags.helper = !off;
+        matched = true;
+        break;
+      case 'fields':
+        flags.fields = !off;
+        matched = true;
+        break;
+      case 'mergeClasses':
+        flags.mergeClasses = !off;
+        matched = true;
+        break;
+      default:
+        break;
+    }
+  }
+  return matched ? flags : undefined;
+}
 
 /** ★ 关联视图 —— 选中一个点之后的完整上下文。 */
 export interface RelationView {

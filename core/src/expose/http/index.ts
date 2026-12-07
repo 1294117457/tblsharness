@@ -2,6 +2,8 @@ import type { Server, IncomingMessage, ServerResponse } from 'node:http';
 import type { ConnectionProfile } from '../../kernel/connection/profile.js';
 import type { Harness } from '../../kernel/harness.js';
 import type { RelationDensity, RelationDetail } from '../../kernel/views/relations.js';
+import { flagsFromQuery } from '../../kernel/views/relations.js';
+import type { DetailFlags } from '../../kernel/views/relations.js';
 import { StaleFactsError } from '../../kernel/store/factsStore.js';
 import { createInstanceId, registerInstance, unregisterInstance } from './daemon.js';
 
@@ -38,6 +40,30 @@ function normalizeDetail(raw: string | null): RelationDetail | undefined {
     return raw;
   }
   return undefined;
+}
+
+/**
+ * ★★★ v29：**显示开关（位掩码）**参数解析。
+ *
+ *   ★ 格式：`?detail=method|data|support|helper|fields`
+ *     —— 竖线分隔，每个开关一个词。
+ *
+ *   ★ 与旧的五档**共存**：
+ *     · 五档（`chain` / `flow` / ...）→ 走 `normalizeDetail`（旧路径）
+ *     · 位掩码（含 `|` 或含已知开关名）→ 走 `flagsFromQuery`（新路径）
+ *
+ *   ★ 为什么不合并成一个参数：
+ *     `detail` 这个参数名已经被五档占用了，
+ *     换个名字（`flags=`）会让老客户端 404。
+ *     同一个参数、按**内容**分流最省事。
+ *
+ *   ★ 解析不出来 → undefined → 内核按 `density` 推导（旧行为）。
+ */
+function parseDetailFlags(raw: string | null): DetailFlags | undefined {
+  if (!raw) return undefined;
+  // ★ 五档 —— 不是位掩码
+  if (normalizeDetail(raw)) return undefined;
+  return flagsFromQuery(raw);
 }
 
 /**
@@ -770,9 +796,12 @@ async function dispatchApi(
         const density = normalizeDensity(params.get('density'));
         // ★★★ v16.2：显示层级 —— 新的一轴（`?detail=chain|flow|dense|class|full`）
         const detail = normalizeDetail(params.get('detail'));
+        // ★★★ v29：显示开关位掩码（`?detail=method|data|fields`）
+        //   ★ 与五档**共存** —— 按参数内容分流。
+        const flags = parseDetailFlags(params.get('detail'));
         // ★ 旁挂依赖 —— `?injected=1` 才显示「注入了但没调的依赖」
         const showInjected = params.get('injected') === '1';
-        const view = await ecp.relations(centerId, density, showInjected, detail);
+        const view = await ecp.relations(centerId, density, showInjected, detail, flags);
         if (!view) return json(404, { error: `找不到节点 ${centerId}` });
         return json(200, view);
       }

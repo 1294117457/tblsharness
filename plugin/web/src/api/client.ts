@@ -4,6 +4,7 @@ import type {
   CodeUnit,
   ConnectionProfile,
   Database,
+  DetailFlags,
   DirListing,
   Domain,
   DomainIndex,
@@ -155,13 +156,18 @@ export const api = {
    *   flow   数据流 —— + 数据体
    *   dense  密集   —— + 数据体 + 工具，**仍一个方法一个框**
    *   class  类级   —— 方法聚进类框
+   *
+   * ★★★ v29：flags = 显示开关（位掩码）—— 「显示什么」的**自由组合**
+   *   method|data|support|methodEdges|helper|fields|mergeClasses
+   *   ★ 与 `detail` **共存** —— 传了 `flags` 就优先用它。
    */
   relations: (
     centerId: string,
     density: RelationDensity = 'standard',
     showInjected = false,
     detail?: RelationDetail,
-  ) => client.relations(centerId, density, showInjected, detail),
+    flags?: DetailFlags,
+  ) => client.relations(centerId, density, showInjected, detail, flags),
 
   // ── 关系层 ──
   links: (params?: { kind?: string; unitId?: string }) => client.links(params ?? {}),
@@ -261,6 +267,7 @@ export type {
   CodeUnit,
   ConnectionProfile,
   Database,
+  DetailFlags,
   DirListing,
   Domain,
   DomainIndex,

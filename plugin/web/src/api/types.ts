@@ -25,6 +25,7 @@ export type {
   ConnectionProfile,
   CrossCutMount,
   Database,
+  DetailFlags,
   DirListing,
   DiscoveredInstance,
   Domain,

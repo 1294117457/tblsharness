@@ -3,6 +3,7 @@ import type {
   CodeUnit,
   ConnectionProfile,
   Database,
+  DetailFlags,
   DirListing,
   DiscoveredInstance,
   Domain,
@@ -29,6 +30,7 @@ import type {
   WorkspaceProject,
   WorkspaceRecord,
 } from './contract.js';
+import { flagsToQuery } from './contract.js';
 
 /**
  * EcpClient —— ★ 客户端 SDK（纯 fetch，零 Node 依赖）。
@@ -291,9 +293,21 @@ export class EcpClient {
     density: RelationDensity = 'standard',
     showInjected = false,
     detail?: RelationDetail,
+    /**
+     * ★★★ v29：**显示开关（位掩码）** —— 「显示什么」的**自由组合**。
+     *
+     * ★ 与 `detail` 优先于 `detail`（位掩码更精确）。
+     * ★ 序列化：`?detail=method|data|support|helper|fields`
+     */
+    flags?: DetailFlags,
   ): Promise<RelationView> {
     const injected = showInjected ? '&injected=1' : '';
-    const detailPart = detail ? `&detail=${detail}` : '';
+    // ★★★ v29：位掩码优先 —— 它比五档更精确
+    const detailPart = flags
+      ? `&detail=${flagsToQuery(flags)}`
+      : detail
+        ? `&detail=${detail}`
+        : '';
     return this.get(
       `/api/relations/${encodeURIComponent(centerId)}?density=${density}${detailPart}${injected}`,
     );

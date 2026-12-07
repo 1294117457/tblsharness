@@ -1,0 +1,331 @@
+import type { MethodRef } from '../../ir/index.js';
+import type { RelationEdge, RelationMount, RelationNode } from '../relations.js';
+
+/**
+ * ════════════════════════════════════════════════════════════
+ * ★★★ v29：**类去重** —— 「一个类只显示一次」
+ * ════════════════════════════════════════════════════════════
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★ 问题（用户原话）
+    10| * ══════════════════════════════════════════════════════════════
+ *
+ *   「同时显示一个链路时，因为一个类中多个方法都有用到，
+ *     类重复显示的情况，这个我想改为**类只显示一次**，
+ *     对应所有用到的方法都高亮或者有所区分」
+ *
+ * ★ 真实场景：
+ *
+ *   链路上有 `PoolService#list` 和 `PoolService#memberCounts` ——
+ *   两个**不同的方法**，但属于**同一个类**。
+ *
+ *   ★ v16~v28 的画布：一个方法一个框 →
+ *     `PoolService` 这个类在画布上**出现了两次**，
+ *     两个框都写着「PoolService」——
+ *     用户看到的是「同一个类有两个框」，非常困惑 ❌
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★ v29 的做法
+    20| * ══════════════════════════════════════════════════════════════
+ *
+ *   同一个类的**所有方法**合并成**一个类框**：
+ *
+ *     ┌────────────────────────────┐
+ *     │ PoolService                │  ← 类名
+ *     │ GET /api/pools             │  ← 路由串（副标题）
+ *     │ ● list()      ← 中心方法    │  ← 实心高亮
+ *     │ ◉ memberCounts()           │  ← 链路上出现（次级高亮）
+ *     │   one()                    │  ← 同文件其它方法（灰显）
+ *     └────────────────────────────┘
+ *
+ *   ★ 三个层次的高亮（用户的「有所区分」）：
+ *     · `active`  = 中心方法        → **实心高亮**（当前焦点）
+ *     · `onChain` = 链路上出现过的   → **次级高亮**（蓝色边框）
+ *     · 无标记    = 同文件其它方法   → **灰显**
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★ 类内自引用（selfRefs）
+    30| * ══════════════════════════════════════════════════════════════
+ *
+ *   类去重带来一个**副作用**：
+ *   `PoolService#list → PoolService#memberCounts` 这条边
+ *   聚合后变成「`PoolService` 连 `PoolService`」——
+ *   **自己连自己**，视觉上等于消失 ❌
+ *
+ *   ★ 解法：内核把这类**自引用**单独记在节点的 `selfRefs` 上：
+ *     `['list() → memberCounts()']`
+ *     前端渲染成类框里的一行橙色提示。
+ *
+ *   ★ 语义：这是「类内部的协作」，不是「跨类的链路」。
+ */
+
+/**
+ * ★★★ v29：**类去重的结果**。
+ */
+export interface MergeClassesResult {
+  nodes: RelationNode[];
+  edges: RelationEdge[];
+  mounts: RelationMount[];
+  /** ★ 方法 id → 类 id（供边 / 挂载点改写用） */
+  methodToClass: Map<string, string>;
+  /** ★ 中心节点（合并后的）—— 方法中心会变成类中心 */
+  center?: RelationNode;
+}
+
+/**
+ * ★★★ v29：把方法节点**按类合并**。
+ *
+ * @param nodes      全部节点（方法节点 + 类节点 + 入口节点）
+ * @param edges      全部边
+ * @param mounts     全部挂载点
+ * @param classIdOf  方法 id → 类 id
+ * @param centerId   中心节点 id（合并后要保持它是中心）
+ */
+export function mergeClasses(args: {
+  nodes: Map<string, RelationNode>;
+  edges: RelationEdge[];
+  mounts: RelationMount[];
+  classIdOf: (methodId: string) => string;
+  centerId: string;
+}): MergeClassesResult {
+  const { nodes, edges, mounts, classIdOf, centerId } = args;
+
+  // ══════════════════════════════════════════════════════════
+  // 1) 收集方法节点 —— 按类分桶
+  // ══════════════════════════════════════════════════════════
+  /** 类 id → 该类在链路上出现过的方法节点 */
+  const methodsByClass = new Map<string, RelationNode[]>();
+  /** 非方法节点（入口 / 类 / 表）—— 原样保留 */
+  const passthrough: RelationNode[] = [];
+
+  for (const n of nodes.values()) {
+    if (n.kind !== 'method') {
+      passthrough.push(n);
+      continue;
+    }
+    const classId = classIdOf(n.id);
+    const arr = methodsByClass.get(classId) ?? [];
+    arr.push(n);
+    methodsByClass.set(classId, arr);
+  }
+
+  // ★ 只有一个方法的类 —— 不需要合并（合并反而多一层无谓的转换）
+  const singleMethodClasses = new Set<string>();
+  for (const [classId, list] of methodsByClass) {
+    if (list.length === 1) singleMethodClasses.add(classId);
+  }
+
+  // ══════════════════════════════════════════════════════════
+  // 2) 合并后的节点
+  // ══════════════════════════════════════════════════════════
+  const out = new Map<string, RelationNode>();
+  /** 方法 id → 类 id */
+  const methodToClass = new Map<string, string>();
+
+  for (const n of passthrough) {
+    out.set(n.id, n);
+  }
+
+  for (const [classId, list] of methodsByClass) {
+    // ── 只有一个方法 —— 保持原样（方法框）──
+    if (list.length === 1) {
+      const only = list[0]!;
+      out.set(only.id, only);
+      methodToClass.set(only.id, classId);
+      continue;
+    }
+
+    // ── 多个方法 → 合成一个类框 ──
+    //
+    //   ★ 中心方法优先（`active === true`），
+    //     没有的话取 depth 最浅的那个。
+    const sorted = [...list].sort((a, b) => {
+      const aa = a.method?.active ? 0 : 1;
+      const ba = b.method?.active ? 0 : 1;
+      if (aa !== ba) return aa - ba;
+      const da = a.depth ?? 99;
+      const db = b.depth ?? 99;
+      if (da !== db) return da - db;
+      return (a.method?.order ?? 0) - (b.method?.order ?? 0);
+    });
+
+    const primary = sorted[0]!;
+
+    // ★ 合并方法列表 ——
+    //   · 中心方法 → `method`（active）
+    //   · 链路上其它方法 → `siblings` 且标 `onChain: true`
+    //   · 各方法自带的 siblings（同文件其它方法）→ 追加，去重
+    const siblings: MethodRef[] = [];
+    const seenMethodNames = new Set<string>();
+
+    for (const m of sorted.slice(1)) {
+      if (!m.method) continue;
+      if (seenMethodNames.has(m.method.name)) continue;
+      seenMethodNames.add(m.method.name);
+      siblings.push({
+        ...m.method,
+        active: false,
+        // ★★★ v29：**链路上出现过的方法** —— 次级高亮
+        onChain: true,
+      });
+    }
+
+    // ★ 中心方法自己的 siblings（同文件其它方法）→ 追加到末尾，灰显
+    const primarySiblings = primary.siblings ?? [];
+    for (const s of primarySiblings) {
+      if (seenMethodNames.has(s.name)) continue;
+      seenMethodNames.add(s.name);
+      siblings.push({ ...s, active: false });
+    }
+
+    // ★ 其它方法的 siblings 也并进来（它们是同文件的其它方法）
+    for (const m of sorted.slice(1)) {
+      for (const s of m.siblings ?? []) {
+        if (seenMethodNames.has(s.name)) continue;
+        seenMethodNames.add(s.name);
+        siblings.push({ ...s, active: false });
+      }
+    }
+
+    // ★ 副标题 —— 合并路由串（多个方法可能各自有路由）
+    const subs = new Set<string>();
+    for (const m of sorted) {
+      if (m.sub) subs.add(m.sub);
+    }
+
+    // ★ 类框节点
+    const merged: RelationNode = {
+      ...primary,
+      id: classId,
+      kind: 'unit',
+      // ★ 类名
+      label: primary.label,
+      // ★ 副标题 —— 路由串（可能有多个）
+      sub: subs.size ? [...subs].join('\n') : undefined,
+      // ★ 中心方法
+      method: primary.method ? { ...primary.method, active: true } : undefined,
+      // ★ 同类其它方法（链路上出现过的 + 同文件其它）
+      siblings: siblings.length ? siblings : undefined,
+      // ★ 方向 / 深度 —— 取最浅的
+      depth: Math.min(...list.map((m) => m.depth ?? 99)),
+      direction: primary.direction,
+      // ★ 类框不再是「方法节点」—— `trunk` 保持原样
+    };
+
+    out.set(classId, merged);
+
+    // ★ 方法 id → 类 id（供边 / 挂载点改写）
+    for (const m of list) methodToClass.set(m.id, classId);
+  }
+
+  // ══════════════════════════════════════════════════════════
+  // 3) 边 —— 按类聚合，并抽出**自引用**
+  // ══════════════════════════════════════════════════════════
+  const outEdges: RelationEdge[] = [];
+  const edgeKeys = new Set<string>();
+  /** 类 id → 自引用描述列表 */
+  const selfRefs = new Map<string, string[]>();
+
+  for (const e of edges) {
+    const rawFrom = e.from;
+    const rawTo = e.to;
+    const from = methodToClass.get(rawFrom) ?? rawFrom;
+    const to = methodToClass.get(rawTo) ?? rawTo;
+
+    // ★ 端点必须都在新节点表里
+    if (!out.has(from) || !out.has(to)) continue;
+
+    // ── 自引用 ──
+    if (from === to) {
+      // ★ 类内自引用 —— 单独记下来，不画成边
+      const desc = selfRefDesc(e, rawFrom, rawTo);
+      if (desc) {
+        const arr = selfRefs.get(from) ?? [];
+        if (!arr.includes(desc)) arr.push(desc);
+        selfRefs.set(from, arr);
+      }
+      continue;
+    }
+
+    // ── 跨类边 ──
+    //   ★ 方法级信息**保留**（`method: {from, to}`）——
+    //     连线标签仍能显示「`foo() → bar()`」，信息不丢。
+    const key = `${from}->${to}`;
+    if (edgeKeys.has(key)) {
+      // ★ 已有这条类边 —— 看看有没有**新的方法级**信息要补
+      const existing = outEdges.find((x) => `${x.from}->${x.to}` === key);
+      if (existing && !existing.method && e.method) {
+        existing.method = e.method;
+        existing.via = existing.via ?? e.via;
+      }
+      continue;
+    }
+    edgeKeys.add(key);
+    outEdges.push({ ...e, from, to });
+  }
+
+  // ★ 把 selfRefs 挂到节点上
+  for (const [classId, refs] of selfRefs) {
+    const node = out.get(classId);
+    if (!node) continue;
+    node.selfRefs = refs;
+  }
+
+  // ══════════════════════════════════════════════════════════
+  // 4) 挂载点 —— host / from / to 映射到类
+  // ══════════════════════════════════════════════════════════
+  const outMounts: RelationMount[] = [];
+  const mountKeys = new Set<string>();
+  for (const m of mounts) {
+    const host = m.host ? (methodToClass.get(m.host) ?? m.host) : undefined;
+    const from = m.from ? (methodToClass.get(m.from) ?? m.from) : undefined;
+    const to = m.to ? (methodToClass.get(m.to) ?? m.to) : undefined;
+    const key = `${m.unitId}|${host ?? ''}|${from ?? ''}|${to ?? ''}`;
+    if (mountKeys.has(key)) continue;
+    mountKeys.add(key);
+    outMounts.push({ ...m, host, from, to });
+  }
+
+  // ══════════════════════════════════════════════════════════
+  // 5) 中心节点 —— 合并后要指向新的中心
+  // ══════════════════════════════════════════════════════════
+  let center = out.get(centerId);
+  if (!center) {
+    // ★ 中心是方法 id → 映射到类 id
+    const classId = methodToClass.get(centerId);
+    center = classId ? out.get(classId) : undefined;
+  }
+
+  return {
+    nodes: [...out.values()],
+    edges: outEdges,
+    mounts: outMounts,
+    methodToClass,
+    center,
+  };
+}
+
+/**
+ * ★ 自引用的描述 —— `list() → memberCounts()`。
+ *
+ * ★ 优先用边上的 `method` 信息；
+ *   没有就从 id 里拆方法名。
+ */
+function selfRefDesc(e: RelationEdge, rawFrom: string, rawTo: string): string | undefined {
+  if (e.method?.from && e.method?.to) {
+    return `${e.method.from}() → ${e.method.to}()`;
+  }
+  const fromName = methodNameOf(rawFrom);
+  const toName = methodNameOf(rawTo);
+  if (!fromName || !toName) return undefined;
+  return `${fromName}() → ${toName}()`;
+}
+
+/** 方法 id → 方法名（`X#list` → `list`）。 */
+function methodNameOf(id: string): string | undefined {
+  const idx = id.lastIndexOf('#');
+  if (idx < 0) return undefined;
+  const rest = id.slice(idx + 1);
+  const amp = rest.lastIndexOf('@');
+  return amp === -1 ? rest : rest.slice(0, amp);
+}

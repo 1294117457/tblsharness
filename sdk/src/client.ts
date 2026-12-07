@@ -19,6 +19,7 @@ import type {
   RelationDensity,
   RelationGranularity,
   RelationDetail,
+  DetailFlags,
   RelationView,
   Snapshot,
   Status,
@@ -30,6 +31,7 @@ import type {
   WorkspaceProject,
   WorkspaceRecord,
 } from './contract.js';
+import { flagsToQuery } from './contract.js';
 
 /**
  * ★★★ v16：事实层过期错误 —— 客户端可识别。
@@ -347,9 +349,21 @@ export class EcpClient {
     showInjected = false,
     granularity: RelationGranularity = 'mixed',
     detail?: RelationDetail,
+    /**
+     * ★★★ v29：**显示开关（位掩码）** —— 「显示什么」的**自由组合**。
+     *
+     * ★ 与 `detail` 优先于 `detail`（位掩码更精确）。
+     * ★ 序列化：`?detail=method|data|support|helper|fields`
+     */
+    flags?: DetailFlags,
   ): Promise<RelationView> {
     const injected = showInjected ? '&injected=1' : '';
-    const detailPart = detail ? `&detail=${detail}` : '';
+    // ★★★ v29：位掩码优先 —— 它比五档更精确
+    const detailPart = flags
+      ? `&detail=${flagsToQuery(flags)}`
+      : detail
+        ? `&detail=${detail}`
+        : '';
     return this.get(
       `/api/relations/${encodeURIComponent(centerId)}?density=${density}&granularity=${granularity}${detailPart}${injected}`,
     );

@@ -280,6 +280,52 @@ const MOUNT_ROW_OFFSET = 58;
 /** 挂载行内部的行距（同一条挂载行上多个框的间隔）。 */
 const MOUNT_ROW_GAP = 8;
 
+/**
+ * ★★★ v29：**六区分段** —— 「左上/左下、中上/中下、右上/右下」。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★ 用户原话
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   「围绕链条，有左上/下，中上/下，右上/下，
+ *     尽量将数据体和支撑层靠近对应的入口、功能、基础层，
+ *     不要串在一起」
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★ 怎么落地
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   主干带本身已经分成了 **entry / function / foundation** 三段。
+ *   我们把主干带在**推进方向**上的 x 区间切成三段：
+ *
+ *     ┌──────────┬──────────┬──────────┐
+ *     │  入口段   │  功能段   │  基础段   │  ← 主干带
+ *     ├──────────┼──────────┼──────────┤
+ *     │ 左上     │  中上     │  右上     │  ← 数据体行
+ *     │ 左下     │  中下     │  右下     │  ← 支撑层行
+ *     └──────────┴──────────┴──────────┘
+ *
+ *   每个挂载框**优先落在它自己那一段**里，
+ *   段里塞不下才往**相邻段**借位。
+ *
+ * ★ 关键取舍：
+ *   段的边界**跟着主干带走**（不是平均三等分）——
+ *   入口段通常只有 1 个节点、基础段可能有 3 个，
+ *   平均三等分会算出一堆「空段」。
+ *
+ * ★ `SEGMENT_GAP` 是段与段之间的**最小留白** ——
+ *   避免「入口段的数据体」和「功能段的支撑层」贴在一起糊成一团。
+ */
+const SEGMENT_GAP = 48;
+
+/**
+ * ★★★ v29：**节点防重叠的最小间隙**。
+ *
+ * ★ 任何两个节点在**同一行**（横向模式：同一 y 带）上的最小间距。
+ * ★ 保证「任何情况下都不会互相遮挡」。
+ */
+const MIN_NODE_GAP = 16;
+
 /** 横截面（垂直于主干方向）的起点。 */
 const CROSS_START = 40;
 
@@ -414,6 +460,19 @@ export function layoutCanvas(
    *     但这正是「我要看到方法」的代价，值得。
    */
   const mountHeightOf = (n: (typeof nodes)[number]): number => {
+    // ★★★ v29：**纵向模式用紧凑高度** ★★★
+    //
+    //   ★ 为什么：
+    //     纵向模式下推进方向是 **y**，
+    //     三层主干带的间距只有 `BAND_GAP`（96px）——
+    //     一个带方法/字段的数据体框（可达 154px）**塞不进**，
+    //     硬塞就会**压住相邻的带** ❌
+    //
+    //   ★ 纵向模式是「密集视图」——
+    //     框是细长条，方法/字段不展开；
+    //     想看方法/字段切回横向模式。
+    if (direction === 'vertical') return MOUNT_H;
+
     const count = visibleRowsOf(n);
     const fieldCount = visibleFieldRowsOf(n);
     if (!count && !fieldCount) return MOUNT_H;
@@ -525,6 +584,18 @@ export function layoutCanvas(
   //   —— 每一层的间距**完全相同** ✅
   //   挂载改成横切（上下摆开）后，本来就不该再占推进方向的宽度。
   let offset = CROSS_START;
+  /**
+   * ★★★ v29：**主干带在推进方向上的区间** —— 六区分段的依据。
+   *
+   * ★ key = 层（`entry` / `function` / `foundation`）
+   * ★ value = `{ lo, hi }` —— 该层节点占据的推进方向范围
+   *
+   * ★ 为什么要有：
+   *   挂载框要「靠近对应的入口、功能、基础层」，
+   *   就得知道**每一层具体占了哪一段**。
+   */
+  const bandRange = new Map<string, { lo: number; hi: number }>();
+
   for (const layer of layers) {
     const ids = buckets.get(layer)!;
     const span = bandSpan.get(layer)!;
@@ -538,14 +609,17 @@ export function layoutCanvas(
         positions.set(id, { x: offset, y });
         y += h + NODE_GAP;
       }
+      // ★ 推进方向是 x —— 整条带占 `[offset, offset + NODE_W]`
+      bandRange.set(layer, { lo: offset, hi: offset + NODE_W });
     } else {
       // ★ 横排 —— 沿 x 排，在**总宽度**里居中
       for (let i = 0; i < ids.length; i++) {
         const along = (span / 2) * -1 + (i + 0.5) * (span / ids.length);
         positions.set(ids[i]!, { x: CROSS_START + along, y: offset });
       }
+      // ★ 推进方向是 y —— 整条带占 `[offset, offset + NODE_H]`
+      bandRange.set(layer, { lo: offset, hi: offset + NODE_H });
     }
-
     // ★ 推进步长 —— **每层都一样**
     offset +=
       direction === 'horizontal'
@@ -586,6 +660,46 @@ export function layoutCanvas(
   const trunkBottom = trunkExtent.hi;
   /** 主干最上边 —— 数据体挂载行的基准。 */
   const trunkTop = trunkExtent.lo;
+
+  /**
+   * ★ 主干在**横截轴**上的中心 —— 用来判断「往外」是哪边。
+   *
+   *   ★ 数据体行在主干**上方/左侧** → 往外 = 减小 cross
+   *   ★ 支撑层行在主干**下方/右侧** → 往外 = 增大 cross
+   */
+  const trunkCrossCenter = (trunkTop + trunkBottom) / 2;
+
+  /**
+   * ★★★ v29：**每一段自己的主干横截面范围** ★★★
+   *
+   * ★ key = 层（`entry` / `function` / `foundation`）
+   * ★ value = `{ lo, hi }` —— 该段主干节点占据的**横截面**区间
+   *
+   * ★ 为什么需要（v29 的关键修正）：
+   *   之前所有挂载行都用**全局** `trunkTop` / `trunkBottom` 做基准 ——
+   *   但各段的横截面范围**各不相同**：
+   *     · 入口段可能只有 1 个节点（在横截面最中间）
+   *     · 功能段可能有 20 个节点（占满整个横截面）
+   *
+   *   ★ 用全局基准 → 入口段的挂载会**伸进功能段的区域** ❌
+   *   ★ 用分段基准 → 每段的挂载都贴着**自己那一段** ✅
+   *     这正是「左上/左下、中上/中下、右上/右下」的物理含义。
+   */
+  const zoneExtent = new Map<string, { lo: number; hi: number }>();
+  for (const [layer, ids] of buckets) {
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const id of ids) {
+      const meta = metaById.get(id);
+      const pos = positions.get(id);
+      if (!meta || !pos) continue;
+      const size = direction === 'horizontal' ? heightOf(meta) : NODE_W;
+      const start = direction === 'horizontal' ? pos.y : pos.x;
+      lo = Math.min(lo, start);
+      hi = Math.max(hi, start + size);
+    }
+    if (Number.isFinite(lo)) zoneExtent.set(layer, { lo, hi });
+  }
 
   // 鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲
   // 鈽呪槄鈽?v28锛氭寕杞借妭鐐圭殑浣嶇疆 鈥斺€?**妯垏鎽嗗紑**
@@ -689,6 +803,24 @@ export function layoutCanvas(
    *      而 `PoolConverter` 自己的 host 就是它自己）。
    *   ④ 再找不到 → undefined（走孤儿兜底）
    */
+  /**
+   * ★★★★ v29：**锚点必须取「推进方向」上的坐标** ★★★★
+   *
+   *   ★ 旧实现永远返回 `pos.x + w/2` —— 那只对**横向**成立。
+   *     纵向模式下推进方向是 **y**，
+   *     返回 x 会让所有挂载的锚点都变成「横截面坐标」——
+   *     于是六区分段完全失效（所有挂载都挤在同一段），
+   *     纵向就会退化成「串成一长排」❌
+   *
+   *   ★ 现在按 direction 取对应轴。
+   */
+  const anchorOf = (id: string): number => {
+    const pos = positions.get(id)!;
+    return direction === 'horizontal'
+      ? pos.x + widthOf(id) / 2
+      : pos.y + NODE_H / 2;
+  };
+
   const trunkAnchorOf = (
     id: string | undefined,
     seen: Set<string> = new Set(),
@@ -702,7 +834,7 @@ export function layoutCanvas(
     const meta = metaById.get(id);
     const pos = positions.get(id);
     if (meta && pos && !isMountLayer(meta.layer)) {
-      return pos.x + widthOf(id) / 2;
+      return anchorOf(id);
     }
 
     // ── ★ v28：类 id → 方法节点 id ──
@@ -716,7 +848,7 @@ export function layoutCanvas(
         const m2 = metaById.get(methodNode);
         const p2 = positions.get(methodNode);
         if (m2 && p2 && !isMountLayer(m2.layer)) {
-          return p2.x + widthOf(methodNode) / 2;
+          return anchorOf(methodNode);
         }
       }
     }
@@ -747,7 +879,7 @@ export function layoutCanvas(
       const otherMeta = metaById.get(other);
       const otherPos = positions.get(other);
       if (otherMeta && otherPos && !isMountLayer(otherMeta.layer)) {
-        return otherPos.x + widthOf(other) / 2;
+        return anchorOf(other);
       }
     }
     return undefined;
@@ -768,6 +900,46 @@ export function layoutCanvas(
     dataItems.push({ unitId: mountNodeIdOf(m.unitId), anchor });
   }
 
+  /**
+   * ★★★ v29：**同一个数据体的多条挂载记录 → 只留一条** ★★★
+   *
+   * ★ 为什么需要：
+   *   真实数据里，同一个数据体会有**多条**挂载记录：
+   *     `AgentChatRequest` —— 入口的入参一条、
+   *     功能层的入参一条、功能层的「方法体内引用」一条。
+   *
+   *   ★ 旧实现：每条记录都 push → 同一个框被**放三次**
+   *     （后放的覆盖先放的）→ 它落在了**最后**那条记录的位置
+   *     （功能层），而语义上它应该属于**入口**（最上游）❌
+   *
+   * ★ 规则：**取最靠上游的那条** ——
+   *   也就是推进方向上**最小**的锚点。
+   *   数据体从上游流下来，它的「归属」在上游 ✅
+   */
+  {
+    const firstAnchor = new Map<string, number>();
+    for (const it of dataItems) {
+      const cur = firstAnchor.get(it.unitId);
+      if (cur === undefined || it.anchor < cur) {
+        firstAnchor.set(it.unitId, it.anchor);
+      }
+    }
+    for (let i = 0; i < dataItems.length; i++) {
+      const it = dataItems[i]!;
+      it.anchor = firstAnchor.get(it.unitId)!;
+    }
+    // ★ 去重（同一个框只排一次）
+    const seen = new Set<string>();
+    for (let i = dataItems.length - 1; i >= 0; i--) {
+      const id = dataItems[i]!.unitId;
+      if (seen.has(id)) {
+        dataItems.splice(i, 1);
+      } else {
+        seen.add(id);
+      }
+    }
+  }
+
   // ── ② 支撑层 —— 锚在宿主上 ──
   for (const [hostId, list] of supportByHost) {
     const anchor = trunkAnchorOf(hostId);
@@ -778,55 +950,324 @@ export function layoutCanvas(
     }
   }
 
+  /**
+   * ★★★ v29：支撑层同样**去重** —— 同一个框只排一次 ★★★
+   *
+   * ★ 支撑层也可能有多条挂载记录
+   *   （同一个 util 被多个方法用 —— 各有一条记录）。
+   * ★ 取**最靠上游**的那条（和数据体一个口径）。
+   */
+  {
+    const firstAnchor = new Map<string, number>();
+    for (const it of supportItems) {
+      const cur = firstAnchor.get(it.unitId);
+      if (cur === undefined || it.anchor < cur) {
+        firstAnchor.set(it.unitId, it.anchor);
+      }
+    }
+    for (const it of supportItems) {
+      it.anchor = firstAnchor.get(it.unitId)!;
+    }
+    const seen = new Set<string>();
+    for (let i = supportItems.length - 1; i >= 0; i--) {
+      const id = supportItems[i]!.unitId;
+      if (seen.has(id)) {
+        supportItems.splice(i, 1);
+      } else {
+        seen.add(id);
+      }
+    }
+  }
+
+  /**
+   * ★★★ v29：**六区分段** —— 挂载框落在哪一段。
+   *
+   * ★ 判据：**离哪个主干带最近** —— 而不是「落在哪个区间里」。
+   *
+   *   ★ 为什么用「最近」：
+   *     带与带之间有 `BAND_GAP`（96px）的空隙，
+   *     空隙里的锚点**不属于任何一段** ——
+   *     用区间判定会漏掉它们（v29 初版的 bug）。
+   *     用「最近」判定，空隙里的锚点会归到**相邻的段** ✅
+   *
+   * ★ 返回值：该段的标识（层的 lo 值）。
+   * ★ 找不到任何主干带 → undefined（走整行排布兜底）。
+   */
+  const segmentOf = (
+    anchor: number,
+  ): { lo: number; hi: number; layer: string } | undefined => {
+    let best: { lo: number; hi: number; layer: string } | undefined;
+    let bestDist = Infinity;
+    for (const layer of ['entry', 'function', 'foundation']) {
+      const r = bandRange.get(layer);
+      if (!r) continue;
+      // ★ 到该带**中心**的距离
+      const center = (r.lo + r.hi) / 2;
+      const dist = Math.abs(anchor - center);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = { ...r, layer };
+      }
+    }
+    return best;
+  };
+
   const placeMounts = (
     items: MountItem[],
     side: '-' | '+',
     base: number,
   ): void => {
     if (!items.length) return;
-    const byAnchor = new Map<string, MountItem[]>();
-    for (const it of items) {
-      const key = String(Math.round(it.anchor));
-      const arr = byAnchor.get(key) ?? [];
-      arr.push(it);
-      byAnchor.set(key, arr);
-    }
-    for (const group of byAnchor.values()) {
-      // ★★★★ v28：**按这一组里最高的挂载框留出空间** ★★★★
-      //
-      //   ★ 旧实现固定用 `MOUNT_H`（34px）——
-      //     但数据体框会**撑高**（有字段 / 有方法时可达 154px），
-      //     于是它会**压到主干上** ❌
-      //
-      //   ★ 现在：这一组最高的框有多高，上方/下方就留多远。
-      //
-      //   ★ 注意：横截面方向要用**对应方向的尺寸** ——
-      //     横向模式的横截面是 y（看高度），
-      //     纵向模式的横截面是 x（看宽度）。
-      const tallest = group.reduce((max, it) => {
-        const meta = metaById.get(it.unitId);
-        if (!meta) return Math.max(max, MOUNT_H);
-        return direction === 'horizontal'
-          ? Math.max(max, mountHeightOf(meta))
-          : Math.max(max, MOUNT_W);
-      }, MOUNT_H);
 
-      group.forEach((it, i) => {
-        const lateral = i * (MOUNT_W + MOUNT_ROW_GAP);
-        if (direction === 'horizontal') {
-          const y =
-            side === '-'
-              ? base - MOUNT_ROW_OFFSET - tallest
-              : base + MOUNT_ROW_OFFSET;
-          positions.set(it.unitId, { x: it.anchor - MOUNT_W / 2 + lateral, y });
-        } else {
-          const x =
-            side === '-'
-              ? base - MOUNT_ROW_OFFSET - MOUNT_W
-              : base + MOUNT_ROW_OFFSET;
-          positions.set(it.unitId, { x, y: it.anchor - MOUNT_H / 2 });
-        }
-      });
+    // ══════════════════════════════════════════════════════════
+    // ★★★ v29：**按段分组** —— 「靠近对应的入口 / 功能 / 基础层」
+    // ══════════════════════════════════════════════════════════
+    //
+    //   ★ 用户原话：
+    //     「围绕链条，有左上/下，中上/下，右上/下，
+    //       尽量将数据体和支撑层靠近对应的入口、功能、基础层，
+    //       不要串在一起」
+    //
+    //   ★ 做法：
+    //     ① 按 `anchor` **最近的**主干带分组
+    //     ② 段内按锚点排序 → 整簇**以簇心为基准**排开
+    //     ③ 溢出由**防重叠 pass**兜底
+    const segmentGroups = new Map<string, { layer: string; items: MountItem[] }>();
+    const looseItems: MountItem[] = [];
+
+    for (const it of items) {
+      const seg = segmentOf(it.anchor);
+      if (!seg) {
+        looseItems.push(it);
+        continue;
+      }
+      const key = `${seg.layer}@${Math.round(seg.lo)}`;
+      const entry = segmentGroups.get(key) ?? { layer: seg.layer, items: [] };
+      entry.items.push(it);
+      segmentGroups.set(key, entry);
+    }
+
+    /**
+     * ★ 段内排布 —— **六区模型**：一区一列，区内沿横截方向叠。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * ★ 几何约束（这是设计的**根本原因**）
+     * ══════════════════════════════════════════════════════════════
+     *
+     *   主干带在**推进方向**上只有 `NODE_W`（190px）宽 ——
+     *   一条带就那么宽，装不下几十个挂载框。
+     *
+     *   而主干带在**横截方向**上很高（20 个功能层节点竖排 = 上千 px）。
+     *
+     *   ★ 所以：
+     *     推进方向 → **一区一列**（区 = 入口段/功能段/基础段）
+     *     横截方向 → **区内堆叠**（这是唯一有空间的地方）
+     *
+     *   ┌──────┬──────┬──────┐
+     *   │ 左上  │ 中上  │ 右上  │ ← 数据体行（trunk 上方）
+     *   │  ↑叠  │  ↑叠  │  ↑叠  │
+     *   ├──────┼──────┼──────┤
+     *   │ 主干  │ 主干  │ 主干  │ ← 入口段 / 功能段 / 基础段
+     *   ├──────┼──────┼──────┤
+     *   │ 左下  │ 中下  │ 右下  │ ← 支撑层行（trunk 下方）
+     *   │  ↓叠  │  ↓叠  │  ↓叠  │
+     *   └──────┴──────┴──────┘
+     *
+     * ══════════════════════════════════════════════════════════════
+     * ★ 关键：不重叠靠「区」隔离，不靠「列内对齐」
+     * ══════════════════════════════════════════════════════════════
+     *
+     *   区内沿横截方向叠 → 同一区内的框**上下排开**，
+     *   永远不会互相遮挡 ✅
+     *   不同区在推进方向上**分开的** → 也不会互相遮挡 ✅
+     *
+     * @param group  这一段的框
+     */
+    const placeInSegment = (
+      group: MountItem[],
+      seg: { lo: number; hi: number },
+      layer: string,
+    ): void => {
+      // ★ 区自己的**横截面**范围 —— 挂载贴着**自己这一段**排
+      const ze = zoneExtent.get(layer);
+      // ★ 兜底：没有该段信息时用全局范围
+      const zoneLo = ze?.lo ?? trunkTop;
+      const zoneHi = ze?.hi ?? trunkBottom;
+
+      // ★ 框在**横截方向**上的尺寸（决定叠一列要多高 / 多宽）
+      const crossSizeOf = (unitId: string): number => {
+        const meta = metaById.get(unitId);
+        if (direction === 'horizontal') return meta ? mountHeightOf(meta) : MOUNT_H;
+        return MOUNT_W;
+      };
+
+      // ★ 推进方向的尺寸（横向模式恒为 MOUNT_W；纵向模式高度可变）
+      const alongSizeOf = (unitId: string): number => {
+        const meta = metaById.get(unitId);
+        if (direction === 'horizontal') return MOUNT_W;
+        return meta ? mountHeightOf(meta) : MOUNT_H;
+      };
+
+      // ★ 按锚点排序（锚点 = 挂载的「语义位置」，决定先放哪个）
+      const sorted = [...group].sort((a, b) => a.anchor - b.anchor);
+
+      // ══════════════════════════════════════════════════════════
+      // ★ 区内沿**横截方向**叠 —— 从主干往外推
+      // ══════════════════════════════════════════════════════════
+      //
+      //   ★ 为什么沿横截面而不是沿推进方向：
+      //     推进方向上三个区是**并排**的（各 190px 宽），
+      //     区内再沿推进方向排就必然**溢出到邻区** → 遮挡 ❌
+      //
+      //   ★ 沿横截面叠 → 每个区自己一列，
+      //     高度够（主干本身就有上千 px 高）✅
+      //
+      //   ★ 推进方向的位置：**区的中心** ——
+      //     横向模式：区 = 一条带（x 固定）
+      //     纵向模式：区 = 一条带（y 固定）
+      //     两边都钉在区中心 → 三个区**互不干扰** ✅
+      let crossCursor = 0;
+      for (const it of sorted) {
+        const cs = crossSizeOf(it.unitId);
+        const sz = alongSizeOf(it.unitId);
+        // ★ 推进方向：**锚点**（语义位置），但**限制在区的范围内** ★
+        //
+        //   ★ 为什么不用「区中心」：
+        //     数据体从上游流到下游，它的锚点是那段**中点** ——
+        //     钉在锚点上才看得出「它从哪流到哪」✅
+        //     （v29 初版钉区中心，丢掉了这个语义）
+        //
+        //   ★ 为什么还要限制在区内：
+        //     锚点可能落在两个区**之间**（比如「功能 → 基础」的中点）——
+        //     完全不限制的话，它会跑到区外面，
+        //     就「不靠近对应的层」了 ❌
+        //
+        //   ★ 折中：**夹到区范围内** ——
+        //     在区里就用锚点（保留语义），
+        //     出区就贴到区边缘（保证归属清晰）。
+        const along = Math.max(seg.lo, Math.min(it.anchor, seg.hi));
+        // ★ 横截面：贴着**自己这一段**（zoneLo / zoneHi）排
+        setMountPosInZone(it.unitId, along, crossCursor, side, zoneLo, zoneHi);
+        const step = (direction === 'horizontal' ? cs : sz) + MOUNT_ROW_GAP;
+        // ★ cross 恒为**正数**（离主干的距离）——
+        //   方向由 side 决定（上面还是下面），不靠符号表达
+        crossCursor += step;
+      }
+    };
+
+    /**
+     * ★ 落位 —— 把一个挂载框写到 `positions`（**贴着某一段**）。
+     *
+     * @param along  推进方向的**中心**（不是左边）
+     * @param cross  离挂载行的距离（**正数**，往外叠用）
+     * @param zoneLo 段的横截面**起点**（上边 / 左边）
+     * @param zoneHi 段的横截面**终点**（下边 / 右边）
+     */
+    const setMountPosInZone = (
+      unitId: string,
+      along: number,
+      cross: number,
+      side: '-' | '+',
+      zoneLo: number,
+      zoneHi: number,
+    ): void => {
+      const meta = metaById.get(unitId);
+      // ★ 横截面尺寸 —— 决定挂载行离主干多远
+      const crossSize = meta
+        ? direction === 'horizontal'
+          ? mountHeightOf(meta)
+          : MOUNT_W
+        : MOUNT_H;
+
+      if (direction === 'horizontal') {
+        // ★ side '-' = 数据体行在段的**上方**（y 更小）
+        const y =
+          side === '-'
+            ? zoneLo - MOUNT_ROW_OFFSET - crossSize - cross
+            : zoneHi + MOUNT_ROW_OFFSET + cross;
+        // ★ along 是**中心**，宽度固定 `MOUNT_W`
+        positions.set(unitId, { x: along - MOUNT_W / 2, y });
+      } else {
+        // ★ side '-' = 数据体行在段的**左侧**（x 更小）
+        const x =
+          side === '-'
+            ? zoneLo - MOUNT_ROW_OFFSET - MOUNT_W - cross
+            : zoneHi + MOUNT_ROW_OFFSET + cross;
+        // ★ 纵向模式：推进方向是 y，高度可变（数据体可达 154px）
+        const h = meta ? mountHeightOf(meta) : MOUNT_H;
+        positions.set(unitId, { x, y: along - h / 2 });
+      }
+    };
+
+    /**
+     * ★ 落位 —— 把一个挂载框写到 `positions`。
+     *
+     * @param along  推进方向的**中心**（不是左边）
+     * @param cross  离挂载行的距离（**正数**，往外叠用）
+     */
+    const setMountPos = (
+      unitId: string,
+      along: number,
+      cross: number,
+      side: '-' | '+',
+      base: number,
+    ): void => {
+      const meta = metaById.get(unitId);
+      // ★ 横截面尺寸 —— 决定挂载行离主干多远
+      const crossSize = meta
+        ? direction === 'horizontal'
+          ? mountHeightOf(meta)
+          : MOUNT_W
+        : MOUNT_H;
+
+      if (direction === 'horizontal') {
+        // ★ side '-' = 数据体行在主干**上方**（y 更小）
+        const y =
+          side === '-'
+            ? base - MOUNT_ROW_OFFSET - crossSize - cross
+            : base + MOUNT_ROW_OFFSET + cross;
+        // ★ along 是**中心**，宽度固定 `MOUNT_W`
+        positions.set(unitId, { x: along - MOUNT_W / 2, y });
+      } else {
+        // ★ side '-' = 数据体行在主干**左侧**（x 更小）
+        const x =
+          side === '-'
+            ? base - MOUNT_ROW_OFFSET - MOUNT_W - cross
+            : base + MOUNT_ROW_OFFSET + cross;
+        // ★ 纵向模式：推进方向是 y，高度可变（数据体可达 154px）
+        const h = meta ? mountHeightOf(meta) : MOUNT_H;
+        positions.set(unitId, { x, y: along - h / 2 });
+      }
+    };
+
+    // ── 逐段排布 ──
+    for (const [, entry] of segmentGroups) {
+      const seg = segmentOf(entry.items[0]!.anchor)!;
+      placeInSegment(entry.items, seg, entry.layer);
+    }
+
+    // ── 找不到段的（游离挂载）→ 排在最后一段之后 ──
+    if (looseItems.length) {
+      // ★ 推进方向的**末尾** ——
+      //   横向模式是 x 的最大值，纵向模式是 y 的最大值。
+      const lastSeg =
+        bandRange.get('foundation') ?? bandRange.get('function') ?? bandRange.get('entry');
+      const endOfTrunk =
+        direction === 'horizontal'
+          ? (lastSeg?.hi ?? trunkBottom)
+          : (lastSeg?.hi ?? trunkBottom);
+      let cursor = endOfTrunk + SEGMENT_GAP;
+      for (const it of looseItems) {
+        const meta = metaById.get(it.unitId);
+        const sz =
+          direction === 'horizontal'
+            ? MOUNT_W
+            : meta
+              ? mountHeightOf(meta)
+              : MOUNT_H;
+        setMountPos(it.unitId, cursor + sz / 2, 0, side, base);
+        cursor += sz + MOUNT_ROW_GAP;
+      }
     }
   };
 
@@ -862,7 +1303,7 @@ export function layoutCanvas(
         const otherMeta = metaById.get(other);
         const otherPos = positions.get(other);
         if (otherMeta && otherPos && !isMountLayer(otherMeta.layer)) {
-          anchor = otherPos.x + widthOf(other) / 2;
+          anchor = anchorOf(other);
           break;
         }
       }
@@ -880,19 +1321,206 @@ export function layoutCanvas(
     if (unanchored.length) {
       const tailOffset = offset;
       const orphanBase = trunkBottom + MOUNT_ROW_OFFSET * 2;
-      unanchored.forEach((id, i) => {
+      // ★★★ v29：兜底行也要**保证不重叠** ★★★
+      //
+      //   旧实现按固定的 `MOUNT_H`（34px）步进 ——
+      //   但数据体框会**撑高**（有字段时可达 154px），
+      //   于是相邻的两个孤儿框**压在一起** ❌
+      //
+      //   现在按每个框的**实际高度**累加。
+      let cursor = tailOffset;
+      unanchored.forEach((id) => {
+        const meta = metaById.get(id);
         if (direction === 'horizontal') {
-          positions.set(id, {
-            x: tailOffset + i * (MOUNT_W + MOUNT_ROW_GAP),
-            y: orphanBase,
-          });
+          positions.set(id, { x: cursor, y: orphanBase });
+          cursor += MOUNT_W + MOUNT_ROW_GAP;
         } else {
-          positions.set(id, {
-            x: trunkBottom + MOUNT_ROW_OFFSET * 2,
-            y: tailOffset + i * (MOUNT_H + MOUNT_ROW_GAP),
-          });
+          // ★ 纵向模式：推进方向是 y ——
+          //   步进必须按**实际高度**算（数据体框可达 154px），
+          //   否则相邻的孤儿框会压在一起 ❌
+          const h = meta ? mountHeightOf(meta) : MOUNT_H;
+          positions.set(id, { x: orphanBase, y: cursor });
+          cursor += h + MOUNT_ROW_GAP;
         }
       });
+    }
+  }
+
+  // ══════════════════════════════════════════════════════════
+  // ★★★ v29：**最终防重叠** —— 「任何情况下都不会互相遮挡」
+  // ══════════════════════════════════════════════════════════
+  //
+  //   ★ 用户原话：
+  //     「当前还是会有存在不同node间重复遮挡的问题，
+  //       首先保障任何情况下都不会互相遮挡」
+  //
+  //   ★ 设计原则（v29 修正）：
+  //     **只挪真正重叠的，不挪不重叠的**。
+  //     之前的版本把所有节点都重算了一遍 ——
+  //     于是「挂载对齐锚点」的语义被破坏了
+  //     （挂载框不再正对它的宿主节点）。
+  //
+  //   ★ 做法：
+  //     ① 只处理**挂载节点** —— 主干节点的位置是布局的**核心语义**
+  //        （等距三层、层内竖排），绝不能动。
+  //     ② 两两检查**真实重叠**（两个矩形有交集）。
+  //     ③ 重叠了 → 沿推进方向推开（推到对方的外侧），
+  //        推不开就沿横截方向让开（换一行）。
+  //     ④ **不重叠 → 一点不动** ✅
+  {
+    /**
+     * ★ 节点在两个轴上的尺寸。
+     *
+     * ★ `alongSize` = 推进方向的长度（x / y）
+     * ★ `crossSize` = 横截方向的长度（y / x）
+     */
+    const sizeOf = (id: string): { alongSize: number; crossSize: number } => {
+      const meta = metaById.get(id);
+      if (!meta) return { alongSize: NODE_W, crossSize: NODE_H };
+      if (isMountLayer(meta.layer)) {
+        // ★ 挂载：推进方向长度 = 宽度（横向）/ 高度（纵向）
+        //   横截方向长度 = 高度（横向）/ 宽度（纵向）
+        return direction === 'horizontal'
+          ? { alongSize: MOUNT_W, crossSize: mountHeightOf(meta) }
+          : { alongSize: mountHeightOf(meta), crossSize: MOUNT_W };
+      }
+      // ★ 主干：推进方向 = NODE_W / NODE_H，横截方向反之
+      return direction === 'horizontal'
+        ? { alongSize: NODE_W, crossSize: heightOf(meta) }
+        : { alongSize: heightOf(meta), crossSize: NODE_W };
+    };
+
+    /** ★ 挂载节点（可动）+ 主干节点（不可动，但参与冲突判定）。 */
+    interface Box {
+      id: string;
+      /** 推进方向的**中心** */
+      along: number;
+      /** 横截方向的**起点** */
+      cross: number;
+      /** 推进方向的长度 */
+      w: number;
+      /** 横截方向的长度 */
+      h: number;
+      movable: boolean;
+    }
+
+    const boxes: Box[] = [];
+    for (const [id, pos] of positions) {
+      const meta = metaById.get(id);
+      if (!meta) continue;
+      const { alongSize, crossSize } = sizeOf(id);
+      const isMount = isMountLayer(meta.layer);
+      boxes.push({
+        id,
+        along: direction === 'horizontal' ? pos.x + alongSize / 2 : pos.y + alongSize / 2,
+        cross: direction === 'horizontal' ? pos.y : pos.x,
+        w: alongSize,
+        h: crossSize,
+        movable: isMount,
+      });
+    }
+
+    /** ★ 真实重叠判定 —— 两个矩形有交集。 */
+    const overlaps = (a: Box, b: Box): boolean =>
+      Math.abs(a.along - b.along) < (a.w + b.w) / 2 &&
+      a.cross < b.cross + b.h &&
+      b.cross < a.cross + a.h;
+
+    /** ★ 挂载节点按「沿推进方向」排序 —— 从左到右依次处理。 */
+    const movableBoxes = boxes
+      .filter((b) => b.movable)
+      .sort((a, b) => a.along - b.along);
+
+    /** ★ 已定稿的框（含所有主干节点）。 */
+    const settled: Box[] = boxes.filter((b) => !b.movable);
+
+    /**
+     * ★★★ v29：**槽位搜索** —— 保证**任何情况下都不重叠** ★★★
+     *
+     * ══════════════════════════════════════════════════════════════
+     * ★ 算法
+     * ══════════════════════════════════════════════════════════════
+     *
+     *   对每个挂载框：
+     *     ① 沿着**横截轴**从「贴近主干」的位置开始，
+     *        一步步往外扫（步进 = 自身高度 + 间距）；
+     *     ② 找到第一个**不与任何已定稿框重叠**的位置 → 落位 ✅
+     *     ③ 扫完一圈还找不到 → 沿**推进轴**让开一点再试
+     *
+     * ══════════════════════════════════════════════════════════════
+     * ★ 为什么这样一定能收敛
+     * ══════════════════════════════════════════════════════════════
+     *
+     *   横截轴是**无界**的 —— 只要一直往外扫，
+     *   总会找到一块空地（前面定稿的框是有限的）。
+     *   所以**必然**能找到不重叠的位置 ✅
+     *
+     * ══════════════════════════════════════════════════════════════
+     * ★ 为什么沿横截轴扫，而不是沿推进轴
+     * ══════════════════════════════════════════════════════════════
+     *
+     *   六区布局里，**横截轴**才是「往外叠」的方向 ——
+     *   同一区的框本来就该在横截方向上排开。
+     *   沿推进轴推会破坏「归到哪一区」的语义 ❌
+     *
+     * ★ 但**跨区**冲突（不同区的框撞上了）怎么办？
+     *   它们的横截区间**不相交**（一上一下 / 一左一右），
+     *   所以横截扫描时不会撞到它们 ——
+     *   只有推进区间相交才会撞上，那就沿推进轴让开。
+     */
+    for (const b of movableBoxes) {
+      let along = b.along;
+      let cross = b.cross;
+
+      // ★ 沿横截轴**逐步往外扫** ——
+      //   起点就是当前 cross（贴着主干的理想位置）。
+      let found = false;
+      for (let step = 0; step < 200; step++) {
+        const candidate: Box = { ...b, along, cross };
+        const hit = settled.find((s) => overlaps(candidate, s));
+        if (!hit) {
+          found = true;
+          break;
+        }
+        // ★ 撞上了 → 往外挪一格（自身高度 + 间距）
+        const stepSize = b.h + MIN_NODE_GAP;
+        // ★ 方向：**远离主干** ——
+        //   数据体行在主干上方/左侧 → 往上/往左挪；
+        //   支撑层行在主干下方/右侧 → 往下/往右挪。
+        const outward = b.cross <= trunkCrossCenter ? -stepSize : stepSize;
+        cross += outward;
+      }
+
+      // ★ 横截轴扫完还撞 → 沿**推进轴**让开一点，再扫一轮
+      if (!found) {
+        for (const s of settled) {
+          if (!overlaps({ ...b, along, cross }, s)) continue;
+          const pushRight = s.along + s.w / 2 + MIN_NODE_GAP + b.w / 2;
+          const pushLeft = s.along - s.w / 2 - MIN_NODE_GAP - b.w / 2;
+          along = pushRight - b.along <= b.along - pushLeft ? pushRight : pushLeft;
+        }
+        // ★ 再扫一轮横截轴（此时推进方向已经让开了）
+        for (let step = 0; step < 200; step++) {
+          const candidate: Box = { ...b, along, cross };
+          if (!settled.some((s) => overlaps(candidate, s))) {
+            found = true;
+            break;
+          }
+          const stepSize = b.h + MIN_NODE_GAP;
+          const outward = b.cross <= trunkCrossCenter ? -stepSize : stepSize;
+          cross += outward;
+        }
+      }
+
+      // ★ 写回（along 是**中心**，cross 是**起点**）
+      if (direction === 'horizontal') {
+        positions.set(b.id, { x: along - b.w / 2, y: cross });
+      } else {
+        positions.set(b.id, { x: cross, y: along - b.w / 2 });
+      }
+
+      // ★ 定稿 —— 后续的挂载要避开它
+      settled.push({ ...b, along, cross });
     }
   }
 

@@ -55,6 +55,7 @@ import {
   type RelationDensity,
   type RelationDetail,
   type RelationView,
+  type DetailFlags,
 } from './views/relations.js';
 import { runDriftRules } from './views/check.js';
 import { renderViews } from './views/render.js';
@@ -840,6 +841,16 @@ export class Harness {
     density: RelationDensity = 'standard',
     showInjected = false,
     detail?: RelationDetail,
+    /**
+     * ★★★ v29：**显示开关（位掩码）** —— 「显示什么」的**自由组合**。
+     *
+     * ★ 与 `detail` 的关系：
+     *   · `detail` —— 旧的五档快捷方式
+     *   · `flags`  —— 新的自由组合（用户在 rc-toolbar 里逐项勾选）
+     *
+     * ★ 两者都给了 → `flags` 优先。
+     */
+    flags?: DetailFlags,
   ): Promise<RelationView | null> {
     const facts = await this.factsStore.read();
     const links = await this.linkStore.read();
@@ -860,6 +871,7 @@ export class Harness {
       density,
       showInjected,
       detail,
+      flags,
     });
   }
 

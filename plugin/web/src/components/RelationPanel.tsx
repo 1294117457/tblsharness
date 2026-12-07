@@ -127,6 +127,71 @@ const DENSITY_OPTIONS: { value: RelationDensity; label: string; hint: string }[]
   },
 ];
 
+/**
+ * ★★★ v29：**显示开关** —— 「显示什么」的**自由组合**。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★ 为什么不用「密度」那一档就够了
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   密度是**加法**的（compact ⊂ standard ⊂ full），
+ *   但用户真正想要的组合**不成链**：
+ *     · 类框 + 数据体（不要支撑层）      → standard 没有
+ *     · 方法框 + 数据体 + 支撑层（不要辅助方法） → full 塞太多
+ *     · 类框 + 数据体 + 字段（不要方法行）      → 没有这样的档
+ *
+ *   ★ 用户原话（v29）：
+ *     「关于数据体、基础设施、辅助方法、字段，
+ *       都增加选择框在 rc-toolbar 让用户自由选择需要展示什么」
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★ 分工：哪些走后端，哪些纯前端
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   后端（要重新算图）：
+ *     · 数据体       data          —— 影响挂载点集合
+ *     · 基础设施/支撑层 support     —— 影响挂载点集合
+ *
+ *   纯前端（后端算了但可以不画）：
+ *     · 辅助方法     helper        —— 只影响方法列表的淡显/隐藏
+ *     · 字段         fields        —— 只影响数据体框里的字段行
+ *
+ *   ★ 前端那两个**不重新请求** —— 响应更快。
+ *     改成 state，在 `canvasData` 里过滤。
+ */
+const DISPLAY_TOGGLES: {
+  key: 'data' | 'support' | 'helper' | 'fields';
+  label: string;
+  hint: string;
+  /** ★ 是否需要重新请求后端 */
+  server: boolean;
+}[] = [
+  {
+    key: 'data',
+    label: '数据体',
+    hint: '数据体 —— PO / VO / DTO / Request（层间流动的数据）',
+    server: true,
+  },
+  {
+    key: 'support',
+    label: '基础设施',
+    hint: '基础设施 —— 工具类 / 转换器 / 上下文 / 配置（横切支撑）',
+    server: true,
+  },
+  {
+    key: 'helper',
+    label: '辅助方法',
+    hint: '辅助方法 —— 内部细节方法（关掉 = 完全不出现）',
+    server: false,
+  },
+  {
+    key: 'fields',
+    label: '字段',
+    hint: '字段 —— 数据体框里的字段列表',
+    server: false,
+  },
+];
+
 export interface RelationPanelProps {
   /** ★ 中心节点 id —— 单元 id / `entry:<id>` / `table:<key>` */
   centerId: string | null;
@@ -172,6 +237,24 @@ export function RelationPanel({
    *     full     完整 —— 再加上支撑层 + 全部挂载线
    */
   const [density, setDensity] = useState<RelationDensity>('standard');
+  /**
+   * ★★★ v29：**显示开关** —— 「显示什么」的**自由组合**。
+   *
+   *   ★ 分两档，理由是**代价不同**：
+   *     · `data` / `support` —— 影响**图的形状**（挂了哪些点）
+   *       → 必须重新请求后端
+   *     · `helper` / `fields` —— 只影响**框里画什么**
+   *       → 纯前端过滤，响应更快
+   *
+   *   ★ 默认值和内核的 `DEFAULT_DETAIL_FLAGS` 对齐 ——
+   *     数据体开、支撑层关、辅助方法开、字段开。
+   */
+  const [toggles, setToggles] = useState({
+    data: true,
+    support: false,
+    helper: true,
+    fields: true,
+  });
   // ★★★ v12：原 `highlighted` 状态已移除 ——
   //   高亮信息条被删掉后，面板层不再需要知道「谁被高亮了」。
   //   画布内部自己维护高亮状态。
@@ -186,7 +269,15 @@ export function RelationPanel({
     setLoading(true);
     setError(null);
     api
-      .relations(centerId, density)
+      .relations(centerId, density, false, undefined, {
+        nodeKind: 'method',
+        data: toggles.data,
+        support: toggles.support,
+        methodEdges: false,
+        helper: toggles.helper,
+        fields: toggles.fields,
+        mergeClasses: false,
+      })
       .then((v) => {
         if (!cancelled) setView(v);
       })
@@ -199,7 +290,7 @@ export function RelationPanel({
     return () => {
       cancelled = true;
     };
-  }, [centerId, density]);
+  }, [centerId, density, toggles.data, toggles.support]);
 
   // ── 画布数据 ──
   const canvasData = useMemo(() => {
@@ -303,7 +394,10 @@ export function RelationPanel({
                 },
               ]
             : []),
-          ...(n.siblings ?? []).map((s) => ({
+          ...(n.siblings ?? [])
+            // ★★★ v29：辅助方法开关 —— 关掉 = 辅助方法完全不出现
+            .filter((s) => toggles.helper || !s.helper)
+            .map((s) => ({
             id: s.id,
             name: s.name,
             active: false,
@@ -321,12 +415,15 @@ export function RelationPanel({
         //   ★ 只有数据体单元有字段 —— 其它层为 undefined。
         //   ★ 数据体中心模式下（内核只给一个框），
         //     这个框显示的就是「这个数据体长什么样」。
-        fields: n.fields?.map((f) => ({
-          name: f.name,
-          type: f.type,
-          required: f.required,
-          comment: f.comment,
-        })),
+        // ★★★ v29：**字段开关** —— 关掉 = 数据体框只显示类名 ★★★
+        fields: toggles.fields
+          ? n.fields?.map((f) => ({
+              name: f.name,
+              type: f.type,
+              required: f.required,
+              comment: f.comment,
+            }))
+          : undefined,
       })),
       edges: view.edges
         // ★ 指向被折叠入口的边 → 改指折叠节点
@@ -377,7 +474,7 @@ export function RelationPanel({
         hostMethod: m.hostMethod,
       })),
     };
-  }, [view]);
+  }, [view, toggles.helper, toggles.fields]);
 
   if (!centerId) {
     return (
@@ -514,20 +611,60 @@ export function RelationPanel({
           onDirectionChange={setDirection}
           /* ★★★ v12：密度控件 —— 挂进画布工具栏，和缩放 / 方向同一行 */
           toolbarExtra={
-            <div className="rp-density" role="group" aria-label="信息密度">
-              <span className="rp-density-label">密度</span>
-              {DENSITY_OPTIONS.map((d) => (
-                <button
-                  key={d.value}
-                  type="button"
-                  className={`rp-density-btn ${density === d.value ? 'active' : ''}`}
-                  onClick={() => setDensity(d.value)}
-                  aria-pressed={density === d.value}
-                  title={d.hint}
-                >
-                  {d.label}
-                </button>
-              ))}
+            <div className="rp-toolbar-extras">
+              {/* ══════════════════════════════════════════════════════
+                  ★★★ v29：**显示开关** —— 「显示什么」的自由选择
+                  ══════════════════════════════════════════════════════
+                  ★ 用户原话：
+                    「关于数据体、基础设施、辅助方法、字段，
+                      都增加选择框在 rc-toolbar 让用户自由选择需要展示什么」
+
+                  ★ 用**复选框**而不是分段按钮 ——
+                    这些是**互相独立**的开关，不是互斥档位。
+                    分段按钮表达不出「数据体开 + 支撑层关」这种组合。
+
+                  ★ 分成两组，中间用分隔线隔开 ——
+                    组内是**同类**的：
+                      · 左边 = 密度（信息量档位）
+                      · 右边 = 内容开关（要显示哪些东西）
+                  */}
+              <div className="rp-density" role="group" aria-label="信息密度">
+                <span className="rp-density-label">密度</span>
+                {DENSITY_OPTIONS.map((d) => (
+                  <button
+                    key={d.value}
+                    type="button"
+                    className={`rp-density-btn ${density === d.value ? 'active' : ''}`}
+                    onClick={() => setDensity(d.value)}
+                    aria-pressed={density === d.value}
+                    title={d.hint}
+                  >
+                    {d.label}
+                  </button>
+                ))}
+              </div>
+
+              <span className="rc-sep" />
+
+              <div className="rp-toggles" role="group" aria-label="显示内容">
+                <span className="rp-toggles-label">显示</span>
+                {DISPLAY_TOGGLES.map((t) => (
+                  <label
+                    key={t.key}
+                    className={`rp-toggle ${toggles[t.key] ? 'on' : ''}`}
+                    title={t.hint}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={toggles[t.key]}
+                      onChange={(e) =>
+                        setToggles((prev) => ({ ...prev, [t.key]: e.target.checked }))
+                      }
+                    />
+                    <span>{t.label}</span>
+                  </label>
+                ))}
+              </div>
             </div>
           }
         />

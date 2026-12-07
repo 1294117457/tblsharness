@@ -4,13 +4,26 @@ import { parseMethodId } from '../ir/methodId.js';
 import type { Link } from '../ir/link.js';
 import type { RelationDetail } from './relations/detail.js';
 import { DETAIL_RULES, detailFromLegacy } from './relations/detail.js';
+import type { DetailFlags } from './relations/detail.js';
 import type { RelationGranularity } from './relations/granularity.js';
 import { buildMethodView } from './relations/methodView.js';
 import { isAccessorMethod } from './relations/common.js';
 import { isRedundantEntryNode } from './relations/common.js';
 
 export type { RelationDetail } from './relations/detail.js';
-export { DETAIL_RULES, DETAIL_HINT, DETAIL_LABEL, detailFromLegacy } from './relations/detail.js';
+export {
+  DETAIL_RULES,
+  DETAIL_HINT,
+  DETAIL_LABEL,
+  detailFromLegacy,
+  // ★★★ v29：自由组合的显示开关
+  DEFAULT_DETAIL_FLAGS,
+  flagsFromQuery,
+  flagsToQuery,
+  flagsFromDetail,
+  detailFromFlags,
+} from './relations/detail.js';
+export type { DetailFlags } from './relations/detail.js';
 export type { RelationGranularity } from './relations/granularity.js';
 export { GRANULARITY_RULES } from './relations/granularity.js';
 
@@ -147,6 +160,21 @@ export interface RelationNode {
    *   ★ 只有数据体单元才有字段 —— 其它层为 undefined。
    */
   fields?: FieldSig[];
+  /**
+   * ★★★ v29：**类内自引用** —— 「这个类的方法调了自己类的方法」。
+   *
+   *   ★ 场景：`PoolService#list` 调了 `PoolService#memberCounts` ——
+   *     类去重后它们在**同一个框**里，
+   *     画布上就看不到「它们之间有调用」了 ——
+   *     自引用边会变成「自己连自己」，视觉上等于消失。
+   *
+   *   ★ 所以内核把这类自引用**单独记下来**：
+   *     `['list() → memberCounts()']`
+   *     前端渲染成类框里的一行橙色提示。
+   *
+   *   ★ 语义：这是「类内部的协作」，不是「跨类的链路」。
+   */
+  selfRefs?: string[];
 }
 
 /** 一条关联边。 */
@@ -365,6 +393,18 @@ export interface BuildRelationsOptions {
   detail?: RelationDetail;
 
   /**
+   * ★★★ v29：**显示开关（位掩码）** —— 「显示什么」的**自由组合**。
+   *
+   * ★ 与 `detail` 的关系：
+   *   · `detail` —— 旧的**五档快捷方式**（向后兼容）
+   *   · `flags` —— 新的**自由组合**（用户在 rc-toolbar 里逐项勾选）
+   *
+   * ★ 两者都给了 → `flags` 优先。
+   *   都没给 → 按 `density` + `granularity` 推导。
+   */
+  flags?: DetailFlags;
+
+  /**
    * ★★★ v16：**粒度（granularity）** —— 「看清到哪一层」。
    *
    * ★ method 方法级 / class 类级 / mixed 混合
@@ -457,7 +497,22 @@ export function buildRelations(
   const granularity: RelationGranularity = options.granularity ?? 'mixed';
   const detail: RelationDetail =
     options.detail ?? detailFromLegacy(density, granularity);
-  const shows = DETAIL_RULES[detail];
+  // ★★★ v29：**显示开关组** —— `flags` 优先于 `detail` 档位。
+  //
+  //   ★ `flags` 是位掩码解析出来的自由组合，
+  //     `detail` 是旧的五档快捷方式。
+  //   ★ 都没给 → 按 density + granularity 推导（老行为不变）。
+  const shows: DetailFlags = options.flags
+    ? options.flags
+    : {
+        nodeKind: DETAIL_RULES[detail].nodeKind,
+        data: DETAIL_RULES[detail].data,
+        support: DETAIL_RULES[detail].support,
+        methodEdges: DETAIL_RULES[detail].methodEdges,
+        helper: DETAIL_RULES[detail].helper,
+        fields: DETAIL_RULES[detail].fields,
+        mergeClasses: DETAIL_RULES[detail].mergeClasses,
+      };
 
   const unitById = new Map(units.map((u) => [u.id, u]));
   const entryById = new Map(entries.map((e) => [e.id, e]));
@@ -700,6 +755,7 @@ export function buildRelations(
           maxDepth: Math.max(maxDepth, METHOD_VIEW_DEPTH),
           granularity,
           detail,
+          flags: shows,
         })
       : undefined;
     if (methodView) return methodView;
@@ -753,11 +809,12 @@ export function buildRelations(
         unitById,
         chainsOfUnit,
         // ★ 同上 —— 方法级 BFS 有自己的跳数预算
-        maxDepth: Math.max(maxDepth, METHOD_VIEW_DEPTH),
-        granularity,
-        detail,
-        // ★ 入口中心 —— 中心框是**入口框**，handler 方法降为 depth 1
-        entryCenter: {
+          maxDepth: Math.max(maxDepth, METHOD_VIEW_DEPTH),
+          granularity,
+          detail,
+          flags: shows,
+          // ★ 入口中心 —— 中心框是**入口框**，handler 方法降为 depth 1
+          entryCenter: {
           entryId: entry.id,
           label: entry.label,
           path: entry.path,
@@ -849,7 +906,9 @@ export function buildRelations(
       // ★ 副标题 = 文件路径
       sub: centerUnit.file,
       // ★ 字段 —— 数据体的框显示的是它（支撑层一般没有字段）
-      fields: centerUnit.fields ?? [],
+      //
+      // ★★★ v29：受「字段」开关控制 —— 关掉就不下发字段。
+      fields: shows.fields ? (centerUnit.fields ?? []) : undefined,
       // ★ 方法只留「有业务含义的」
       method: businessMethods.length
         ? methodRefOf(centerUnit, businessMethods[0]!)

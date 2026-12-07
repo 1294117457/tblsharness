@@ -740,6 +740,130 @@ export type RelationDensity = 'compact' | 'standard' | 'full';
  */
 export type RelationDetail = 'chain' | 'flow' | 'dense' | 'class' | 'full';
 
+/**
+ * ★★★ v29：**显示开关** —— 「显示什么」的**自由组合**。
+ *
+ *   ★ 五档（`RelationDetail`）是**加法**的 ——
+ *     用户想要的组合远不止五档：
+ *       · 类框 + 数据体（不要支撑层）
+ *       · 方法框 + 数据体 + 支撑层（不要辅助方法）
+ *       · 类框 + 数据体 + 字段（不要方法行）
+ *
+ *   ★ 用户原话（v29）：
+ *     「关于数据体、基础设施、辅助方法、字段，
+ *       都增加选择框在 rc-toolbar 让用户自由选择需要展示什么」
+ *
+ *   ★ 走 HTTP 时：`?detail=method|data|support|helper|fields`
+ *     （竖线分隔；与五档**共存**，按参数内容分流）
+ */
+export interface DetailFlags {
+  /** ★ 节点形态 —— 'method' 一个方法一个框 / 'class' 一个类一个框 */
+  nodeKind: 'method' | 'class';
+  /** ★ 数据体（PO / VO / DTO / Request） */
+  data: boolean;
+  /** ★ 基础设施 / 支撑层（util / converter / context / 配置） */
+  support: boolean;
+  /** ★ 方法级边 —— 连线上标出「调了哪个方法」 */
+  methodEdges: boolean;
+  /** ★ 辅助方法 —— 关掉 = 辅助方法完全不出现 */
+  helper: boolean;
+  /** ★ 字段 —— 数据体框里是否显示字段行 */
+  fields: boolean;
+  /** ★ 类去重 —— 一个类只显示一次（默认关） */
+  mergeClasses: boolean;
+}
+
+/**
+ * ★★★ v29：开关组 → 位掩码字符串（**完整快照**）。
+ *
+ *   `method|data|-support|-helper|fields|-methodEdges|-mergeClasses`
+ *
+ *   ★ 每个开关都出现 —— 关的带 `-` 前缀（保证可逆）。
+ */
+export function flagsToQuery(flags: DetailFlags): string {
+  const parts: string[] = [flags.nodeKind];
+  parts.push(flags.data ? 'data' : '-data');
+  parts.push(flags.support ? 'support' : '-support');
+  parts.push(flags.methodEdges ? 'methodEdges' : '-methodEdges');
+  parts.push(flags.helper ? 'helper' : '-helper');
+  parts.push(flags.fields ? 'fields' : '-fields');
+  parts.push(flags.mergeClasses ? 'mergeClasses' : '-mergeClasses');
+  return parts.join('|');
+}
+
+/**
+ * ★★★ v29：位掩码字符串 → 开关组。
+ *
+ *   ★ 支持两种写法：
+ *     ① 完整快照：`method|data|-support|-helper|fields`
+ *        —— `-` 前缀 = 明确关闭
+ *     ② 简写：`method|data|support`
+ *        —— 只列出「开着的」，没列的 = 默认值
+ *
+ *   ★ 解析不出任何已知开关 → undefined（让调用方回落旧逻辑）。
+ */
+export function flagsFromQuery(raw: string): DetailFlags | undefined {
+  if (!raw) return undefined;
+  const parts = raw
+    .split('|')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!parts.length) return undefined;
+
+  const flags: DetailFlags = {
+    nodeKind: 'method',
+    data: false,
+    support: false,
+    methodEdges: false,
+    helper: true,
+    fields: true,
+    mergeClasses: false,
+  };
+  let matched = false;
+
+  for (const rawPart of parts) {
+    const off = rawPart.startsWith('-');
+    const p = off ? rawPart.slice(1) : rawPart;
+    switch (p) {
+      case 'method':
+        flags.nodeKind = 'method';
+        matched = true;
+        break;
+      case 'class':
+        flags.nodeKind = 'class';
+        matched = true;
+        break;
+      case 'data':
+        flags.data = !off;
+        matched = true;
+        break;
+      case 'support':
+        flags.support = !off;
+        matched = true;
+        break;
+      case 'methodEdges':
+        flags.methodEdges = !off;
+        matched = true;
+        break;
+      case 'helper':
+        flags.helper = !off;
+        matched = true;
+        break;
+      case 'fields':
+        flags.fields = !off;
+        matched = true;
+        break;
+      case 'mergeClasses':
+        flags.mergeClasses = !off;
+        matched = true;
+        break;
+      default:
+        break;
+    }
+  }
+  return matched ? flags : undefined;
+}
+
 /** ★ 关联视图 —— 选中一个点之后的完整上下文。 */
 export interface RelationView {
   /** 中心节点 */

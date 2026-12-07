@@ -158,7 +158,17 @@ describe('layoutCanvas —— 主干 + 挂载', () => {
     const byId = new Map(data.nodes.map((n) => [n.id, n]));
     const c1 = byId.get('conv1')!;
     const c2 = byId.get('conv2')!;
-    expect(c1.x).not.toBe(c2.x);
+    // ★★★ v29：同一宿主的多个挂载**竖着排成一列** ——
+    //   横截方向（y）错开，推进方向（x）**对齐**。
+    //
+    //   ★ 为什么要竖着排：
+    //     横向排开就变成「串成一长排」了 ——
+    //     那正是用户要避免的（「不要串在一起」）❌
+    //     竖着排成列 → 一眼看出「这几个都是 f 用的」✅
+    expect(c1.x).toBe(c2.x);
+    expect(c1.y).not.toBe(c2.y);
+    // ★ 两个框**不能重叠**
+    expect(c1.y + c1.h <= c2.y || c2.y + c2.h <= c1.y).toBe(true);
   });
 
   it('挂载边会画出来（数据体两段 / 支撑一段）', () => {

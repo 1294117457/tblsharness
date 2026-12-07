@@ -4,9 +4,11 @@ import type { RelationEdge, RelationMount, RelationNode, RelationTrunk } from '.
 import { applyGranularity } from './granularity.js';
 import type { RelationGranularity } from './granularity.js';
 import { DETAIL_RULES, detailFromLegacy } from './detail.js';
-import type { RelationDetail } from './detail.js';
+import type { DetailFlags, RelationDetail } from './detail.js';
 import { buildMethodMounts } from './mounts.js';
 import { buildMethodPath, methodRefsOf, parseMethodId } from './methodPath.js';
+import { mergeClasses } from './mergeClasses.js';
+import { classIdOf } from './granularity.js';
 import type { MethodPath } from './methodPath.js';
 import { isRedundantEntryNode } from './common.js';
 import { classifyMethodKind, type MethodKindContext } from '../../taxonomy/helper.js';
@@ -77,6 +79,10 @@ export interface BuildMethodViewOptions {
    *   ★ 与 `density` / `granularity` 并存时，`detail` 优先。
    */
   detail?: RelationDetail;
+  /**
+   * ★★★ v29：**显示开关（位掩码）** —— 优先于 `detail`。
+   */
+  flags?: DetailFlags;
 }
 
 /** 方法边的最小结构（避免 import 循环）。 */
@@ -115,7 +121,16 @@ export function buildMethodView(options: BuildMethodViewOptions): RelationView |
   const detail: RelationDetail =
     options.detail ??
     detailFromLegacy(density ?? 'standard', options.granularity ?? 'mixed');
-  const rules = DETAIL_RULES[detail];
+  // ★★★ v29：**显示开关组** —— `flags` 优先于 `detail` 档位。
+  const rules: DetailFlags = options.flags ?? {
+    nodeKind: DETAIL_RULES[detail].nodeKind,
+    data: DETAIL_RULES[detail].data,
+    support: DETAIL_RULES[detail].support,
+    methodEdges: DETAIL_RULES[detail].methodEdges,
+    helper: DETAIL_RULES[detail].helper,
+    fields: DETAIL_RULES[detail].fields,
+    mergeClasses: DETAIL_RULES[detail].mergeClasses,
+  };
 
   // ══════════════════════════════════════════════════════════
   // 1) 方法级双向链路
@@ -640,22 +655,85 @@ export function buildMethodView(options: BuildMethodViewOptions): RelationView |
   //     class / full → 类框（方法聚在框里）
   //
   //   ★ 旧的 `granularity` 参数仍然支持（映射已在上游完成）。
+  //
+  // ★★★ v29：**类去重** —— 「一个类只显示一次」 ★★★
+  //
+  //   ★ 用户原话：
+  //     「同时显示一个链路时，因为一个类中多个方法都有用到，
+  //       类重复显示的情况，这个我想改为类只显示一次，
+  //       对应所有用到的方法都高亮或者有所区分」
+  //
+  //   ★ 合并后：
+  //     · 一个类的所有方法 → **一个类框**
+  //     · 框里：中心方法（active）+ 链路上其它方法（onChain）+ 同文件其它方法
+  //     · 类内自引用 → 记到 `selfRefs`（不画成「自己连自己」的边）
+  //
+  //   ★ 为什么放在 `applyGranularity` **之前**：
+  //     `applyGranularity` 的 class 分支做的是「方法框 → 类框」的转换，
+  //     但它**丢掉了方法级区分**（哪些方法在链路上）。
+  //     我们先合并（保留信息），再走 `applyGranularity` 的 method/class 分支。
+  //   ★ 我们先合并（保留信息），再走 `applyGranularity` 的 method/class 分支。
+  //
+  // ★★★ v29：**受「类去重」开关控制** —— 默认**关** ★★★
+  //
+  //   ★ 为什么默认关：
+  //     方法级视图的价值是「精确到方法」——
+  //     节点 id 是方法级（`<unitId>#<method>`），
+  //     双击能定位到树里的**那个方法**。
+  //     开启类去重后节点 id 变成类级，定位精度下降。
+  //
+  //     ★ 这是一个**用户主动的取舍** —— 不该由默认值替他做。
+  const merged = rules.mergeClasses
+    ? mergeClasses({
+        nodes,
+        edges,
+        mounts,
+        classIdOf,
+        centerId: center.id,
+      })
+    : {
+        nodes: [...nodes.values()],
+        edges,
+        mounts,
+        methodToClass: new Map<string, string>(),
+        center,
+      };
+
+  // ★★★ v29：**辅助方法开关** —— 关掉 = 辅助方法完全不出现 ★★★
+  //
+  //   ★ 用户原话：
+  //     「复选框关掉 = 辅助方法完全不出现（树和画布都看不到）；
+  //       开 = 出现但淡显（现在的行为）」
+  //
+  //   ★ 这里只管**画布节点里的方法列表**（`siblings`）——
+  //     树侧由前端过滤（见 plugin/web 的 projectTree）。
+  //   ★ 链路上的**辅助方法节点**本身不受影响 ——
+  //     它是链路的真实一环，删掉会断链。
   const shaped = applyGranularity({
-    nodes,
-    edges,
-    mounts,
-    center,
+    nodes: new Map(merged.nodes.map((n) => [n.id, n])),
+    edges: merged.edges,
+    mounts: merged.mounts,
+    center: merged.center ?? center,
     // ★ v16.2：由显示层级决定 —— 不再由独立的粒度参数决定。
     granularity: rules.nodeKind === 'class' ? 'class' : 'method',
   });
+  // ★★★ v29：**辅助方法过滤** —— 关掉就不出现在方法列表里 ★★★
+  const filteredNodes = rules.helper
+    ? shaped.nodes
+    : shaped.nodes.map((n) => ({
+        ...n,
+        // ★ 只过滤**灰显的辅助方法**（siblings）——
+        //   中心方法 / 链路上其它方法不受影响（它们是链路的一环）。
+        siblings: n.siblings?.filter((s) => !s.helper),
+      }));
 
   return {
     center: shaped.center,
-    nodes: shaped.nodes.sort(byDepthThenLabel),
+    nodes: filteredNodes.sort(byDepthThenLabel),
     edges: shaped.edges,
-    groups: buildGroups(shaped.nodes),
+    groups: buildGroups(filteredNodes),
     tables: [],
-    entries: shaped.nodes.filter((n) => n.kind === 'entry'),
+    entries: filteredNodes.filter((n) => n.kind === 'entry'),
     mounts: shaped.mounts,
   };
 }

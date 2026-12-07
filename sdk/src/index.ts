@@ -27,3 +27,6 @@ export { EcpClient, createClient, StaleFactsError } from './client.js';
 export type { EcpClientOptions, EcpClientRequestOptions } from './client.js';
 
 export type * from './contract.js';
+
+// ★★★ v29：显示开关的位掩码编解码 —— **值导出**（不是纯类型）
+export { flagsToQuery, flagsFromQuery } from './contract.js';

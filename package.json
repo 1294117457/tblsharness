@@ -11,17 +11,17 @@
     "plugin/*"
   ],
   "scripts": {
-    "build": "npm run build -w codial-sdk && npm run build -w codial-core && npm run build -w @codial/launcher && npm run build -w @codial/plugin-web",
-    "build:sdk": "npm run build -w codial-sdk",
-    "build:core": "npm run build -w codial-core",
-    "build:launcher": "npm run build -w @codial/launcher",
-    "build:web": "npm run build -w @codial/plugin-web",
-    "dev": "npm run dev --workspace @codial/launcher --",
-    "start": "npm run start --workspace @codial/launcher --",
-    "list": "npm run list --workspace @codial/launcher --",
-    "test": "npm run test -w codial-core && npm run test -w @codial/launcher && npm run test -w @codial/plugin-web",
-    "typecheck": "npm run typecheck -w codial-sdk && npm run typecheck -w codial-core && npm run typecheck -w @codial/launcher && npm run typecheck -w @codial/plugin-web",
-    "typecheck:test": "npm run typecheck:test -w codial-core",
+    "build": "npm run build -w @dustporridge/codial-sdk && npm run build -w @dustporridge/codial-core && npm run build -w @dustporridge/codial-launcher && npm run build -w @dustporridge/codial-plugin-web",
+    "build:sdk": "npm run build -w @dustporridge/codial-sdk",
+    "build:core": "npm run build -w @dustporridge/codial-core",
+    "build:launcher": "npm run build -w @dustporridge/codial-launcher",
+    "build:web": "npm run build -w @dustporridge/codial-plugin-web",
+    "dev": "npm run dev --workspace @dustporridge/codial-launcher --",
+    "start": "npm run start --workspace @dustporridge/codial-launcher --",
+    "list": "npm run list --workspace @dustporridge/codial-launcher --",
+    "test": "npm run test -w @dustporridge/codial-core && npm run test -w @dustporridge/codial-launcher && npm run test -w @dustporridge/codial-plugin-web",
+    "typecheck": "npm run typecheck -w @dustporridge/codial-sdk && npm run typecheck -w @dustporridge/codial-core && npm run typecheck -w @dustporridge/codial-launcher && npm run typecheck -w @dustporridge/codial-plugin-web",
+    "typecheck:test": "npm run typecheck:test -w @dustporridge/codial-core",
     "clean": "node -e \"for (const p of ['sdk','core','launcher','plugin/web']) require('fs').rmSync(p+'/dist',{recursive:true,force:true})\""
   },
   "engines": {

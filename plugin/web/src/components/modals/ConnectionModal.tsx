@@ -5,7 +5,7 @@ import { useAppActions, useAppState } from '../../state/context';
 import type { ConnectionProfile, DriverInfo } from '../../api/types';
 
 /**
- * 数据库连接表单 —— 参考 harness-cursor 的 ConnectionProfile 模型。
+ * 数据库连接表单 —— 参考 codial-cursor 的 ConnectionProfile 模型。
  *
  * ★ 关键设计：
  *   - 驱动切换 → 字段动态变化（Postgres 要 host/port，SQLite 只要 file）

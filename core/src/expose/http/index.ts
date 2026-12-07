@@ -1,6 +1,6 @@
 import type { Server, IncomingMessage, ServerResponse } from 'node:http';
 import type { ConnectionProfile } from '../../kernel/connection/profile.js';
-import type { Harness } from '../../kernel/harness.js';
+import type { Codial } from '../../kernel/codial.js';
 import type { RelationDensity, RelationDetail } from '../../kernel/views/relations.js';
 import { flagsFromQuery } from '../../kernel/views/relations.js';
 import type { DetailFlags } from '../../kernel/views/relations.js';
@@ -70,7 +70,7 @@ function parseDetailFlags(raw: string | null): DetailFlags | undefined {
  * 内核的 HTTP 服务层 —— 供 Web 插件（或其它客户端）调用。
  *
  * ★ 这是 ② 号暴露方式：纯序列化层。
- *   所有业务逻辑都在 kernel/ 里（kernel/harness.ts），
+ *   所有业务逻辑都在 kernel/ 里（kernel/codial.ts），
  *   这里只做「HTTP ↔ 门面」的映射。
  *
  * ★ 工作区是一等抽象：
@@ -90,13 +90,13 @@ export async function startServer(options: {
   const http = await import('node:http');
   const fs = await import('node:fs/promises');
   const path = await import('node:path');
-  const { createHarness } = await import('../../kernel/harness.js');
+  const { createCodial } = await import('../../kernel/codial.js');
 
   let currentRoot = path.resolve(options.root);
-  let ecp = createHarness(currentRoot);
+  let codial = createCodial(currentRoot);
   const allowed = options.allowedRoots?.map((r) => path.resolve(r));
   // 当前工作区自动进入注册表
-  await ecp.registerWorkspace(currentRoot);
+  await codial.registerWorkspace(currentRoot);
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -106,7 +106,7 @@ export async function startServer(options: {
       if (pathname.startsWith('/api/')) {
         await handleApi(req, res, pathname, url.searchParams, {
           getRoot: () => currentRoot,
-          getEcp: () => ecp,
+          getCodial: () => codial,
           setRoot: async (root: string) => {
             const abs = path.resolve(root);
             if (allowed && !allowed.some((a) => a === abs || abs.startsWith(`${a}${path.sep}`))) {
@@ -115,13 +115,13 @@ export async function startServer(options: {
             const stat = await fs.stat(abs).catch(() => null);
             if (!stat?.isDirectory()) throw new Error(`目录不存在：${abs}`);
             currentRoot = abs;
-            ecp = createHarness(abs);
-            await ecp.registerWorkspace(abs);
+            codial = createCodial(abs);
+            await codial.registerWorkspace(abs);
             return abs;
           },
           listWorkspaces: async () => {
             const fsMod = await import('node:fs/promises');
-            const index = await ecp.listRegisteredWorkspaces();
+            const index = await codial.listRegisteredWorkspaces();
             const result: {
               id: string;
               name: string;
@@ -137,7 +137,7 @@ export async function startServer(options: {
                 name: w.name,
                 path: w.path,
                 activeId: index.activeId,
-                hasWorkspace: await fsMod.stat(path.join(w.path, 'ecp', 'workspace.json'))
+                hasWorkspace: await fsMod.stat(path.join(w.path, 'codial', 'workspace.json'))
                   .then(() => true).catch(() => false),
               });
             }
@@ -150,10 +150,10 @@ export async function startServer(options: {
             }
             const stat = await fs.stat(abs).catch(() => null);
             if (!stat?.isDirectory()) throw new Error(`目录不存在：${abs}`);
-            return ecp.registerWorkspace(abs, name);
+            return codial.registerWorkspace(abs, name);
           },
           unregisterWorkspace: async (idOrPath: string) => {
-            const index = await ecp.unregisterWorkspace(idOrPath);
+            const index = await codial.unregisterWorkspace(idOrPath);
             // ★ 删掉的正是当前工作区 → 清空当前上下文，前端内容随之清空。
             //   不清的话 currentRoot 还指着旧目录，所有内容接口仍在返回老数据，
             //   用户看到「工作区没了但内容还在」。
@@ -161,17 +161,17 @@ export async function startServer(options: {
               (w) => path.resolve(w.path) === path.resolve(currentRoot),
             );
             if (!stillRegistered) {
-              // 保留一个占位 harness（root 为空），内容接口由 handleApi 的守卫拦掉
+              // 保留一个占位 codial（root 为空），内容接口由 handleApi 的守卫拦掉
               currentRoot = '';
-              ecp = createHarness(process.cwd());
+              codial = createCodial(process.cwd());
             }
             return index;
           },
-          reorderWorkspaces: async (ids: string[]) => ecp.reorderWorkspaces(ids),
+          reorderWorkspaces: async (ids: string[]) => codial.reorderWorkspaces(ids),
           createWorkspace: async (baseDir?: string, name?: string) => {
             const os = await import('node:os');
-            const base = baseDir ?? path.join(os.homedir(), 'ECP-Workspaces');
-            const result = await ecp.createWorkspace(base, name);
+            const base = baseDir ?? path.join(os.homedir(), 'Codial-Workspaces');
+            const result = await codial.createWorkspace(base, name);
             return { root: result.root, name: result.name, id: result.id };
           },
         });
@@ -246,13 +246,13 @@ export async function startServer(options: {
     process.exit(0);
   });
 
-  console.log(`[ecp] server listening on http://${host}:${port} (workspace: ${currentRoot})`);
+  console.log(`[codial] server listening on http://${host}:${port} (workspace: ${currentRoot})`);
   return server;
 }
 
 interface ApiContext {
   getRoot(): string;
-  getEcp(): Harness;
+  getCodial(): Codial;
   setRoot(root: string): Promise<string>;
   listWorkspaces(): Promise<{
     id: string;
@@ -375,10 +375,10 @@ async function handleApi(
     return json(200, emptyFor(pathname));
   }
 
-  const ecp = ctx.getEcp();
+  const codial = ctx.getCodial();
 
   try {
-    return await dispatchApi(req, pathname, params, ctx, json, ecp);
+    return await dispatchApi(req, pathname, params, ctx, json, codial);
   } catch (err) {
     // ★ 事实层过期 → 409（可恢复，提示重扫），别当 500 报。
     if (err instanceof StaleFactsError && !STALE_FACTS_EXEMPT.has(pathname)) {
@@ -400,7 +400,7 @@ async function dispatchApi(
   params: URLSearchParams,
   ctx: ApiContext,
   json: (status: number, data: unknown) => void,
-  ecp: Harness,
+  codial: Codial,
 ): Promise<void> {
   switch (pathname) {
     // ── 探活（服务发现用）──
@@ -426,7 +426,7 @@ async function dispatchApi(
       if (!ctx.getRoot()) {
         return json(200, { root: '', workspace: { name: '' } });
       }
-      return json(200, { root: ctx.getRoot(), workspace: await ecp.workspace() });
+      return json(200, { root: ctx.getRoot(), workspace: await codial.workspace() });
 
     case '/api/workspaces':
       if (req.method === 'POST') {
@@ -440,7 +440,7 @@ async function dispatchApi(
       }
       return json(200, await ctx.listWorkspaces());
 
-    // ★ 新建默认工作区 —— 目录 + ecp/ 骨架一步到位（不要求目录已存在）。
+    // ★ 新建默认工作区 —— 目录 + codial/ 骨架一步到位（不要求目录已存在）。
     case '/api/workspaces/create': {
       const body = req.method === 'POST' ? await readBody(req) : {};
       try {
@@ -456,7 +456,7 @@ async function dispatchApi(
     case '/api/workspaces/update': {
       const body = await readBody(req);
       try {
-        return json(200, await ecp.renameWorkspace(String(body.id ?? ''), String(body.name ?? '')));
+        return json(200, await codial.renameWorkspace(String(body.id ?? ''), String(body.name ?? '')));
       } catch (err) {
         return json(400, { error: (err as Error).message });
       }
@@ -483,14 +483,14 @@ async function dispatchApi(
     }
 
     case '/api/workspace/init':
-      return json(200, await ecp.init());
+      return json(200, await codial.init());
 
     case '/api/workspace/rename': {
       const body = await readBody(req);
       try {
-        const cfg = await ecp.workspace();
+        const cfg = await codial.workspace();
         cfg.name = String(body.name ?? cfg.name);
-        await ecp.writeWorkspace(cfg);
+        await codial.writeWorkspace(cfg);
         return json(200, cfg);
       } catch (err) { return json(400, { error: (err as Error).message }); }
     }
@@ -500,31 +500,31 @@ async function dispatchApi(
       if (req.method === 'POST') {
         const body = await readBody(req);
         try {
-          await ecp.addProject({
+          await codial.addProject({
             id: body.id ? String(body.id) : undefined,
             name: body.name ? String(body.name) : undefined,
             path: String(body.path ?? ''),
             stacks: body.stacks as string[] | undefined,
           });
-          return json(200, await ecp.listWorkspaceProjects());
+          return json(200, await codial.listWorkspaceProjects());
         } catch (err) {
           return json(400, { error: (err as Error).message });
         }
       }
-      return json(200, await ecp.listWorkspaceProjects());
+      return json(200, await codial.listWorkspaceProjects());
 
     case '/api/projects/remove': {
       const body = await readBody(req);
       try {
-        await ecp.removeProject(String(body.id ?? ''));
-        return json(200, await ecp.listWorkspaceProjects());
+        await codial.removeProject(String(body.id ?? ''));
+        return json(200, await codial.listWorkspaceProjects());
       } catch (err) {
         return json(400, { error: (err as Error).message });
       }
     }
 
     case '/api/units':
-      return json(200, await ecp.listUnits({
+      return json(200, await codial.listUnits({
         projectId: params.get('projectId') ?? undefined,
         moduleId: params.get('moduleId') ?? undefined,
       }));
@@ -532,7 +532,7 @@ async function dispatchApi(
       if (req.method === 'POST') {
         const body = await readBody(req);
         try {
-          await ecp.confirmModule({
+          await codial.confirmModule({
             moduleId: String(body.moduleId ?? ''),
             unitId: body.unitId ? String(body.unitId) : undefined,
             tableKey: body.tableKey ? String(body.tableKey) : undefined,
@@ -540,33 +540,33 @@ async function dispatchApi(
             evidence: Array.isArray(body.evidence) ? body.evidence.map(String) : undefined,
             confirmedBy: body.confirmedBy === 'human' ? 'human' : 'agent',
           });
-          return json(200, await ecp.listBindings());
+          return json(200, await codial.listBindings());
         } catch (err) {
           return json(400, { error: (err as Error).message });
         }
       }
-      return json(200, await ecp.listBindings());
+      return json(200, await codial.listBindings());
 
     // ── 工程数据 ──
     case '/api/status':
-      return json(200, await ecp.status());
+      return json(200, await codial.status());
     case '/api/modules':
-      return json(200, await ecp.listModules());
+      return json(200, await codial.listModules());
     case '/api/facts':
-      return json(200, await ecp.facts());
+      return json(200, await codial.facts());
     case '/api/graph':
-      return json(200, await ecp.graph());
+      return json(200, await codial.graph());
     case '/api/drift':
-      return json(200, await ecp.check());
+      return json(200, await codial.check());
     case '/api/requirements':
-      return json(200, await ecp.listRequirements());
+      return json(200, await codial.listRequirements());
     case '/api/search':
-      return json(200, await ecp.search(params.get('q') ?? ''));
+      return json(200, await codial.search(params.get('q') ?? ''));
 
     // ── 粗分类（规则引擎，无语义）──
     case '/api/taxonomy': {
       const dimension = params.get('dimension');
-      const taxonomy = await ecp.taxonomy();
+      const taxonomy = await codial.taxonomy();
       // ★ 不指定维度 → 只返回主维度（候选域）——
       //   全部维度加起来上百组，前端/Agent 拿到的都是噪音。
       if (!dimension) {
@@ -587,14 +587,14 @@ async function dispatchApi(
     case '/api/links': {
       const kind = params.get('kind');
       const unitId = params.get('unitId');
-      let links = await ecp.links(kind ? { kind: kind as never } : undefined);
+      let links = await codial.links(kind ? { kind: kind as never } : undefined);
       if (unitId) links = links.filter((l) => l.from === unitId || l.to === unitId);
       return json(200, links);
     }
 
     // ── 入口 / 链路（分类的核心抓手）──
     case '/api/entries': {
-      const facts = await ecp.facts();
+      const facts = await codial.facts();
       let entries = facts.entries ?? [];
       const projectId = params.get('projectId');
       const kind = params.get('kind');
@@ -604,7 +604,7 @@ async function dispatchApi(
     }
 
     case '/api/chains': {
-      const facts = await ecp.facts();
+      const facts = await codial.facts();
       let chains = facts.chains ?? [];
       const projectId = params.get('projectId');
       const chainId = params.get('chainId');
@@ -621,7 +621,7 @@ async function dispatchApi(
     case '/api/tables': {
       const dbId = params.get('dbId');
       const key = params.get('key');
-      const tables = await ecp.tables({
+      const tables = await codial.tables({
         dbId: dbId ?? undefined,
         key: key ?? undefined,
       });
@@ -632,22 +632,22 @@ async function dispatchApi(
     case '/api/domains': {
       if (req.method === 'POST') {
         const body = await readBody(req);
-        const index = await ecp.proposeDomains((body.domains ?? []) as never);
+        const index = await codial.proposeDomains((body.domains ?? []) as never);
         return json(200, { applied: false, proposals: index.proposals });
       }
-      const index = await ecp.domainIndex();
+      const index = await codial.domainIndex();
       return json(200, index);
     }
 
     case '/api/domains/apply': {
       const body = req.method === 'POST' ? await readBody(req) : {};
-      const domains = await ecp.applyDomains(body.confirmedBy === 'human' ? 'human' : 'agent');
+      const domains = await codial.applyDomains(body.confirmedBy === 'human' ? 'human' : 'agent');
       return json(200, { applied: true, domains });
     }
 
     case '/api/scan': {
       const body = req.method === 'POST' ? await readBody(req) : {};
-      const facts = await ecp.scan({
+      const facts = await codial.scan({
         projects: body.projects as string[] | undefined,
         stacks: body.stacks as string[] | undefined,
       });
@@ -655,22 +655,22 @@ async function dispatchApi(
     }
     // ── 数据库连接（tbls 快照）──
     case '/api/drivers':
-      return json(200, ecp.drivers());
+      return json(200, codial.drivers());
 
     case '/api/tbls/status': {
-      const status = await ecp.tblsStatus(params.get('tblsPath') ?? undefined);
+      const status = await codial.tblsStatus(params.get('tblsPath') ?? undefined);
       return json(200, status);
     }
 
     case '/api/directories': {
-      const dir = await ecp.listDirectories(params.get('cwd') ?? undefined);
+      const dir = await codial.listDirectories(params.get('cwd') ?? undefined);
       return json(200, dir);
     }
 
     // ── 原生系统对话框（浏览器拿不到真实路径，只能走服务端）──
     case '/api/pick/directory': {
       const body = req.method === 'POST' ? await readBody(req) : {};
-      const result = await ecp.pickDirectory({
+      const result = await codial.pickDirectory({
         startDir: body.startDir ? String(body.startDir) : undefined,
         title: body.title ? String(body.title) : undefined,
       });
@@ -679,7 +679,7 @@ async function dispatchApi(
 
     case '/api/pick/file': {
       const body = req.method === 'POST' ? await readBody(req) : {};
-      const result = await ecp.pickFile({
+      const result = await codial.pickFile({
         startDir: body.startDir ? String(body.startDir) : undefined,
         title: body.title ? String(body.title) : undefined,
         filter: body.filter ? String(body.filter) : undefined,
@@ -690,7 +690,7 @@ async function dispatchApi(
     case '/api/connections/test': {
       const body = await readBody(req);
       try {
-        return json(200, await ecp.testConnection(body.profile as ConnectionProfile, {
+        return json(200, await codial.testConnection(body.profile as ConnectionProfile, {
           defaultSchema: body.defaultSchema ? String(body.defaultSchema) : undefined,
           include: Array.isArray(body.include) ? body.include.map(String) : undefined,
           exclude: Array.isArray(body.exclude) ? body.exclude.map(String) : undefined,
@@ -703,7 +703,7 @@ async function dispatchApi(
     case '/api/connections/save': {
       const body = await readBody(req);
       try {
-        const result = await ecp.saveConnection({
+        const result = await codial.saveConnection({
           id: String(body.id ?? ''),
           profile: body.profile as ConnectionProfile,
           defaultSchema: body.defaultSchema ? String(body.defaultSchema) : undefined,
@@ -721,7 +721,7 @@ async function dispatchApi(
       if (req.method === 'POST') {
         const body = await readBody(req);
         try {
-          await ecp.saveDatabase({
+          await codial.saveDatabase({
             id: String(body.id ?? ''),
             name: body.name ? String(body.name) : undefined,
             driver: body.driver ? String(body.driver) : undefined,
@@ -731,40 +731,40 @@ async function dispatchApi(
             include: Array.isArray(body.include) ? body.include.map(String) : undefined,
             exclude: Array.isArray(body.exclude) ? body.exclude.map(String) : undefined,
           });
-          return json(200, await ecp.listDatabases());
+          return json(200, await codial.listDatabases());
         } catch (err) { return json(400, { error: (err as Error).message }); }
       }
-      return json(200, await ecp.listDatabases());
+      return json(200, await codial.listDatabases());
 
     case '/api/databases/remove': {
       const body = await readBody(req);
       try {
-        return json(200, await ecp.removeDatabase(String(body.id ?? '')));
+        return json(200, await codial.removeDatabase(String(body.id ?? '')));
       } catch (err) { return json(400, { error: (err as Error).message }); }
     }
 
     case '/api/databases/snapshot': {
       const body = req.method === 'POST' ? await readBody(req) : {};
       try {
-        return json(200, await ecp.snapshotDatabase(String(body.id ?? '')));
+        return json(200, await codial.snapshotDatabase(String(body.id ?? '')));
       } catch (err) { return json(400, { error: (err as Error).message }); }
     }
 
     default: {
       if (pathname.startsWith('/api/connections/') && pathname.endsWith('/info')) {
         const id = decodeURIComponent(pathname.slice('/api/connections/'.length, -'/info'.length));
-        try { return json(200, await ecp.connectionInfo(id)); }
+        try { return json(200, await codial.connectionInfo(id)); }
         catch (err) { return json(404, { error: (err as Error).message }); }
       }
       if (pathname.startsWith('/api/databases/') && pathname.endsWith('/snapshot')) {
         const id = decodeURIComponent(pathname.slice('/api/databases/'.length, -'/snapshot'.length));
-        try { return json(200, await ecp.databaseSnapshot(id)); }
+        try { return json(200, await codial.databaseSnapshot(id)); }
         catch (err) { return json(404, { error: (err as Error).message }); }
       }
       if (pathname.startsWith('/api/context/')) {
         const moduleId = pathname.slice('/api/context/'.length);
         try {
-          return json(200, await ecp.context(moduleId));
+          return json(200, await codial.context(moduleId));
         } catch (err) {
           return json(404, { error: (err as Error).message });
         }
@@ -774,7 +774,7 @@ async function dispatchApi(
       //     这里不要再解一次 —— 否则 id 里带 % 就会被解坏。
       if (pathname.startsWith('/api/units/')) {
         const unitId = pathname.slice('/api/units/'.length);
-        const detail = await ecp.unitDetail(unitId);
+        const detail = await codial.unitDetail(unitId);
         if (!detail) return json(404, { error: `找不到单元 ${unitId}` });
         return json(200, detail);
       }
@@ -801,13 +801,13 @@ async function dispatchApi(
         const flags = parseDetailFlags(params.get('detail'));
         // ★ 旁挂依赖 —— `?injected=1` 才显示「注入了但没调的依赖」
         const showInjected = params.get('injected') === '1';
-        const view = await ecp.relations(centerId, density, showInjected, detail, flags);
+        const view = await codial.relations(centerId, density, showInjected, detail, flags);
         if (!view) return json(404, { error: `找不到节点 ${centerId}` });
         return json(200, view);
       }
       if (pathname.startsWith('/api/domain-view/')) {
         const domainId = decodeURIComponent(pathname.slice('/api/domain-view/'.length));
-        const view = await ecp.domainView(domainId);
+        const view = await codial.domainView(domainId);
         if (!view) return json(404, { error: `找不到领域 ${domainId}` });
         return json(200, view);
       }

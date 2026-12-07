@@ -6,15 +6,22 @@ import { start, attachCleanup, DEFAULT_CORE_PORT } from './supervisor.js';
 import { parseCommand } from './args.js';
 
 /**
- * harness CLI —— 启动器。
+ * codial CLI —— 启动器。
  *
- *   harness list                 列出所有可用客户端
- *   harness start [client]       启动内核 + 客户端（不指定则只起内核）
- *   harness web                  ★ 等价于 harness start web（start 可省略）
- *   harness start web --dev      开发模式（内核只提供 API，客户端走 dev server）
+ *   codial list                 列出所有可用客户端
+ *   codial start [client]       启动内核 + 客户端（不指定则只起内核）
+ *   codial web                  ★ 等价于 codial start web（start 可省略）
+ *   codial start web --dev      开发模式（内核只提供 API，客户端走 dev server）
  */
 
-/** 找 harness 仓库根 —— 从本文件位置往上找带 plugin/ 的目录。 */
+/**
+ * 找 codial 仓库根 —— 从本文件位置往上找带 plugin/ 的目录。
+ *
+ * ★ 发布态（npm 安装）下的兜底：
+ *   装成 npm 包后没有「仓库根」概念，但仍然需要一个「根」
+ *   来扫 node_modules 里的插件。所以退回到**启动器包所在目录**，
+ *   让 scanInstalledPlugins 能从那里往上找 node_modules。
+ */
 function findRepoRoot(from: string): string {
   let dir = path.resolve(from);
   for (let i = 0; i < 8; i++) {
@@ -24,26 +31,29 @@ function findRepoRoot(from: string): string {
     if (parent === dir) break;
     dir = parent;
   }
-  return path.resolve(from, '..', '..');
+  // ★ 发布态：退回到包的安装目录（dist/ 的上一级）。
+  //   node_modules/@dustporridge/codial-launcher/dist → package 根
+  const pkgRoot = path.resolve(from, '..');
+  return existsSync(path.join(pkgRoot, 'package.json')) ? pkgRoot : path.resolve(from, '..', '..');
 }
 
 /** 打印帮助。 */
 function help(): void {
-  console.log(`harness — Harness 启动器（内核 + 客户端）
+  console.log(`codial — Codial 启动器（内核 + 客户端）
 
 用法：
-  harness list                          列出所有可用客户端
-  harness start [client]                启动内核（+ 客户端）
-  harness start web --dev               开发模式（前端热更新）
-  harness start web --port 4000         指定内核端口
-  harness start web --root <dir>        指定工作区目录
+  codial list                          列出所有可用客户端
+  codial start [client]                启动内核（+ 客户端）
+  codial start web --dev               开发模式（前端热更新）
+  codial start web --port 4000         指定内核端口
+  codial start web --root <dir>        指定工作区目录
 
-  ★ 「start」可省略 —— harness web 等价于 harness start web
+  ★ 「start」可省略 —— codial web 等价于 codial start web
 
-在 harness/ 仓库根下也可以（注意 -- 后面是传给启动器的）：
-  npm start web -- --port 4000         → 同 harness start web --port 4000
-  npm run dev web                       → 同 harness start web --dev
-  npm run list                          → 同 harness list
+在 codial/ 仓库根下也可以（注意 -- 后面是传给启动器的）：
+  npm start web -- --port 4000         → 同 codial start web --port 4000
+  npm run dev web                       → 同 codial start web --dev
+  npm run list                          → 同 codial list
 
 选项：
   --dev            开发模式：内核只提供 /api，客户端起 dev server（热更新）
@@ -53,9 +63,9 @@ function help(): void {
   --allow-root <d> 工作区白名单（可重复）
 
 示例：
-  harness list
-  harness start web
-  harness start web --dev --root ../demo-workspace
+  codial list
+  codial start web
+  codial start web --dev --root ../demo-workspace
 `);
 }
 
@@ -72,7 +82,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     const [raw = 'start'] = argv;
     const isHelp = raw === '--help' || raw === '-h' || raw === 'help';
     if (!isHelp) {
-      console.error(`[harness] 未知命令：${raw}`);
+      console.error(`[codial] 未知命令：${raw}`);
     }
     help();
     return isHelp ? 0 : 1;
@@ -100,7 +110,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     if (!plugin) {
       const available = plugins.map((p) => p.client);
       console.error(
-        `[harness] 找不到客户端：${parsed.client}` +
+        `[codial] 找不到客户端：${parsed.client}` +
           (available.length
             ? `\n           可用：${available.join(', ')}`
             : '\n           （plugin/ 下没有可用插件）'),
@@ -122,15 +132,15 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
 
     attachCleanup(result);
     console.log('');
-    console.log(`[harness] 内核：${result.coreUrl}`);
-    if (result.clientUrl) console.log(`[harness] 客户端：${result.clientUrl}`);
-    console.log('[harness] Ctrl+C 停止');
+    console.log(`[codial] 内核：${result.coreUrl}`);
+    if (result.clientUrl) console.log(`[codial] 客户端：${result.clientUrl}`);
+    console.log('[codial] Ctrl+C 停止');
 
     // 保持进程存活
     await new Promise<void>(() => {});
     return 0;
   } catch (err) {
-    console.error(`[harness] 启动失败：${(err as Error).message}`);
+    console.error(`[codial] 启动失败：${(err as Error).message}`);
     return 1;
   }
 }

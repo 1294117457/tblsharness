@@ -3,17 +3,17 @@ import { readFileSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
 /**
- * 构建 @harness/sdk —— 客户端 SDK。
+ * 构建 @dustporridge/codial-sdk —— 客户端 SDK。
  *
  *   - dist/index.js      统一入口（re-export）
- *   - dist/client.js     EcpClient（★ browser 平台，零 Node 依赖）
+ *   - dist/client.js     CodialClient（★ browser 平台，零 Node 依赖）
  *   - dist/contract.js   协议契约（只有类型）
  *
  * ★ 用 platform:'browser' 构建 ——
  *   这是「客户端零 Node 依赖」的硬防线：
  *   一旦有人往客户端里 import fs/path，构建直接失败。
  *
- * ★ 本包**不依赖 @harness/core** —— 客户端不认识内核实现，只认 HTTP 协议。
+ * ★ 本包**不依赖 @dustporridge/codial-core** —— 客户端不认识内核实现，只认 HTTP 协议。
  */
 const watch = process.argv.includes('--watch');
 // ★ 发布构建：NODE_ENV=production 或 --prod（压缩 + 不产出 sourcemap）

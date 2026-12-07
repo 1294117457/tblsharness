@@ -1,5 +1,5 @@
 /**
- * @harness/core —— ECP 工程上下文协议内核。
+ * @dustporridge/codial-core —— Codial 工程上下文协议内核。
  *
  * ★ 架构：**一个内核，一个出口**。
  *
@@ -16,7 +16,7 @@
  *   IDE ───────────────────────────────▶│  ③ MCP（stdio）
  *                                       ▼
  *                              kernel/（唯一实现）
- *                 harness.ts · ir · scan · store
+ *                 codial.ts · ir · scan · store
  *                 connection · views · taxonomy · util
  *
  * ★ 客户端只认 HTTP 协议，不认内核实现：
@@ -25,14 +25,14 @@
  *
  * ★ 三种暴露方式，同一份内核实现：
  *
- *   ① 进程内库    import { createHarness } from '@harness/core'
+ *   ① 进程内库    import { createCodial } from '@dustporridge/codial-core'
  *                 —— Agent / CLI / 测试首选，零序列化、零端口
  *
- *   ② HTTP       import { startServer } from '@harness/core/http'
- *                 import { EcpClient } from '@harness/core/http/client'
+ *   ② HTTP       import { startServer } from '@dustporridge/codial-core/http'
+ *                 import { CodialClient } from '@dustporridge/codial-core/http/client'
  *                 —— 所有客户端的统一入口
  *
- *   ③ MCP        import { startMcpServer } from '@harness/core/mcp'
+ *   ③ MCP        import { startMcpServer } from '@dustporridge/codial-core/mcp'
  *                 —— IDE 里直接给 Agent 用（stdio）
  *
  *   三者共用 kernel/ 下的实现，差别只在序列化层。
@@ -42,14 +42,14 @@
 // ① 进程内库 —— 内核门面
 // ══════════════════════════════════════════════════════════
 
-export { createHarness, Harness } from './kernel/harness.js';
+export { createCodial, Codial } from './kernel/codial.js';
 export type {
   ScanOptions,
   ContextOptions,
   CheckOptions,
   StatusSummary,
   SearchHit,
-} from './kernel/harness.js';
+} from './kernel/codial.js';
 
 // IR 类型（给插件和 MCP 用）
 export type * from './kernel/ir/index.js';
@@ -81,8 +81,8 @@ export type { StackAdapter, RawEntry, ScanContext } from './kernel/scan/adapter.
 // ══════════════════════════════════════════════════════════
 
 export { startServer } from './expose/http/index.js';
-export { EcpClient, createClient } from './expose/http/client.js';
-export type { EcpClientOptions } from './expose/http/client.js';
+export { CodialClient, createClient } from './expose/http/client.js';
+export type { CodialClientOptions } from './expose/http/client.js';
 export { readDaemonIndex, writeDaemonIndex, registerInstance, unregisterInstance } from './expose/http/daemon.js';
 export type { DaemonIndex, DaemonInstance } from './expose/http/daemon.js';
 
@@ -110,7 +110,7 @@ export { runDriftRules } from './kernel/views/check.js';
 export { renderViews } from './kernel/views/render.js';
 export { resolvePaths, globalWorkspaceIndexFile } from './kernel/store/paths.js';
 export { defaultWorkspace, validateWorkspace } from './kernel/store/config.js';
-export { FactsStore, ensureEcpDirs } from './kernel/store/factsStore.js';
+export { FactsStore, ensureCodialDirs } from './kernel/store/factsStore.js';
 export { RequirementStore } from './kernel/store/requirementStore.js';
 export {
   CONNECTION_DRIVERS,

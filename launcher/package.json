@@ -1,7 +1,6 @@
 {
-  "name": "@codial/launcher",
+  "name": "@dustporridge/codial-launcher",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
   "description": "Codial 启动器 —— 一条命令拉起内核 + 指定客户端",
   "license": "MIT",
@@ -17,10 +16,33 @@
     "codial-launch": "./dist/cli.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "README.md",
+    "LICENSE"
   ],
+  "keywords": [
+    "code-intelligence",
+    "context-engineering",
+    "launcher",
+    "developer-tools",
+    "agent",
+    "mcp"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dustporridge/tblsharness.git"
+  },
+  "homepage": "https://github.com/dustporridge/tblsharness#readme",
+  "bugs": {
+    "url": "https://github.com/dustporridge/tblsharness/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "node build.mjs",
+    "build:prod": "node build.mjs --prod",
+    "prepack": "node build.mjs --prod",
     "watch": "node build.mjs --watch",
     "start": "node dist/cli.js start",
     "dev": "node dist/cli.js start --dev",
@@ -29,6 +51,9 @@
     "typecheck:test": "tsc --noEmit -p tsconfig.test.json",
     "test": "vitest run",
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\""
+  },
+  "dependencies": {
+    "@dustporridge/codial-core": "^0.1.0"
   },
   "devDependencies": {
     "@types/node": "^22.20.4",

@@ -10,7 +10,7 @@ import { excerpt, parseFrontmatter, updateFrontmatter } from '../util/frontmatte
 import { resolvePaths, type WorkspacePaths } from './paths.js';
 
 /**
- * 需求层存储 —— `ecp/requirements/*.md`。
+ * 需求层存储 —— `codial/requirements/*.md`。
  *
  * ★ 分层职责：
  *   - frontmatter = 结构化状态（status/module/owner/…）→ 工具可写；
@@ -89,10 +89,10 @@ export class RequirementStore {
     const index = await this.readIndex();
     const id = nextRequirementId(index.items.map((r) => r.id));
     const now = new Date().toISOString().slice(0, 10);
-    const relPath = `ecp/requirements/${id}.md`;
+    const relPath = `codial/requirements/${id}.md`;
     const body = input.body ?? '## Background\n\n(TBD)\n';
     const source = updateFrontmatter('', {
-      ecp: 'requirement',
+      codial: 'requirement',
       id,
       title: input.title,
       status: input.status ?? 'draft',

@@ -9,7 +9,7 @@ import path from 'node:path';
 const root = process.argv[2] ?? '../demo-workspace';
 const keys = process.argv.slice(3);
 
-const cfg = JSON.parse(await readFile(path.join(root, 'ecp', 'workspace.json'), 'utf8'));
+const cfg = JSON.parse(await readFile(path.join(root, 'codial', 'workspace.json'), 'utf8'));
 const { scanWorkspace } = await import('../src/kernel/scan/index.js');
 const facts = await scanWorkspace(root, cfg);
 

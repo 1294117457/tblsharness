@@ -10,7 +10,7 @@ export interface DriftRuleOptions {
 
 /**
  * 跑漂移规�?—�?纯函数，只看 facts�? *
- * �?�?Harness.check() 的分工：
+ * �?�?Codial.check() 的分工：
  *   这里只做「规则判定」；
  *   门面 check() 负责读文件、跑规则、写报告（编排）�? */
 export function runDriftRules(
@@ -38,7 +38,7 @@ export function runDriftRules(
           severity: 'error',
           detail: `模块 ${module.id} 声明的表 ${table.key} 在数据库快照里找不到（可能已改名/删除）`,
           subject: table.key,
-          hint: '重新指认表名，或更新 .ecp.json 的模块表归属',
+          hint: '重新指认表名，或更新 .codial.json 的模块表归属',
         });
       }
     }

@@ -12,7 +12,7 @@ import { routePathsMatch } from './frontend.js';
  *   没有这层，领域划分就只能靠路径猜；有了这层，
  *   「auth 领域」= 沿边扩展出来的连通子图。
  *
- * ★ 存独立文件 `ecp/links.json`（不塞 facts.json）：
+ * ★ 存独立文件 `codial/links.json`（不塞 facts.json）：
  *   - 关系会频繁重算（每次扫描都变），facts.json 是快照；
  *   - 体量大（上千单元 → 上千条边），混在一起会让 facts.json 臃肿。
  */
@@ -36,7 +36,7 @@ export type LinkKind =
 export interface Link extends LinkType {}
 
 /**
- * 关系层文件 —— `ecp/links.json`。
+ * 关系层文件 —— `codial/links.json`。
  */
 export interface LinkIndex {
   version: 1;

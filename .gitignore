@@ -58,11 +58,14 @@ Thumbs.db
 ehthumbs.db
 Desktop.ini
 
-# ===== Harness 运行时数据（本地生成，不入库） ===== #
+# ===== Codial 运行时数据（本地生成，不入库） ===== #
 # 工作区扫描产物（facts / links / domains / connections / db）
+**/codial/
+!codial/.gitkeep
+# Codial home（daemon、workspaces 注册表、sqlite）
+.codial-home/
+# ★ 旧名残留（改名前的 ecp）—— 同样不入库
 **/ecp/
-!ecp/.gitkeep
-# Harness home（daemon、workspaces 注册表、sqlite）
 .ecp-home/
 *.db
 *.sqlite

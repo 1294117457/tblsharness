@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type * as Ir from '../src/kernel/ir/index.js';
 import type * as IrLink from '../src/kernel/ir/link.js';
-import type { StatusSummary } from '../src/kernel/harness.js';
+import type { StatusSummary } from '../src/kernel/codial.js';
 import type * as Contract from '../src/expose/http/contract.js';
 
 /**
@@ -208,7 +208,7 @@ describe('类型契约：内核 IR ↔ 客户端类型', () => {
 /**
  * ★ 客户端 SDK 的独立性 —— 它不能拖内核。
  *
- *   一旦有人给客户端加了 `import { createHarness }`，
+ *   一旦有人给客户端加了 `import { createCodial }`，
  *   浏览器构建就会炸（fs/path 不存在）。
  *   build.mjs 里用 platform:'browser' 从构建层面硬拦，
  *   这个测试从源码层面再拦一道 —— 报错信息更直白。
@@ -236,12 +236,12 @@ describe('客户端 SDK：零 Node 依赖', () => {
   it('客户端源码不 import 内核实现', async () => {
     const source = await readSource('client.ts');
     // ★ 只能 import 协议契约（contract），不能碰 kernel/
-    //   注意：只看 import 语句 —— 注释里提到 createHarness 是允许的
+    //   注意：只看 import 语句 —— 注释里提到 createCodial 是允许的
     //   （那是在解释「为什么没有进程内降级」）。
     const specs = importSpecifiers(source);
     expect(specs.some((s) => s.includes('kernel/'))).toBe(false);
-    expect(specs.some((s) => s.includes('harness.js'))).toBe(false);
-    expect(specs.some((s) => s.includes('createHarness'))).toBe(false);
+    expect(specs.some((s) => s.includes('codial.js'))).toBe(false);
+    expect(specs.some((s) => s.includes('createCodial'))).toBe(false);
   });
 
   it('协议契约源码不 import node: 内建模块', async () => {

@@ -22,7 +22,7 @@ import {
   validateWorkspace,
   writeWorkspace,
 } from './store/config.js';
-import { FactsStore, FACTS_VERSION, ensureEcpDirs } from './store/factsStore.js';
+import { FactsStore, FACTS_VERSION, ensureCodialDirs } from './store/factsStore.js';
 import { resolvePaths } from './store/paths.js';
 import { LinkStore } from './store/linkStore.js';
 import { DomainStore } from './store/domainStore.js';
@@ -79,7 +79,7 @@ import { pickDirectory, pickFile } from './util/picker.js';
  *
  * 插件、MCP Server、CLI 都只调这个 —— 不直接碰内部模块。
  *
- * ★ 工作区是一等抽象：Harness(workspaceDir) 指向独立工作区目录，
+ * ★ 工作区是一等抽象：Codial(workspaceDir) 指向独立工作区目录，
  *   代码工程通过 workspace.json 链接进来（可多个、可任意目录）。
  */
 
@@ -147,7 +147,7 @@ export interface SearchHit {
 }
 
 /** 内核实例。 */
-export class Harness {
+export class Codial {
   readonly root: string;
   readonly paths: ReturnType<typeof resolvePaths>;
 
@@ -190,10 +190,10 @@ export class Harness {
   }
 
   /**
-   * ★ 新建一个「默认工作区」——目录 + ecp/ 骨架，一步到位。
+   * ★ 新建一个「默认工作区」——目录 + codial/ 骨架，一步到位。
    *
    *   与 registerWorkspace 的区别：registerWorkspace 要求目录已存在，
-   *   这里负责把目录建出来、把 ecp/workspace.json + facts.json 初始化好，
+   *   这里负责把目录建出来、把 codial/workspace.json + facts.json 初始化好，
    *   再注册进全局注册表。
    *
    * @param baseDir 父目录（默认取用户主目录）
@@ -220,9 +220,9 @@ export class Harness {
     }
     const root = path.join(parent, candidate);
 
-    // 建目录 + ecp/ 骨架（workspace.json / facts.json）
+    // 建目录 + codial/ 骨架（workspace.json / facts.json）
     await fs.mkdir(root, { recursive: true });
-    const scoped = new Harness(root);
+    const scoped = new Codial(root);
     await scoped.init();
     await scoped.writeWorkspace(defaultWorkspace(candidate));
 
@@ -232,7 +232,7 @@ export class Harness {
     return { root, name: candidate, id: record?.id ?? candidate, index };
   }
 
-  /** 注销工作区（不删除目录与 ecp 数据）。 */
+  /** 注销工作区（不删除目录与 codial 数据）。 */
   async unregisterWorkspace(idOrPath: string): Promise<WorkspaceIndex> {
     return unregisterWorkspace(this.paths.workspaceIndexFile, idOrPath);
   }
@@ -513,7 +513,7 @@ export class Harness {
   /**
    * 表结构快照 —— 含列名 / 类型 / 主键 / 外键。
    *
-   *   来源是 tbls 快照（`ecp/db/<id>.json`），
+   *   来源是 tbls 快照（`codial/db/<id>.json`），
    *   按 db id 过滤；不传 dbId 则返回全部。
    */
   async tables(filter?: { dbId?: string; key?: string }): Promise<TableSnapshot[]> {
@@ -609,7 +609,7 @@ export class Harness {
     const previous = (await this.factsStore.readTolerant()) ?? undefined;
     const facts = await scanWorkspace(this.root, config, { ...options, previous });
     // ★ 把 tbls 快照里的表结构并进 facts.tables ——
-    //   快照本身存在 ecp/db/<id>.json，但事实层是「一次拉齐」的入口，
+    //   快照本身存在 codial/db/<id>.json，但事实层是「一次拉齐」的入口，
     //   表结构必须在这里汇入，否则前端拿不到列信息。
     facts.tables = await this.collectTables(config);
     await this.factsStore.write(facts);
@@ -627,7 +627,7 @@ export class Harness {
   /**
    * ★ 汇总所有数据库快照里的表结构。
    *
-   *   快照按 db id 存在 `ecp/db/<id>.json`，这里按配置顺序合并。
+   *   快照按 db id 存在 `codial/db/<id>.json`，这里按配置顺序合并。
    *   同一个表名出现在多个库里时，用 `schema.key` 区分，避免互相覆盖。
    */
   private async collectTables(config: WorkspaceConfig): Promise<TableSnapshot[]> {
@@ -654,7 +654,7 @@ export class Harness {
   /**
    * 关系边 —— 前端/后端/数据库的连接线。
    *
-   * ★ 与 facts() 分开存（ecp/links.json），因为：
+   * ★ 与 facts() 分开存（codial/links.json），因为：
    *   边会频繁重算，且体量大，不该塞进 facts.json。
    */
   async links(filter?: { kind?: Link['kind'] }): Promise<Link[]> {
@@ -1103,7 +1103,7 @@ export class Harness {
   }
 
   async init(): Promise<{ created: string[] }> {
-    await ensureEcpDirs(this.root);
+    await ensureCodialDirs(this.root);
     const created: string[] = [];
     const workspaceExists = await fs
       .access(this.paths.workspaceFile)
@@ -1111,7 +1111,7 @@ export class Harness {
       .catch(() => false);
     if (!workspaceExists) {
       await this.writeWorkspace(defaultWorkspace(this.root.split(/[\\/]/).pop() ?? 'workspace'));
-      created.push('ecp/workspace.json');
+      created.push('codial/workspace.json');
     }
     const factsExists = await fs
       .access(this.paths.factsFile)
@@ -1129,13 +1129,13 @@ export class Harness {
         units: [],
         tables: [],
       });
-      created.push('ecp/facts.json');
+      created.push('codial/facts.json');
     }
     return { created };
   }
 }
 
 /** 所有外部入口都走这个函数。 */
-export function createHarness(workspaceDir: string = process.cwd()): Harness {
-  return new Harness(workspaceDir);
+export function createCodial(workspaceDir: string = process.cwd()): Codial {
+  return new Codial(workspaceDir);
 }

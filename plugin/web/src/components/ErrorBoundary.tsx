@@ -27,7 +27,7 @@ export class ErrorBoundary extends Component<Props, State> {
 
   override componentDidCatch(error: Error, info: ErrorInfo): void {
     // eslint-disable-next-line no-console
-    console.error('[ECP] 渲染异常：', error, info.componentStack);
+    console.error('[Codial] 渲染异常：', error, info.componentStack);
   }
 
   private reset = (): void => {

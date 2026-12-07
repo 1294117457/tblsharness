@@ -3,7 +3,7 @@ import type { Facts, ModuleFact, ModuleSemanticsPatch } from '../ir/index.js';
 import { resolvePaths, toRelative, type WorkspacePaths } from './paths.js';
 
 /**
- * 事实层存储 —— 读写 `ecp/facts.json`。
+ * 事实层存储 —— 读写 `codial/facts.json`。
  *
  * ★ 写入策略：
  *   - 结构字段由扫描器覆盖写；
@@ -123,7 +123,7 @@ export class FactsStore {
    * ★ 宽容读取 —— 事实层过期时**抢救语义字段**返回，不抛错。
    *
    * ★ 为什么需要它（死锁修复）：
-   *   `harness.scan()` 为了保留语义字段（summary/purpose/owner…）
+   *   `codial.scan()` 为了保留语义字段（summary/purpose/owner…）
    *   要先读上一版事实 —— 而上一版正好是过期的。
    *   如果这里抛错，扫描自己就被过期的事实层挡住，
    *   前端「重新扫描」按钮永远修不好（409 死锁）。
@@ -182,7 +182,7 @@ export class FactsStore {
 
   /** 写事实（原子写）。 */
   async write(facts: Facts): Promise<void> {
-    await fs.mkdir(this.paths.ecpDir, { recursive: true });
+    await fs.mkdir(this.paths.codialDir, { recursive: true });
     const tmp = `${this.paths.factsFile}.tmp`;
     await fs.writeFile(tmp, `${JSON.stringify(facts, null, 2)}\n`, 'utf8');
     await fs.rename(tmp, this.paths.factsFile);
@@ -227,11 +227,11 @@ export class FactsStore {
   }
 }
 
-/** 确保 ecp 目录结构存在。 */
-export async function ensureEcpDirs(root: string): Promise<WorkspacePaths> {
+/** 确保 codial 目录结构存在。 */
+export async function ensureCodialDirs(root: string): Promise<WorkspacePaths> {
   const paths = resolvePaths(root);
   await Promise.all([
-    fs.mkdir(paths.ecpDir, { recursive: true }),
+    fs.mkdir(paths.codialDir, { recursive: true }),
     fs.mkdir(paths.requirementsDir, { recursive: true }),
     fs.mkdir(paths.standardsDir, { recursive: true }),
     fs.mkdir(paths.adrsDir, { recursive: true }),

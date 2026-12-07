@@ -3,11 +3,11 @@ import { stat } from 'node:fs/promises';
 import path from 'node:path';
 
 /**
- * tbls 可执行文件的定位与版本探测 —— 移植自 harness-cursor/src/tbls。
+ * tbls 可执行文件的定位与版本探测 —— 移植自 codial-cursor/src/tbls。
  *
  * 定位顺序：
  *   1. 连接配置里的 tblsPath（绝对或相对工作区）
- *   2. 环境变量 ECP_TBLS_PATH
+ *   2. 环境变量 CODIAL_TBLS_PATH
  *   3. 工作区下的 tbls/tbls(.exe)
  *   4. PATH 上的 tbls
  */
@@ -175,7 +175,7 @@ export async function resolveTblsPath(workspaceRoot: string, configured?: string
   if (configured) {
     candidates.push(path.isAbsolute(configured) ? configured : path.resolve(workspaceRoot, configured));
   }
-  if (process.env.ECP_TBLS_PATH) candidates.push(process.env.ECP_TBLS_PATH);
+  if (process.env.CODIAL_TBLS_PATH) candidates.push(process.env.CODIAL_TBLS_PATH);
   candidates.push(path.join(workspaceRoot, 'tbls', 'tbls.exe'));
   candidates.push(path.join(workspaceRoot, 'tbls', 'tbls'));
   candidates.push('tbls');
@@ -189,6 +189,6 @@ export async function resolveTblsPath(workspaceRoot: string, configured?: string
     if (await isFile(candidate)) return path.resolve(candidate);
   }
   throw new Error(
-    '找不到 tbls 可执行文件。请设置 ECP_TBLS_PATH，或把 tbls.exe 放到工作区的 tbls/ 目录，或在连接配置里指定 tblsPath。',
+    '找不到 tbls 可执行文件。请设置 CODIAL_TBLS_PATH，或把 tbls.exe 放到工作区的 tbls/ 目录，或在连接配置里指定 tblsPath。',
   );
 }

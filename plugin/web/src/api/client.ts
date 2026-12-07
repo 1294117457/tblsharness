@@ -1,4 +1,4 @@
-import { EcpClient } from 'codial-core/http/client';
+import { CodialClient } from '@dustporridge/codial-sdk/client';
 import type {
   Chain,
   CodeUnit,
@@ -32,7 +32,7 @@ import type {
 /**
  * Web 端的 API 门面 —— 薄适配层。
  *
- * ★ 真正的实现在 @harness/core/http/client 里（纯 fetch，零 Node 依赖，
+ * ★ 真正的实现在 @dustporridge/codial-sdk/client 里（纯 fetch，零 Node 依赖，
  *   浏览器 / Node / IDE / Electron 通用）。
  *   这里只做两件事：
  *   1. 固定内核地址（开发时走 Vite proxy，'/api' → 127.0.0.1:3780）；
@@ -44,15 +44,15 @@ import type {
  */
 
 // ★ 开发时 Vite proxy 把 /api 转发到内核；生产时内核同源托管静态文件。
-const client = new EcpClient({ url: '' });
+const client = new CodialClient({ url: '' });
 
 export const api = {
   // ── 工作区注册表 ──
   listWorkspaces: () => client.workspaces(),
   createWorkspace: (body: { root: string; name?: string }) => client.createWorkspace(body),
   /**
-   * ★ 新建默认工作区 —— 后端建目录 + ecp/ 骨架，一步到位。
-   *   不传 baseDir 则落在用户主目录的 `ECP-Workspaces/` 下。
+   * ★ 新建默认工作区 —— 后端建目录 + codial/ 骨架，一步到位。
+   *   不传 baseDir 则落在用户主目录的 `Codial-Workspaces/` 下。
    */
   createDefaultWorkspace: (body?: { baseDir?: string; name?: string }) =>
     postJson<{ root: string; name: string; id: string }>('/workspaces/create', body ?? {}),
@@ -88,7 +88,7 @@ export const api = {
   // ★ 内核 drivers() 返回的是 { drivers, dsnExamples }，不是扁平数组 —— 别拿错。
   drivers: () => client.drivers(),
 
-  // ── 连接（harness-cursor 那套 profile 模型）──
+  // ── 连接（codial-cursor 那套 profile 模型）──
   testConnection: (body: { profile: ConnectionProfile; defaultSchema?: string }) =>
     client.testConnection(body),
   saveConnection: (body: {

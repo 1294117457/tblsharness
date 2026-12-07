@@ -1,7 +1,7 @@
 /**
  * 统一中间模型（IR）—— 全内核的地基。
  *
- * 设计约束（见 docs/level2/Harness第二阶段设计.md §6）：
+ * 设计约束（见 docs/level2/Codial第二阶段设计.md §6）：
  *   1. 本文件**零依赖**（不 import 任何其它模块），是依赖图的叶子；
  *   2. 所有技术栈的适配器（StackAdapter）产出同一套 CodeUnit / Entry / Chain；
  *   3. 结构字段与语义字段分离 —— 前者扫描器独占写，后者只有 Agent/人能写。
@@ -1761,7 +1761,7 @@ export interface CrossCutMount {
 // ════════════════════════════════════════════════════════════
 
 /**
- * 工作区配置 —— `ecp/workspace.json`（人写）。
+ * 工作区配置 —— `codial/workspace.json`（人写）。
  *
  * 工作区是一组相关工程的集合，是治理边界。
  * 工作区只存工程链接，**不复制代码**；同一工程可出现在多个工作区。
@@ -1812,7 +1812,7 @@ export interface WorkspaceDatabase {
   /** DSN 环境变量名（可选的免密接入方式；明文 DSN 永远不落盘） */
   dsnEnv?: string;
   defaultSchema?: string;
-  /** tbls 可执行文件绝对路径；留空则查 PATH 或 ECP_TBLS_PATH */
+  /** tbls 可执行文件绝对路径；留空则查 PATH 或 CODIAL_TBLS_PATH */
   tblsPath?: string;
   /** 表过滤 */
   include?: string[];
@@ -1947,7 +1947,7 @@ export interface TableSnapshot {
   relations?: { from: string[]; to: string[]; toTable: string }[];
 }
 
-/** 事实层 —— `ecp/facts.json` 的完整形状（工作区级）。 */
+/** 事实层 —— `codial/facts.json` 的完整形状（工作区级）。 */
 export interface Facts {
   /**
    * ★★★ 事实层文件版本 —— 当前为 3。
@@ -2123,7 +2123,7 @@ export interface Standard {
   title?: string;
   /** `all` 或 `module:<id>` */
   scope: string;
-  /** 是否被 ecp check 校验 */
+  /** 是否被 codial check 校验 */
   enforced: boolean;
   path: string;
 }
@@ -2176,10 +2176,10 @@ export interface ScanRoot {
 }
 
 /**
- * 项目配置 —— `ecp/.ecp.json`（旧格式，兼容保留）。
- * 新代码请用 `WorkspaceConfig`（`ecp/workspace.json`）。
+ * 项目配置 —— `codial/.codial.json`（旧格式，兼容保留）。
+ * 新代码请用 `WorkspaceConfig`（`codial/workspace.json`）。
  */
-export type EcpConfig = WorkspaceConfig & {
+export type CodialConfig = WorkspaceConfig & {
   /** 旧格式：全局扫描根（新格式在每个 project.scan.roots 里） */
   scan?: {
     stacks?: Stack[];

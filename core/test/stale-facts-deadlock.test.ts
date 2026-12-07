@@ -2,7 +2,7 @@ import { describe, expect, it, afterAll, beforeEach } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createHarness } from '../src/kernel/harness.js';
+import { createCodial } from '../src/kernel/codial.js';
 import { FactsStore, FACTS_VERSION, StaleFactsError } from '../src/kernel/store/factsStore.js';
 import { startServer } from '../src/expose/http/index.js';
 
@@ -16,12 +16,12 @@ import { startServer } from '../src/expose/http/index.js';
  *      └─→ /api/scan   → 409 STALE_FACTS   ❌ 死锁！扫描自己也被过期挡住
  *            └─→ 前端「重新扫描」按钮永远修不好
  *
- *   根因：`harness.scan()` 为了保留语义字段要读 previous，
+ *   根因：`codial.scan()` 为了保留语义字段要读 previous，
  *         而 `FactsStore.read()` 在过期时抛 StaleFactsError。
  *
  * ★ 修复：
  *   1. `FactsStore.readTolerant()` —— 过期时**抢救语义字段**返回，不抛错。
- *   2. `harness.scan()` 用宽容读取。
+ *   2. `codial.scan()` 用宽容读取。
  *   3. `/api/scan` 兜底：绝不返回 409。
  *
  * ★ 本文件覆盖：
@@ -33,7 +33,7 @@ import { startServer } from '../src/expose/http/index.js';
  *   ⑥ 扫描后语义字段没丢
  */
 
-const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'ecp-stale-'));
+const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'codial-stale-'));
 
 // ── 造一个最小 Java 工程 ──
 const projectDir = path.join(tmpRoot, 'backend');
@@ -53,9 +53,9 @@ await fs.writeFile(
 
 // ── 造工作区 ──
 const workspaceDir = path.join(tmpRoot, 'ws');
-await fs.mkdir(path.join(workspaceDir, 'ecp'), { recursive: true });
+await fs.mkdir(path.join(workspaceDir, 'codial'), { recursive: true });
 await fs.writeFile(
-  path.join(workspaceDir, 'ecp', 'workspace.json'),
+  path.join(workspaceDir, 'codial', 'workspace.json'),
   JSON.stringify(
     {
       version: 1,
@@ -73,9 +73,9 @@ await fs.writeFile(
   'utf8',
 );
 
-process.env.ECP_HOME = path.join(tmpRoot, 'home');
+process.env.CODIAL_HOME = path.join(tmpRoot, 'home');
 
-const factsFile = path.join(workspaceDir, 'ecp', 'facts.json');
+const factsFile = path.join(workspaceDir, 'codial', 'facts.json');
 
 // ── HTTP 服务（模块级启动）──
 const port = 3973;
@@ -208,20 +208,20 @@ describe('④ 扫描在过期事实层上必须成功', () => {
   });
 
   it('scan() 不抛错', async () => {
-    const ecp = createHarness(workspaceDir);
-    await expect(ecp.scan()).resolves.toBeDefined();
+    const codial = createCodial(workspaceDir);
+    await expect(codial.scan()).resolves.toBeDefined();
   });
 
   it('scan() 后 facts.json 升级到 v2', async () => {
-    const ecp = createHarness(workspaceDir);
-    await ecp.scan();
+    const codial = createCodial(workspaceDir);
+    await codial.scan();
     const raw = JSON.parse(await fs.readFile(factsFile, 'utf8'));
     expect(raw.version).toBe(FACTS_VERSION);
   });
 
   it('scan() 后语义字段仍然在（没被丢掉）', async () => {
-    const ecp = createHarness(workspaceDir);
-    await ecp.scan();
+    const codial = createCodial(workspaceDir);
+    await codial.scan();
     const raw = JSON.parse(await fs.readFile(factsFile, 'utf8'));
     const mod = (raw.modules ?? []).find((m: { id: string }) => m.id === 'user');
     expect(mod).toBeDefined();
@@ -230,8 +230,8 @@ describe('④ 扫描在过期事实层上必须成功', () => {
   });
 
   it('scan() 后事实层可以被严格读取（不再过期）', async () => {
-    const ecp = createHarness(workspaceDir);
-    await ecp.scan();
+    const codial = createCodial(workspaceDir);
+    await codial.scan();
     const store = new FactsStore(workspaceDir);
     const facts = await store.read();
     expect(facts.version).toBe(FACTS_VERSION);

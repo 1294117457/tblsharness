@@ -4,10 +4,10 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 /**
- * 构建 @harness/launcher —— 启动器。
+ * 构建 @dustporridge/codial-launcher —— 启动器。
  *
  *   - dist/index.js   库入口（registry / supervisor）
- *   - dist/cli.js     可执行 CLI（bin: harness）
+ *   - dist/cli.js     可执行 CLI（bin: codial）
  *
  * ★ 启动器**不依赖内核** —— 它只是「起内核进程 + 起客户端进程」的编排者。
  */

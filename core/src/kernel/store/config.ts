@@ -5,7 +5,7 @@ import { projectAbsPath, toRelative } from './paths.js';
 import { listFiles } from '../util/glob.js';
 
 /**
- * 工作区配置 —— `ecp/workspace.json`（人写）。
+ * 工作区配置 —— `codial/workspace.json`（人写）。
  *
  * 工作区 = 一组工程链接。工程路径存相对工作区的路径，
  * 这样工作区可以 git 管理、拷走还能用。

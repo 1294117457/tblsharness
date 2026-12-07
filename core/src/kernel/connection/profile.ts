@@ -1,5 +1,5 @@
 /**
- * 数据库连接配置 —— 移植自 harness-cursor/src/shared/connection.ts。
+ * 数据库连接配置 —— 移植自 codial-cursor/src/shared/connection.ts。
  *
  * 设计要点（与扩展保持一致）：
  *   - 驱动列表（postgres/mysql/mariadb/sqlserver/sqlite/clickhouse/redshift/custom）

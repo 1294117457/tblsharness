@@ -4,7 +4,7 @@ import type { Domain, DomainIndex } from '../ir/link.js';
 import type { WorkspacePaths } from './paths.js';
 
 /**
- * 领域层存储 —— `ecp/domains.json`。
+ * 领域层存储 —— `codial/domains.json`。
  *
  * ★ 为什么独立于 workspace.json：
  *   - workspace.json 是**配置**（人工维护、稳定）
@@ -21,7 +21,7 @@ export class DomainStore {
   constructor(private readonly paths: WorkspacePaths) {}
 
   private get file(): string {
-    return path.join(this.paths.ecpDir, 'domains.json');
+    return path.join(this.paths.codialDir, 'domains.json');
   }
 
   /** 读领域划分（不存在返回空）。 */

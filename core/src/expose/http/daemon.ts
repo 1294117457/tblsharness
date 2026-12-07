@@ -11,7 +11,7 @@ import os from 'node:os';
  *     所以「服务没起」永远不会导致「工具不能用」；
  *   - 同机多工作区 → 多实例，按 root 匹配即可。
  *
- * 文件位置：~/.ecp/daemon.json（可用 ECP_HOME 覆盖）
+ * 文件位置：~/.codial/daemon.json（可用 CODIAL_HOME 覆盖）
  */
 
 export const DAEMON_INDEX_VERSION = 1;
@@ -42,9 +42,9 @@ export interface DaemonIndex {
 
 /** 注册表文件路径。 */
 export function daemonIndexFile(): string {
-  const home = process.env.ECP_HOME
-    ? path.resolve(process.env.ECP_HOME)
-    : path.join(os.homedir(), '.ecp');
+  const home = process.env.CODIAL_HOME
+    ? path.resolve(process.env.CODIAL_HOME)
+    : path.join(os.homedir(), '.codial');
   return path.join(home, 'daemon.json');
 }
 

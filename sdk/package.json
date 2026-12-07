@@ -1,5 +1,5 @@
 {
-  "name": "codial-sdk",
+  "name": "@dustporridge/codial-sdk",
   "version": "0.1.0",
   "description": "Codial 客户端 SDK —— 纯 fetch，零 Node 依赖，浏览器 / Node / 任意客户端通用",
   "license": "MIT",

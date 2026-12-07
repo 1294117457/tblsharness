@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { createHarness, type Harness } from '../../kernel/harness.js';
+import { createCodial, type Codial } from '../../kernel/codial.js';
 import { resolveWorkspaceRoot } from '../cli/serve.js';
 
 /**
@@ -30,31 +30,31 @@ export interface McpServerOptions {
 /** 创建 MCP Server（不启动传输）。 */
 export function createMcpServer(options: McpServerOptions = {}): {
   server: McpServer;
-  harness: Harness;
+  codial: Codial;
 } {
   const root = options.root ?? process.cwd();
-  const harness = createHarness(root);
+  const codial = createCodial(root);
 
   const server = new McpServer(
-    { name: 'ecp', version: '0.1.0' },
+    { name: 'codial', version: '0.1.0' },
     {
       capabilities: { tools: {} },
       instructions:
-        'ECP 工程上下文协议内核。' +
-        '★ 推荐冷启动流程：先 ecp_context 拿模块上下文包，再 ecp_search / ecp_units 深挖。' +
-        'ecp_status 看工作区总览，ecp_drift 看一致性问题。',
+        'Codial 工程上下文协议内核。' +
+        '★ 推荐冷启动流程：先 codial_context 拿模块上下文包，再 codial_search / codial_units 深挖。' +
+        'codial_status 看工作区总览，codial_drift 看一致性问题。',
     },
   );
 
-  registerTools(server, harness, options.includeWriteTools ?? true);
-  return { server, harness };
+  registerTools(server, codial, options.includeWriteTools ?? true);
+  return { server, codial };
 }
 
 /** 注册所有工具。 */
-function registerTools(server: McpServer, harness: Harness, includeWrite: boolean): void {
+function registerTools(server: McpServer, codial: Codial, includeWrite: boolean): void {
   // ── 上下文包（Agent 冷启动入口）──
   server.registerTool(
-    'ecp_context',
+    'codial_context',
     {
       title: '获取模块上下文包',
       description:
@@ -66,7 +66,7 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
     },
     async ({ moduleId }) => {
       try {
-        const pkg = await harness.context(moduleId);
+        const pkg = await codial.context(moduleId);
         return { content: [{ type: 'text' as const, text: JSON.stringify(pkg, null, 2) }] };
       } catch (err) {
         return {
@@ -79,35 +79,35 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
 
   // ── 工作区总览 ──
   server.registerTool(
-    'ecp_status',
+    'codial_status',
     {
       title: '工作区总览',
       description: '返回工作区的统计概览：工程数、模块数、表数、路由数、代码单元数、需求状态。',
       inputSchema: {},
     },
     async () => {
-      const status = await harness.status();
+      const status = await codial.status();
       return { content: [{ type: 'text' as const, text: JSON.stringify(status, null, 2) }] };
     },
   );
 
   // ── 模块列表 ──
   server.registerTool(
-    'ecp_modules',
+    'codial_modules',
     {
       title: '列出模块',
       description: '列出工作区里的所有业务模块及其状态、摘要、路由数、表数。',
       inputSchema: {},
     },
     async () => {
-      const modules = await harness.listModules();
+      const modules = await codial.listModules();
       return { content: [{ type: 'text' as const, text: JSON.stringify(modules, null, 2) }] };
     },
   );
 
   // ── 代码单元查询 ──
   server.registerTool(
-    'ecp_units',
+    'codial_units',
     {
       title: '查询代码单元',
       description:
@@ -120,7 +120,7 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
       },
     },
     async ({ projectId, moduleId, keyword }) => {
-      let units = await harness.listUnits({ projectId, moduleId });
+      let units = await codial.listUnits({ projectId, moduleId });
       if (keyword) {
         const kw = keyword.toLowerCase();
         units = units.filter(
@@ -136,7 +136,7 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
 
   // ── 搜索 ──
   server.registerTool(
-    'ecp_search',
+    'codial_search',
     {
       title: '搜索工程上下文',
       description: '跨工程/模块/代码/表/需求搜索。适合「不知道在哪个模块」的场景。',
@@ -145,44 +145,44 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
       },
     },
     async ({ query }) => {
-      const hits = await harness.search(query);
+      const hits = await codial.search(query);
       return { content: [{ type: 'text' as const, text: JSON.stringify(hits, null, 2) }] };
     },
   );
 
   // ── 事实层 ──
   server.registerTool(
-    'ecp_facts',
+    'codial_facts',
     {
       title: '读取事实层',
       description:
         '返回完整 facts.json（结构化扫描真相）：所有代码单元、路由、表引用、模块归属。' +
-        '数据量大，建议先用 ecp_context 或 ecp_units 缩小范围。',
+        '数据量大，建议先用 codial_context 或 codial_units 缩小范围。',
       inputSchema: {},
     },
     async () => {
-      const facts = await harness.facts();
+      const facts = await codial.facts();
       return { content: [{ type: 'text' as const, text: JSON.stringify(facts, null, 2) }] };
     },
   );
 
   // ── 交互边图 ──
   server.registerTool(
-    'ecp_graph',
+    'codial_graph',
     {
       title: '模块交互边图',
       description: '返回模块之间的依赖边：表归属、代码引用、HTTP 调用。用于理解耦合关系。',
       inputSchema: {},
     },
     async () => {
-      const graph = await harness.graph();
+      const graph = await codial.graph();
       return { content: [{ type: 'text' as const, text: JSON.stringify(graph, null, 2) }] };
     },
   );
 
   // ── 一致性校验 ──
   server.registerTool(
-    'ecp_drift',
+    'codial_drift',
     {
       title: '一致性校验（漂移）',
       description:
@@ -193,14 +193,14 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
       },
     },
     async ({ rules }) => {
-      const drifts = await harness.check(rules?.length ? { rules } : {});
+      const drifts = await codial.check(rules?.length ? { rules } : {});
       return { content: [{ type: 'text' as const, text: JSON.stringify(drifts, null, 2) }] };
     },
   );
 
   // ── 数据库表结构 ──
   server.registerTool(
-    'ecp_tables',
+    'codial_tables',
     {
       title: '数据库表结构',
       description:
@@ -211,7 +211,7 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
       },
     },
     async ({ dbId }) => {
-      const dbs = await harness.listDatabases();
+      const dbs = await codial.listDatabases();
       if (!dbs.length) {
         return { content: [{ type: 'text' as const, text: '工作区里还没有配置数据库连接。' }] };
       }
@@ -219,7 +219,7 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
       const out: unknown[] = [];
       for (const db of targets) {
         try {
-          out.push({ id: db.id, name: db.name, snapshot: await harness.databaseSnapshot(db.id) });
+          out.push({ id: db.id, name: db.name, snapshot: await codial.databaseSnapshot(db.id) });
         } catch (err) {
           out.push({ id: db.id, name: db.name, error: (err as Error).message });
         }
@@ -230,7 +230,7 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
 
   // ── 需求 ──
   server.registerTool(
-    'ecp_requirements',
+    'codial_requirements',
     {
       title: '列出需求',
       description: '列出工作区的需求条目（人写 + Agent 分析），含状态与负责人。',
@@ -239,7 +239,7 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
       },
     },
     async ({ status }) => {
-      const reqs = await harness.listRequirements(status ? { status: status as never } : {});
+      const reqs = await codial.listRequirements(status ? { status: status as never } : {});
       return { content: [{ type: 'text' as const, text: JSON.stringify(reqs, null, 2) }] };
     },
   );
@@ -250,7 +250,7 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
   // ══════════════════════════════════════════════════════════
 
   server.registerTool(
-    'ecp_taxonomy',
+    'codial_taxonomy',
     {
       title: '候选域（粗分类主产出）',
       description:
@@ -261,14 +261,14 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
         '  - internalLinkCount：组内关系边数（边多 = 成员联系紧密 = 更可能是真的一个域）\n' +
         '  - confidence：置信度 0-1（边的密度 + 边强度 + 覆盖完整度）\n' +
         '  - roles：成员角色画像（entrypoint / core / storage）\n' +
-        '  - chainIds：该域包含的链路（用 ecp_chains 深入看）\n' +
+        '  - chainIds：该域包含的链路（用 codial_chains 深入看）\n' +
         '  - tables：涉及的表\n' +
         '★ 注意：**候选域不跨工程**。跨工程的对应关系（前端路由 ≡ 后端接口）' +
-        '通过 counterparts 表达，用 ecp_chains 看。\n' +
+        '通过 counterparts 表达，用 codial_chains 看。\n' +
         '★ 用法建议：\n' +
         '  1. 先看 coverage 找缺口 —— 哪些域只做了一半？\n' +
         '  2. 再看 confidence 判断哪些分组可信、哪些需要人工拆分\n' +
-        '  3. 确认后用 ecp_propose_domains 提交你的领域划分（可基于候选域，也可重新划分）\n' +
+        '  3. 确认后用 codial_propose_domains 提交你的领域划分（可基于候选域，也可重新划分）\n' +
         '★ 这些分组是**规则推导**的（不含语义判断），业务语义仍需 Agent 裁决。',
       inputSchema: {
         dimension: z
@@ -286,7 +286,7 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
       },
     },
     async ({ dimension, includeUnits }) => {
-      const taxonomy = await harness.taxonomy();
+      const taxonomy = await codial.taxonomy();
 
       // ★ 不指定维度 → 只返回主维度（候选域），别把上百个证据组糊给 Agent
       if (!dimension) {
@@ -321,13 +321,13 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
   );
 
   server.registerTool(
-    'ecp_group',
+    'codial_group',
     {
       title: '分组详情',
       description:
         '查看某个粗分类分组的详情：包含的代码单元、路由、表。' +
         '★ 深入某个分组时用这个。' +
-        '  候选域用 cluster/xxx 的 id（先从 ecp_taxonomy 拿到）；' +
+        '  候选域用 cluster/xxx 的 id（先从 codial_taxonomy 拿到）；' +
         '  其它维度用 backend/java、backend/module/attribution-agent 这类 id。',
       inputSchema: {
         groupId: z.string().describe('分组 id（如 cluster/xxx 或 backend/module/attribution-agent）'),
@@ -335,7 +335,7 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
       },
     },
     async ({ groupId, includeUnits }) => {
-      const taxonomy = await harness.taxonomy();
+      const taxonomy = await codial.taxonomy();
       const group = taxonomy.groups.find((g) => g.id === groupId);
       if (!group) {
         return {
@@ -353,7 +353,7 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
       }
 
       // 展开单元
-      const facts = await harness.facts();
+      const facts = await codial.facts();
       const allUnits = facts.units ?? [];
 
       // ★ 候选域有精确的成员 id 列表 —— 直接用，别再用路径前缀猜
@@ -389,7 +389,7 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
   // ══════════════════════════════════════════════════════════
 
   server.registerTool(
-    'ecp_entries',
+    'codial_entries',
     {
       title: '入口（分类抓手）',
       description:
@@ -405,7 +405,7 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
       },
     },
     async ({ projectId, kind }) => {
-      const facts = await harness.facts();
+      const facts = await codial.facts();
       let entries = facts.entries ?? [];
       if (projectId) entries = entries.filter((e) => e.projectId === projectId);
       if (kind) entries = entries.filter((e) => e.kind === kind);
@@ -416,7 +416,7 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
   );
 
   server.registerTool(
-    'ecp_chains',
+    'codial_chains',
     {
       title: '实现链路',
       description:
@@ -426,7 +426,7 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
         '★ satellites 是**旁挂单元**（RedisClient / 工具类 / MQ）—— ' +
         '它们不在主链路上，但被链路引用，所以挂在链路上。\n' +
         '★ counterparts 是跨技术栈对应（前端路由 ≡ 后端接口）。\n' +
-        '★ 看懂一个功能怎么实现 → 用这个；做粗分类 → 用 ecp_taxonomy。',
+        '★ 看懂一个功能怎么实现 → 用这个；做粗分类 → 用 codial_taxonomy。',
       inputSchema: {
         projectId: z.string().optional().describe('只看某个工程'),
         chainId: z.string().optional().describe('只看某条链路（精确 id）'),
@@ -434,7 +434,7 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
       },
     },
     async ({ projectId, chainId, stack }) => {
-      const facts = await harness.facts();
+      const facts = await codial.facts();
       let chains = facts.chains ?? [];
       if (projectId) chains = chains.filter((c) => c.projectId === projectId);
       if (chainId) chains = chains.filter((c) => c.id === chainId);
@@ -450,7 +450,7 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
   // ══════════════════════════════════════════════════════════
 
   server.registerTool(
-    'ecp_links',
+    'codial_links',
     {
       title: '关系边',
       description:
@@ -462,7 +462,7 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
       },
     },
     async ({ kind, unitId }) => {
-      let links = await harness.links(kind ? { kind: kind as never } : undefined);
+      let links = await codial.links(kind ? { kind: kind as never } : undefined);
       if (unitId) {
         links = links.filter((l) => l.from === unitId || l.to === unitId);
       }
@@ -475,22 +475,22 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
   // ══════════════════════════════════════════════════════════
 
   server.registerTool(
-    'ecp_domains',
+    'codial_domains',
     {
       title: '领域划分',
       description:
         '读取领域划分（业务域）。领域是把前端、后端、数据库统一起来的语义单元。' +
-        '★ 若尚无划分，先用 ecp_taxonomy + ecp_links 做规划，再用 ecp_propose_domains 提交提案。',
+        '★ 若尚无划分，先用 codial_taxonomy + codial_links 做规划，再用 codial_propose_domains 提交提案。',
       inputSchema: {},
     },
     async () => {
-      const domains = await harness.listDomains();
+      const domains = await codial.listDomains();
       return { content: [{ type: 'text' as const, text: JSON.stringify(domains, null, 2) }] };
     },
   );
 
   server.registerTool(
-    'ecp_domain_view',
+    'codial_domain_view',
     {
       title: '领域视图（前后端数据库三合一）',
       description:
@@ -501,7 +501,7 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
       },
     },
     async ({ domainId }) => {
-      const view = await harness.domainView(domainId);
+      const view = await codial.domainView(domainId);
       if (!view) {
         return {
           isError: true,
@@ -513,11 +513,11 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
   );
 
   server.registerTool(
-    'ecp_propose_domains',
+    'codial_propose_domains',
     {
       title: '提交领域划分提案',
       description:
-        '★ Agent 规划领域后调用。**只写草稿，不生效** —— 需要人（或 ecp_apply_domains）确认。' +
+        '★ Agent 规划领域后调用。**只写草稿，不生效** —— 需要人（或 codial_apply_domains）确认。' +
         '每个领域应给出：id、名称、成员单元 id、涉及的表、以及为什么这么划分（rationale）。',
       inputSchema: {
         domains: z
@@ -548,7 +548,7 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
     },
     async ({ domains }) => {
       try {
-        const index = await harness.proposeDomains(domains as never);
+        const index = await codial.proposeDomains(domains as never);
         return {
           content: [
             {
@@ -556,7 +556,7 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
               text: JSON.stringify(
                 {
                   applied: false,
-                  message: '提案已保存（草稿）。确认无误后调用 ecp_apply_domains 生效。',
+                  message: '提案已保存（草稿）。确认无误后调用 codial_apply_domains 生效。',
                   proposals: index.proposals?.map((d) => ({
                     id: d.id,
                     name: d.name,
@@ -580,18 +580,18 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
   );
 
   server.registerTool(
-    'ecp_apply_domains',
+    'codial_apply_domains',
     {
       title: '应用领域划分提案',
       description:
-        '把提案变成生效的领域划分（写入 ecp/domains.json）。' +
+        '把提案变成生效的领域划分（写入 codial/domains.json）。' +
         '★ 只有在人确认提案无误后才调用。历史版本靠 git 追踪，可回滚。',
       inputSchema: {
         confirmedBy: z.string().optional().describe('确认人：human 或 agent（默认 agent）'),
       },
     },
     async ({ confirmedBy }) => {
-      const domains = await harness.applyDomains((confirmedBy as 'human' | 'agent') ?? 'agent');
+      const domains = await codial.applyDomains((confirmedBy as 'human' | 'agent') ?? 'agent');
       return {
         content: [
           {
@@ -609,12 +609,12 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
 
   // ── 扫描（会写 facts.json）──
   server.registerTool(
-    'ecp_scan',
+    'codial_scan',
     {
       title: '扫描工程',
       description:
         '重新扫描工作区里的工程，刷新 facts.json。' +
-        '只写派生文件（ecp/facts.json），不会覆盖人写的需求和规范。',
+        '只写派生文件（codial/facts.json），不会覆盖人写的需求和规范。',
       inputSchema: {
         projects: z.array(z.string()).optional().describe('只扫这些工程 id'),
         stacks: z.array(z.string()).optional().describe('只扫这些技术栈（java/python/vue）'),
@@ -622,7 +622,7 @@ function registerTools(server: McpServer, harness: Harness, includeWrite: boolea
     },
     async ({ projects, stacks }) => {
       try {
-        const facts = await harness.scan({
+        const facts = await codial.scan({
           projects,
           stacks: stacks as never,
         });
@@ -669,5 +669,5 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
   const { server } = createMcpServer({ ...options, root });
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  console.error(`[ecp] MCP server ready (workspace: ${root})`);
+  console.error(`[codial] MCP server ready (workspace: ${root})`);
 }

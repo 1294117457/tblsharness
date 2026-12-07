@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { EcpClient } from '../src/expose/http/client.js';
+import { CodialClient } from '../src/expose/http/client.js';
 
 /**
  * ★ 客户端 SDK 单元测试。
@@ -26,45 +26,45 @@ function mockFetch(response: unknown = {}, ok = true, status = 200) {
   return { fetchImpl: fetchImpl as unknown as typeof globalThis.fetch, calls };
 }
 
-describe('EcpClient —— URL 拼装', () => {
+describe('CodialClient —— URL 拼装', () => {
   it('空 url 时用相对路径', async () => {
     const { fetchImpl, calls } = mockFetch({ ok: true });
-    const client = new EcpClient({ url: '', fetch: fetchImpl });
+    const client = new CodialClient({ url: '', fetch: fetchImpl });
     await client.ping();
     expect(calls[0]?.url).toBe('/api/health');
   });
 
   it('未传 url 时也是相对路径', async () => {
     const { fetchImpl, calls } = mockFetch({ ok: true });
-    const client = new EcpClient({ fetch: fetchImpl });
+    const client = new CodialClient({ fetch: fetchImpl });
     await client.ping();
     expect(calls[0]?.url).toBe('/api/health');
   });
 
   it('去掉末尾斜杠', async () => {
     const { fetchImpl, calls } = mockFetch({ ok: true });
-    const client = new EcpClient({ url: 'http://127.0.0.1:3780/', fetch: fetchImpl });
+    const client = new CodialClient({ url: 'http://127.0.0.1:3780/', fetch: fetchImpl });
     await client.ping();
     expect(calls[0]?.url).toBe('http://127.0.0.1:3780/api/health');
   });
 
   it('query string 跳过空值', async () => {
     const { fetchImpl, calls } = mockFetch([]);
-    const client = new EcpClient({ url: 'http://x', fetch: fetchImpl });
+    const client = new CodialClient({ url: 'http://x', fetch: fetchImpl });
     await client.entries({ projectId: 'p1' });
     expect(calls[0]?.url).toBe('http://x/api/entries?projectId=p1');
   });
 
   it('query string 跳过 undefined', async () => {
     const { fetchImpl, calls } = mockFetch([]);
-    const client = new EcpClient({ url: 'http://x', fetch: fetchImpl });
+    const client = new CodialClient({ url: 'http://x', fetch: fetchImpl });
     await client.entries({ projectId: undefined });
     expect(calls[0]?.url).toBe('http://x/api/entries');
   });
 
   it('query string 做 URL 编码', async () => {
     const { fetchImpl, calls } = mockFetch([]);
-    const client = new EcpClient({ url: 'http://x', fetch: fetchImpl });
+    const client = new CodialClient({ url: 'http://x', fetch: fetchImpl });
     await client.search('a b&c=d');
     // ★ URLSearchParams 用 %20 表示空格（不是 +）
     expect(calls[0]?.url).toBe('http://x/api/search?q=a%20b%26c%3Dd');
@@ -72,16 +72,16 @@ describe('EcpClient —— URL 拼装', () => {
 
   it('路径参数做 URL 编码', async () => {
     const { fetchImpl, calls } = mockFetch({});
-    const client = new EcpClient({ url: 'http://x', fetch: fetchImpl });
+    const client = new CodialClient({ url: 'http://x', fetch: fetchImpl });
     await client.domainView('a/b c');
     expect(calls[0]?.url).toBe('http://x/api/domain-view/a%2Fb%20c');
   });
 });
 
-describe('EcpClient —— 请求方法与 body', () => {
+describe('CodialClient —— 请求方法与 body', () => {
   it('GET 不带 body', async () => {
     const { fetchImpl, calls } = mockFetch([]);
-    const client = new EcpClient({ url: 'http://x', fetch: fetchImpl });
+    const client = new CodialClient({ url: 'http://x', fetch: fetchImpl });
     await client.units();
     expect(calls[0]?.init.method).toBe('GET');
     expect(calls[0]?.init.body).toBeUndefined();
@@ -89,7 +89,7 @@ describe('EcpClient —— 请求方法与 body', () => {
 
   it('POST 带 JSON body', async () => {
     const { fetchImpl, calls } = mockFetch({});
-    const client = new EcpClient({ url: 'http://x', fetch: fetchImpl });
+    const client = new CodialClient({ url: 'http://x', fetch: fetchImpl });
     await client.scan({ projects: ['p1'], stacks: ['java'] });
     expect(calls[0]?.init.method).toBe('POST');
     expect(JSON.parse(String(calls[0]?.init.body))).toEqual({
@@ -100,29 +100,29 @@ describe('EcpClient —— 请求方法与 body', () => {
 
   it('POST 带 Content-Type', async () => {
     const { fetchImpl, calls } = mockFetch({});
-    const client = new EcpClient({ url: 'http://x', fetch: fetchImpl });
+    const client = new CodialClient({ url: 'http://x', fetch: fetchImpl });
     await client.scan();
     const headers = calls[0]?.init.headers as Record<string, string>;
     expect(headers['Content-Type']).toBe('application/json');
   });
 });
 
-describe('EcpClient —— 错误处理', () => {
+describe('CodialClient —— 错误处理', () => {
   it('非 2xx 时抛出服务端给的 error', async () => {
     const { fetchImpl } = mockFetch({ error: '内核没起' }, false, 400);
-    const client = new EcpClient({ url: 'http://x', fetch: fetchImpl });
+    const client = new CodialClient({ url: 'http://x', fetch: fetchImpl });
     await expect(client.status()).rejects.toThrow('内核没起');
   });
 
   it('非 2xx 且无 error 字段时用状态码', async () => {
     const { fetchImpl } = mockFetch({}, false, 503);
-    const client = new EcpClient({ url: 'http://x', fetch: fetchImpl });
+    const client = new CodialClient({ url: 'http://x', fetch: fetchImpl });
     await expect(client.status()).rejects.toThrow(/503/);
   });
 
   it('响应不是 JSON 时不炸', async () => {
     const fetchImpl = vi.fn(async () => new Response('<html>502</html>', { status: 200 }));
-    const client = new EcpClient({
+    const client = new CodialClient({
       url: 'http://x',
       fetch: fetchImpl as unknown as typeof globalThis.fetch,
     });
@@ -134,7 +134,7 @@ describe('EcpClient —— 错误处理', () => {
     const fetchImpl = vi.fn(async () => {
       throw new Error('ECONNREFUSED');
     });
-    const client = new EcpClient({
+    const client = new CodialClient({
       url: 'http://x',
       fetch: fetchImpl as unknown as typeof globalThis.fetch,
     });
@@ -145,7 +145,7 @@ describe('EcpClient —— 错误处理', () => {
     const fetchImpl = vi.fn(async () => {
       throw new Error('ECONNREFUSED');
     });
-    const client = new EcpClient({
+    const client = new CodialClient({
       url: 'http://x',
       fetch: fetchImpl as unknown as typeof globalThis.fetch,
     });
@@ -153,14 +153,14 @@ describe('EcpClient —— 错误处理', () => {
   });
 });
 
-describe('EcpClient —— 服务发现', () => {
+describe('CodialClient —— 服务发现', () => {
   it('firstHealthy 返回第一个健康的', async () => {
     let call = 0;
     const fetchImpl = vi.fn(async () => {
       call += 1;
       return new Response('{}', { status: call === 1 ? 500 : 200 });
     });
-    const client = await EcpClient.firstHealthy(['http://a', 'http://b'], {
+    const client = await CodialClient.firstHealthy(['http://a', 'http://b'], {
       fetch: fetchImpl as unknown as typeof globalThis.fetch,
     });
     expect(client).not.toBeNull();
@@ -169,7 +169,7 @@ describe('EcpClient —— 服务发现', () => {
 
   it('firstHealthy 全都不健康时返回 null', async () => {
     const fetchImpl = vi.fn(async () => new Response('{}', { status: 500 }));
-    const client = await EcpClient.firstHealthy(['http://a'], {
+    const client = await CodialClient.firstHealthy(['http://a'], {
       fetch: fetchImpl as unknown as typeof globalThis.fetch,
     });
     expect(client).toBeNull();
@@ -181,7 +181,7 @@ describe('EcpClient —— 服务发现', () => {
       call += 1;
       return new Response('{}', { status: call === 1 ? 200 : 500 });
     });
-    const found = await EcpClient.discover(['http://127.0.0.1:3780', 'http://127.0.0.1:4000'], {
+    const found = await CodialClient.discover(['http://127.0.0.1:3780', 'http://127.0.0.1:4000'], {
       fetch: fetchImpl as unknown as typeof globalThis.fetch,
     });
     expect(found).toHaveLength(2);
@@ -191,9 +191,9 @@ describe('EcpClient —— 服务发现', () => {
   });
 });
 
-describe('EcpClient —— API 覆盖面', () => {
+describe('CodialClient —— API 覆盖面', () => {
   it('所有客户端关心的接口都在 SDK 里', () => {
-    const client = new EcpClient({ url: 'http://x' });
+    const client = new CodialClient({ url: 'http://x' });
     const methods = [
       'ping',
       'workspace',

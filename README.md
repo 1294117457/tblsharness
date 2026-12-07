@@ -1,6 +1,6 @@
-# Harness
+# Codial
 
-**Harness** 是一个面向大型代码库的**代码理解内核**。它扫描工程源码，抽取调用链、角色分层与依赖关系，输出一份可被程序消费的结构化事实（IR），再通过 HTTP / CLI / MCP 三种方式暴露给 IDE、Web 画布或 AI Agent 使用。
+**Codial** 是一个面向大型代码库的**代码理解内核**。它扫描工程源码，抽取调用链、角色分层与依赖关系，输出一份可被程序消费的结构化事实（IR），再通过 HTTP / CLI / MCP 三种方式暴露给 IDE、Web 画布或 AI Agent 使用。
 
 一句话概括：**把「一个几十万行的 Java / Vue 工程」变成「一张 AI 能读懂的调用关系图」**。
 
@@ -75,18 +75,18 @@
 │  客户端层                                                   │
 │                                                          │
 │   plugin/web      Web 画布（React + Vite）                  │
-│   harness-cursor  Cursor / VSCode 插件                     │
+│   codial-cursor  Cursor / VSCode 插件                     │
 └──────────────────────────┬───────────────────────────────┘
                            │ HTTP /api/*
 ┌──────────────────────────▼───────────────────────────────┐
-│  接入层  @harness/core/expose                             │
+│  接入层  @dustporridge/codial-core/expose                             │
 │                                                          │
 │   http/      Server + Client + 契约（唯一跨进程边界）        │
 │   cli/       命令行入口                                    │
 │   mcp/       MCP Server（stdio，供 IDE Agent 调用）          │
 └──────────────────────────┬───────────────────────────────┘
 ┌──────────────────────────▼───────────────────────────────┐
-│  内核层  @harness/core/kernel                              │
+│  内核层  @dustporridge/codial-core/kernel                              │
 │                                                          │
 │   scan/       多语言适配器 + 符号表 + 关系抽取                │
 │   taxonomy/   角色分类、硬规则、领域划分                     │
@@ -95,7 +95,7 @@
 │   connection/ 数据库连接配置与脱敏                          │
 └──────────────────────────────────────────────────────────┘
 ┌──────────────────────────────────────────────────────────┐
-│  SDK 层  @harness/sdk   类型契约 + 客户端封装                │
+│  SDK 层  @dustporridge/codial-sdk   类型契约 + 客户端封装                │
 └──────────────────────────────────────────────────────────┘
 ```
 
@@ -137,11 +137,11 @@ npm install
 ### 1. 注册一个工作区
 
 ```bash
-cd harness/core
+cd codial/core
 npm run dev -- workspace create my-project /path/to/your/project
 ```
 
-工作区就是一个「要分析的工程目录」。Harness 会在其中建立 `ecp/` 目录存放扫描产物。
+工作区就是一个「要分析的工程目录」。Codial 会在其中建立 `codial/` 目录存放扫描产物。
 
 ### 2. 扫描
 
@@ -149,7 +149,7 @@ npm run dev -- workspace create my-project /path/to/your/project
 npm run dev -- scan
 ```
 
-扫描结果写入 `<工作区>/ecp/facts.json`。该文件是**唯一的事实来源**——后续所有视图、报告、Agent 上下文都从它派生。
+扫描结果写入 `<工作区>/codial/facts.json`。该文件是**唯一的事实来源**——后续所有视图、报告、Agent 上下文都从它派生。
 
 ### 3. 起服务，打开画布
 
@@ -168,65 +168,65 @@ npm run dev
 
 ## 命令行
 
-内核 CLI 名为 `ecp`：
+内核 CLI 名为 `codial`：
 
 ```bash
-ecp --help
+codial --help
 ```
 
 ### 工作区管理
 
 | 命令 | 作用 |
 | :-- | :-- |
-| `ecp workspace list` | 列出已注册的工作区 |
-| `ecp workspace add <name> <dir>` | 注册一个已有目录 |
-| `ecp workspace create <name> [dir]` | 新建默认工作区目录 + `ecp/` 注册表 |
-| `ecp workspace remove <id\|dir>` | 注销 |
-| `ecp workspace use <id\|dir>` | 设为当前工作区 |
+| `codial workspace list` | 列出已注册的工作区 |
+| `codial workspace add <name> <dir>` | 注册一个已有目录 |
+| `codial workspace create <name> [dir]` | 新建默认工作区目录 + `codial/` 注册表 |
+| `codial workspace remove <id\|dir>` | 注销 |
+| `codial workspace use <id\|dir>` | 设为当前工作区 |
 
 ### 数据与视图
 
 | 命令 | 作用 |
 | :-- | :-- |
-| `ecp init` | 初始化当前目录的 `ecp/` 注册表 |
-| `ecp add-project <id> <path> [--name <name>]` | 把一个子工程接入工作区（Monorepo 场景） |
-| `ecp remove-project <id>` | 移除子工程 |
-| `ecp scan` | 扫描并写入 `facts.json` |
-| `ecp graph` | 输出模块关系图 |
-| `ecp context <module>` | 生成供 Agent 消费的上下文包 |
-| `ecp project` | 生成 `docs/ECP/*.md` 形式的项目文档 |
-| `ecp check` | 运行一致性检查 |
-| `ecp status` | 查看工作区状态 |
-| `ecp search <query>` | 按名称 / 路径 / 角色搜索 |
+| `codial init` | 初始化当前目录的 `codial/` 注册表 |
+| `codial add-project <id> <path> [--name <name>]` | 把一个子工程接入工作区（Monorepo 场景） |
+| `codial remove-project <id>` | 移除子工程 |
+| `codial scan` | 扫描并写入 `facts.json` |
+| `codial graph` | 输出模块关系图 |
+| `codial context <module>` | 生成供 Agent 消费的上下文包 |
+| `codial project` | 生成 `docs/Codial/*.md` 形式的项目文档 |
+| `codial check` | 运行一致性检查 |
+| `codial status` | 查看工作区状态 |
+| `codial search <query>` | 按名称 / 路径 / 角色搜索 |
 
 ### 服务
 
 | 命令 | 作用 |
 | :-- | :-- |
-| `ecp serve [--port 3780] [--static <dir>] [--no-static] [--allow-root <dir>]` | 启动内核 HTTP 服务 |
-| `ecp dev [--port 3780]` | 内核 + Vite 联动开发模式 |
-| `ecp mcp [--root <workspace>]` | 以 stdio 启动 MCP Server |
+| `codial serve [--port 3780] [--static <dir>] [--no-static] [--allow-root <dir>]` | 启动内核 HTTP 服务 |
+| `codial dev [--port 3780]` | 内核 + Vite 联动开发模式 |
+| `codial mcp [--root <workspace>]` | 以 stdio 启动 MCP Server |
 
 ---
 
 ## 作为库使用
 
 ```typescript
-import { createHarness } from '@harness/core';
+import { createCodial } from '@dustporridge/codial-core';
 
 // 第一个参数是工作区目录，默认取当前工作目录
-const harness = createHarness('/path/to/project');
+const codial = createCodial('/path/to/project');
 
-const facts = await harness.scan();   // 扫描 → 写入 facts.json，返回结构化事实
+const facts = await codial.scan();   // 扫描 → 写入 facts.json，返回结构化事实
 console.log(facts.units.length, facts.entries.length);
 ```
 
 HTTP 客户端：
 
 ```typescript
-import { EcpClient } from '@harness/core/http/client';
+import { CodialClient } from '@dustporridge/codial-core/http/client';
 
-const client = new EcpClient({ url: 'http://127.0.0.1:3780' });
+const client = new CodialClient({ url: 'http://127.0.0.1:3780' });
 
 await client.ping();                      // 健康检查
 const workspaces = await client.workspaces();
@@ -294,4 +294,4 @@ npm test                                   # vitest
 
 ## License
 
-[MIT](./LICENSE) © Harness Contributors
+[MIT](./LICENSE) © Codial Contributors

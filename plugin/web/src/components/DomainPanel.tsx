@@ -43,8 +43,8 @@ export function DomainPanel(): React.ReactElement {
         </div>
         {domains.length === 0 && (
           <div className="empty-hint">
-            还没有领域划分。让 Agent 用 <code>ecp_taxonomy</code> + <code>ecp_links</code> 规划，
-            再用 <code>ecp_propose_domains</code> 提交。
+            还没有领域划分。让 Agent 用 <code>codial_taxonomy</code> + <code>codial_links</code> 规划，
+            再用 <code>codial_propose_domains</code> 提交。
           </div>
         )}
         {domains.map((d) => (

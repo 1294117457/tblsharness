@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EcpClient } from '../src/expose/http/client.js';
+import { CodialClient } from '../src/expose/http/client.js';
 import {
   createInstanceId,
   daemonIndexFile,
@@ -20,7 +20,7 @@ import os from 'node:os';
  */
 describe('daemon 注册表', () => {
   it('注册 → 读取 → 注销', async () => {
-    const file = path.join(await fs.mkdtemp(path.join(os.tmpdir(), 'ecp-daemon-')), 'daemon.json');
+    const file = path.join(await fs.mkdtemp(path.join(os.tmpdir(), 'codial-daemon-')), 'daemon.json');
     await registerInstance(
       { id: 'i1', pid: 123, port: 38001, host: '127.0.0.1', root: '/w/one' },
       file,
@@ -35,7 +35,7 @@ describe('daemon 注册表', () => {
   });
 
   it('同端口再注册会覆盖旧记录，不留重复', async () => {
-    const file = path.join(await fs.mkdtemp(path.join(os.tmpdir(), 'ecp-daemon-')), 'daemon.json');
+    const file = path.join(await fs.mkdtemp(path.join(os.tmpdir(), 'codial-daemon-')), 'daemon.json');
     await registerInstance(
       { id: 'old', pid: 1, port: 38002, host: '127.0.0.1', root: '/w/old' },
       file,
@@ -50,9 +50,9 @@ describe('daemon 注册表', () => {
     expect(idx.instances[0]!.root).toBe('/w/new');
   });
 
-  it('默认注册表路径在 ~/.ecp/daemon.json', () => {
+  it('默认注册表路径在 ~/.codial/daemon.json', () => {
     expect(daemonIndexFile()).toMatch(/daemon\.json$/);
-    expect(daemonIndexFile()).toContain('.ecp');
+    expect(daemonIndexFile()).toContain('.codial');
   });
 
   it('实例 id 不重复', () => {
@@ -91,26 +91,26 @@ describe('samePath —— 路径归一化比较', () => {
  *
  *   以前有 inline 降级（连不上就用进程内库），
  *   现在去掉了：连不上就抛错，让调用方明确知道「内核没起」。
- *   要进程内能力就用 createHarness，那是另一条明确的路。
+ *   要进程内能力就用 createCodial，那是另一条明确的路。
  */
-describe('EcpClient —— 只有 HTTP 一种形态', () => {
+describe('CodialClient —— 只有 HTTP 一种形态', () => {
   it('没有 inline 模式', () => {
     // ★ 编译期 + 运行期双重保证：类型里没有 inline，实例上也没有 mode
-    expect('inline' in new EcpClient({ url: '' })).toBe(false);
+    expect('inline' in new CodialClient({ url: '' })).toBe(false);
   });
 
   it('连不上时 ping 返回 false', async () => {
-    const c = new EcpClient({ url: 'http://127.0.0.1:1', timeout: 800 });
+    const c = new CodialClient({ url: 'http://127.0.0.1:1', timeout: 800 });
     expect(await c.ping()).toBe(false);
   });
 
   it('连不上时业务调用抛错（不静默降级）', async () => {
-    const c = new EcpClient({ url: 'http://127.0.0.1:1', timeout: 800 });
+    const c = new CodialClient({ url: 'http://127.0.0.1:1', timeout: 800 });
     await expect(c.status()).rejects.toThrow();
   });
 
   it('firstHealthy 找不到可用实例时返回 null', async () => {
-    const c = await EcpClient.firstHealthy(['http://127.0.0.1:1'], { timeout: 800 });
+    const c = await CodialClient.firstHealthy(['http://127.0.0.1:1'], { timeout: 800 });
     expect(c).toBeNull();
   });
 });

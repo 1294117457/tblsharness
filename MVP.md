@@ -1,39 +1,39 @@
-# ECP MVP · 工程上下文协议内核 + Web 查看端
+# Codial MVP · 工程上下文协议内核 + Web 查看端
 
 本 MVP 包含：
 
-- `@harness/core`：**工作区内核**（扫描、事实层、边图、上下文包）+ **三种暴露方式**
-  - `@harness/core/http` —— HTTP 服务端
-  - `@harness/core/http/client` —— **客户端 SDK**（零 Node 依赖，所有客户端通用）
-  - `@harness/core/http/contract` —— **协议契约**（客户端与服务端之间唯一的类型真相源）
-- `@harness/plugin-web`：浏览器查看端（工作区/工程/模块/绑定/漂移/交互矩阵）
+- `@dustporridge/codial-core`：**工作区内核**（扫描、事实层、边图、上下文包）+ **三种暴露方式**
+  - `@dustporridge/codial-core/http` —— HTTP 服务端
+  - `@dustporridge/codial-core/http/client` —— **客户端 SDK**（零 Node 依赖，所有客户端通用）
+  - `@dustporridge/codial-core/http/contract` —— **协议契约**（客户端与服务端之间唯一的类型真相源）
+- `@dustporridge/codial-plugin-web`：浏览器查看端（工作区/工程/模块/绑定/漂移/交互矩阵）
 
 ## 架构：一个内核，一个出口
 
 ```
                         ┌──────────────────────────────────────┐
-   Web 端 ────────────▶ │  @harness/core/http/client            │
-   Cursor 插件 ───────▶ │   EcpClient（纯 fetch，零 Node 依赖）  │
+   Web 端 ────────────▶ │  @dustporridge/codial-core/http/client            │
+   Cursor 插件 ───────▶ │   CodialClient（纯 fetch，零 Node 依赖）  │
    VSCode 插件 ───────▶ │   只认 HTTP 协议 /api/*              │
    Electron ──────────▶ │                                      │
                         └────────────────┬─────────────────────┘
                                          │  HTTP（唯一的序列化边界）
                         ┌────────────────▼─────────────────────┐
-   Agent ────────────▶ │  @harness/core                       │
+   Agent ────────────▶ │  @dustporridge/codial-core                       │
    CLI / 测试 ───────▶ │   ① 进程内库  ② HTTP 服务端  ③ MCP  │
                         └────────────────┬─────────────────────┘
                                          │
                                 kernel/（唯一实现）
-                     harness.ts · ir · scan · store
+                     codial.ts · ir · scan · store
                      connection · views · util
 ```
 
 **关键点**：客户端**只认协议**，不认内核实现。
 
 - **一个出口** —— 所有客户端（Web / IDE 插件 / Electron）走同一套 `/api/*`
-- **一份实现** —— 只有 `EcpClient` 一个类，没有「内核版 / 浏览器版」两份
+- **一份实现** —— 只有 `CodialClient` 一个类，没有「内核版 / 浏览器版」两份
 - **零 Node 依赖** —— `client.ts` 用 `platform:'browser'` 构建，往里 import `fs`/`path` 直接构建失败
-- **没有降级** —— 连不上就抛错，让调用方明确知道「内核没起」（要进程内能力就用 `createHarness`）
+- **没有降级** —— 连不上就抛错，让调用方明确知道「内核没起」（要进程内能力就用 `createCodial`）
 
 **类型不漂移的保证**：`core/test/ir-types.test.ts` 用「键集合相等」断言，
 内核 IR 少改一个字段、协议契约多改一个字段，编译就会红。
@@ -224,15 +224,15 @@ MyBatis 适配器有 3 个正则漏了 `g` 标志，而 `matchAll` 要求全局�
 **列名 / 类型 / 主键 / 外键**必须连库才知道 —— 所以内核引入了 tbls。
 
 ```
-ecp/connections/<id>.json   ← 凭据（密码只在这）
-ecp/db/<id>.json             ← tbls 快照（表结构）
-ecp/facts.json               ← 事实层（tables 字段汇入这里）
+codial/connections/<id>.json   ← 凭据（密码只在这）
+codial/db/<id>.json             ← tbls 快照（表结构）
+codial/facts.json               ← 事实层（tables 字段汇入这里）
 ```
 
 #### 数据流
 
 ```
-连接配置 ──→ tbls out -t json ──→ ecp/db/<id>.json ──→ facts.tables
+连接配置 ──→ tbls out -t json ──→ codial/db/<id>.json ──→ facts.tables
                 （连库扫描）        （快照，含列）        （统一入口）
 ```
 
@@ -423,10 +423,10 @@ FastAPI 项目里几乎都有一个 `dependencies.py`（依赖装配点）和
 零端口、零序列化，直接拿对象：
 
 ```ts
-import { createHarness } from '@harness/core';
+import { createCodial } from '@dustporridge/codial-core';
 
-const ecp = createHarness('./demo-workspace');
-const pkg = await ecp.context('account');   // ← 上下文包，Agent 冷启动
+const codial = createCodial('./demo-workspace');
+const pkg = await codial.context('account');   // ← 上下文包，Agent 冷启动
 ```
 
 ### ② HTTP（Web / Cursor 插件 / 任何客户端）
@@ -437,21 +437,21 @@ npm run dev -- serve --root ./demo-workspace --no-static
 ```
 
 ```ts
-// @harness/core/http/client —— 浏览器 / Node / IDE / Electron 通用
-import { EcpClient } from '@harness/core/http/client';
+// @dustporridge/codial-core/http/client —— 浏览器 / Node / IDE / Electron 通用
+import { CodialClient } from '@dustporridge/codial-core/http/client';
 
-const client = new EcpClient({ url: 'http://127.0.0.1:3780' });
+const client = new CodialClient({ url: 'http://127.0.0.1:3780' });
 const pkg = await client.context('account');
 
 // 浏览器里用相对路径（同源 / Vite proxy）
-const web = new EcpClient({ url: '' });   // → /api/xxx
+const web = new CodialClient({ url: '' });   // → /api/xxx
 ```
 
-**服务发现**：内核启动时写入 `~/.ecp/daemon.json`（含 pid / port / root）。
+**服务发现**：内核启动时写入 `~/.codial/daemon.json`（含 pid / port / root）。
 客户端**不读注册表**（浏览器读不到），而是探活一组候选地址：
 
 ```ts
-const client = await EcpClient.firstHealthy([
+const client = await CodialClient.firstHealthy([
   'http://127.0.0.1:3780',
   'http://127.0.0.1:3781',
 ]);
@@ -461,8 +461,8 @@ const client = await EcpClient.firstHealthy([
 
 ```ts
 // 想要「连不上也能用」？那是另一条明确的路：进程内库
-import { createHarness } from '@harness/core';
-const ecp = createHarness('./demo-workspace');
+import { createCodial } from '@dustporridge/codial-core';
+const codial = createCodial('./demo-workspace');
 ```
 
 这样「客户端只有一种形态」是硬保证：不会出现「同一份代码在浏览器里走 HTTP、
@@ -471,7 +471,7 @@ const ecp = createHarness('./demo-workspace');
 ### ③ MCP（IDE 里直接给 Agent 用）
 
 ```bash
-ecp mcp --root ./demo-workspace
+codial mcp --root ./demo-workspace
 ```
 
 Cursor / Claude Code 的 MCP 配置：
@@ -479,10 +479,10 @@ Cursor / Claude Code 的 MCP 配置：
 ```json
 {
   "mcpServers": {
-    "ecp": {
+    "codial": {
       "command": "node",
       "args": ["./core/dist/cli/index.js", "mcp"],
-      "env": { "ECP_HOME": "./demo-workspace/.ecp-home" }
+      "env": { "CODIAL_HOME": "./demo-workspace/.codial-home" }
     }
   }
 }
@@ -492,24 +492,24 @@ Cursor / Claude Code 的 MCP 配置：
 
 | 工具 | 用途 |
 |---|---|
-| `ecp_context` | ★ Agent 冷启动：模块上下文包 |
-| `ecp_status` | 工作区总览 |
-| `ecp_modules` | 模块列表 |
-| `ecp_units` | 代码单元查询（可按关键字过滤） |
-| `ecp_search` | 跨工程/模块/代码/表/需求搜索 |
-| `ecp_facts` | 完整事实层 |
-| `ecp_graph` | 模块交互边图 |
-| `ecp_drift` | 一致性校验（漂移） |
-| `ecp_tables` | 数据库表结构（tbls 快照） |
-| `ecp_requirements` | 需求列表 |
-| `ecp_taxonomy` | ★ 候选域（粗分类主产出）——业务域候选清单 |
-| `ecp_group` | 分组详情（深入某个候选域/维度分组） |
-| `ecp_links` | 关系边（前端↔后端、代码↔表） |
-| `ecp_domains` | 已确认的领域划分 |
-| `ecp_domain_view` | 领域三合一视图（前端/后端/数据库 + 跨链） |
-| `ecp_propose_domains` | 提交领域提案（只写草稿） |
-| `ecp_apply_domains` | 提交领域划分（生效） |
-| `ecp_scan` | 重新扫描（只写派生文件） |
+| `codial_context` | ★ Agent 冷启动：模块上下文包 |
+| `codial_status` | 工作区总览 |
+| `codial_modules` | 模块列表 |
+| `codial_units` | 代码单元查询（可按关键字过滤） |
+| `codial_search` | 跨工程/模块/代码/表/需求搜索 |
+| `codial_facts` | 完整事实层 |
+| `codial_graph` | 模块交互边图 |
+| `codial_drift` | 一致性校验（漂移） |
+| `codial_tables` | 数据库表结构（tbls 快照） |
+| `codial_requirements` | 需求列表 |
+| `codial_taxonomy` | ★ 候选域（粗分类主产出）——业务域候选清单 |
+| `codial_group` | 分组详情（深入某个候选域/维度分组） |
+| `codial_links` | 关系边（前端↔后端、代码↔表） |
+| `codial_domains` | 已确认的领域划分 |
+| `codial_domain_view` | 领域三合一视图（前端/后端/数据库 + 跨链） |
+| `codial_propose_domains` | 提交领域提案（只写草稿） |
+| `codial_apply_domains` | 提交领域划分（生效） |
+| `codial_scan` | 重新扫描（只写派生文件） |
 
 ## 0.5 候选域（可选视角，不是主视图）
 
@@ -603,8 +603,8 @@ npm start
 
 环境变量：
 
-- `ECP_TBLS_PATH` — tbls 可执行文件路径（不设则查 PATH 和工作区下的 `tbls/`）
-- `ECP_HOME` — 工作区注册表 + 服务注册表目录（默认 `~/.ecp`）
+- `CODIAL_TBLS_PATH` — tbls 可执行文件路径（不设则查 PATH 和工作区下的 `tbls/`）
+- `CODIAL_HOME` — 工作区注册表 + 服务注册表目录（默认 `~/.codial`）
 
 ### 两种模式对比
 
@@ -617,13 +617,13 @@ npm start
 
 ```bat
 # 内核（一次就够，所有客户端共用）
-cd harness/core && npm run dev -- serve --root .\demo-workspace --no-static
+cd codial/core && npm run dev -- serve --root .\demo-workspace --no-static
 ```
 
 | 客户端 | 怎么接 | 代码 |
 |---|---|---|
-| Web | Vite proxy `/api` → 3780 | `new EcpClient({ url: '' })` |
-| Cursor 插件 | 直连 3780 | `new EcpClient({ url: 'http://127.0.0.1:3780' })` |
+| Web | Vite proxy `/api` → 3780 | `new CodialClient({ url: '' })` |
+| Cursor 插件 | 直连 3780 | `new CodialClient({ url: 'http://127.0.0.1:3780' })` |
 | VSCode 插件 | 直连 3780 | 同上 |
 | 别的客户端 | 直连 3780 | 同上 |
 
@@ -632,7 +632,7 @@ cd harness/core && npm run dev -- serve --root .\demo-workspace --no-static
 ## 1. 构建
 
 ```bash
-cd harness/core
+cd codial/core
 npm install
 npm run build
 npm test
@@ -650,9 +650,9 @@ npm run build
 ### 目录结构
 
 ```
-harness/core/src/
+codial/core/src/
 ├── kernel/                    ← 内核实现（与暴露方式无关）
-│   ├── harness.ts             ← 门面：对外唯一 API
+│   ├── codial.ts             ← 门面：对外唯一 API
 │   ├── ir/                    ← 数据模型（Unit / Entry / Chain / Facts / Route…）
 │   ├── scan/                  ← 静态扫描（adapter 接口 + java/python/vue/react + links）
 │   ├── taxonomy/              ← 分类（entries / chains / cluster / domains）
@@ -670,10 +670,10 @@ harness/core/src/
 │   └── cli/                   ← CLI（也是客户端之一）
 └── index.ts                   ← 对外 re-export
 
-harness/plugin/web/src/       ← Web 客户端（依赖 @harness/core/http/client）
+codial/plugin/web/src/       ← Web 客户端（依赖 @dustporridge/codial-core/http/client）
 ├── api/
 │   ├── client.ts             ← 薄适配层（方法名对齐组件习惯）
-│   └── types.ts              ← 直接 re-export @harness/core/http/contract 的类型
+│   └── types.ts              ← 直接 re-export @dustporridge/codial-core/http/contract 的类型
 └── components/               ← UI
 ```
 
@@ -692,28 +692,28 @@ client/dist/index.d.ts   客户端类型契约
 
 ## 2. 创建工作区（可多个）
 
-工作区是独立目录，只存 `ecp/`，不放代码本身。内核维护一个**全局工作区注册表**（默认 `~/.ecp/workspaces.json`，可用 `ECP_HOME` 覆盖），可注册任意多个工作区。
+工作区是独立目录，只存 `codial/`，不放代码本身。内核维护一个**全局工作区注册表**（默认 `~/.codial/workspaces.json`，可用 `CODIAL_HOME` 覆盖），可注册任意多个工作区。
 
 ```bash
-ECP=node ./core/dist/cli/index.js
+Codial=node ./core/dist/cli/index.js
 
 # 创建并注册一个工作区
 mkdir D:/workspaces/project-a
-$ECP workspace add project-a D:/workspaces/project-a
-$ECP workspace list                 # 列出全部工作区
-$ECP workspace use project-a        # 设为最近打开
+$Codial workspace add project-a D:/workspaces/project-a
+$Codial workspace list                 # 列出全部工作区
+$Codial workspace use project-a        # 设为最近打开
 
 # 初始化该工作区（切换到该目录后）
 cd D:/workspaces/project-a
-$ECP init
-$ECP add-project frontend D:/code/frontend --name 前端
-$ECP add-project backend D:/code/backend --name 后端
-$ECP add-project collector D:/code/collector --name 采集器
+$Codial init
+$Codial add-project frontend D:/code/frontend --name 前端
+$Codial add-project backend D:/code/backend --name 后端
+$Codial add-project collector D:/code/collector --name 采集器
 ```
 
-同一个内核进程可同时看到多个工作区。Web 端「工作区管理」可注册/切换/注销工作区；「工程管理」在当前工作区里添加/移除工程目录。`workspace remove` 只注销，不删除目录与 `ecp/` 数据。
+同一个内核进程可同时看到多个工作区。Web 端「工作区管理」可注册/切换/注销工作区；「工程管理」在当前工作区里添加/移除工程目录。`workspace remove` 只注销，不删除目录与 `codial/` 数据。
 
-也可以直接编辑 `ecp/workspace.json`。工程路径存相对工作区的路径，工作区可以整体拷走。
+也可以直接编辑 `codial/workspace.json`。工程路径存相对工作区的路径，工作区可以整体拷走。
 
 ## 3. 扫描
 
@@ -721,7 +721,7 @@ $ECP add-project collector D:/code/collector --name 采集器
 node .../dist/cli/index.js scan
 ```
 
-产出 `ecp/facts.json`：
+产出 `codial/facts.json`：
 
 - `projects[]`：各工程扫描统计（单元数、入口数、错误）
 - `units[]`：所有代码单元，id 形如 `backend:java:com.x.UserService`
@@ -763,14 +763,14 @@ Web 交互模型：
 
 ## 4.1 数据库连接与 tbls 快照
 
-连接方式与 `harness-cursor` 扩展保持一致：驱动列表、按驱动渲染表单、按驱动拼 DSN、加密默认值、测试连接后保存。
+连接方式与 `codial-cursor` 扩展保持一致：驱动列表、按驱动渲染表单、按驱动拼 DSN、加密默认值、测试连接后保存。
 
 **支持的驱动**：PostgreSQL、MySQL、MariaDB、SQL Server、SQLite、ClickHouse、Amazon Redshift、自定义连接串。
 
 **凭据不进 `workspace.json`**：
 
-- `ecp/workspace.json` 只存 `driver` / `endpoint` / `defaultSchema` / 过滤条件
-- 密码和自定义 DSN 存在 `ecp/connections/<id>.json`（权限 600）
+- `codial/workspace.json` 只存 `driver` / `endpoint` / `defaultSchema` / 过滤条件
+- 密码和自定义 DSN 存在 `codial/connections/<id>.json`（权限 600）
 
 ```json
 {
@@ -795,12 +795,12 @@ tbls out -t json --sort
 
 DSN 通过 `TBLS_DSN` 环境变量传入（命令行参数对同机器所有进程可见）。
 
-快照写入 `ecp/db/<db-id>.json`，供树形与画布视图展示。
+快照写入 `codial/db/<db-id>.json`，供树形与画布视图展示。
 
 **tbls 定位顺序**：
 
 1. 连接配置里的 `tblsPath`
-2. 环境变量 `ECP_TBLS_PATH`
+2. 环境变量 `CODIAL_TBLS_PATH`
 3. 工作区下的 `tbls/tbls.exe`
 4. PATH 上的 `tbls`
 
@@ -817,7 +817,7 @@ node .../dist/cli/index.js context auth
 确认归属（跨扫描保留）：
 
 ```ts
-await harness.confirmModule({
+await codial.confirmModule({
   moduleId: 'account',
   unitId: 'frontend:vue:src/features/auth/ChangePasswordView',
   reason: '该页面只处理账户信息修改',

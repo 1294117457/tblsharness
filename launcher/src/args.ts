@@ -8,11 +8,11 @@
  *   于是第一个参数可能直接就是客户端名。
  *
  *   规则：
- *     harness start web        → { command:'start', client:'web' }
- *     harness web              → { command:'start', client:'web' }   ★ 省略 start
- *     harness list             → { command:'list' }
- *     harness --help           → { command:'help' }
- *     harness                  → { command:'start' }                 （只起内核）
+ *     codial start web        → { command:'start', client:'web' }
+ *     codial web              → { command:'start', client:'web' }   ★ 省略 start
+ *     codial list             → { command:'list' }
+ *     codial --help           → { command:'help' }
+ *     codial                  → { command:'start' }                 （只起内核）
  */
 
 /** 解析出来的启动指令。 */
@@ -36,13 +36,39 @@ export interface ParsedCommand {
 /** 已知的客户端标识 —— 用来判断「省略 start」是否成立。 */
 export type KnownClients = string[];
 
-/** 取 `--flag value` 的值。 */
+/**
+ * 取 `--flag value` 的值。
+ */
 export function flagValue(args: string[], flag: string): string | undefined {
   const index = args.indexOf(flag);
   if (index >= 0 && args[index + 1] && !args[index + 1]!.startsWith('--')) {
     return args[index + 1];
   }
   return undefined;
+}
+
+/**
+ * 哪些 flag 会「吃掉」下一个参数。
+ *
+ * ★ 必须显式列出 —— 否则 `--root demo-workspace` 里的
+ *   `demo-workspace` 会被当成位置参数（客户端名），
+ *   于是 `codial start --root ./ws` 报「找不到客户端：./ws」。
+ */
+const VALUE_FLAGS = new Set(['--port', '--root', '--host', '--allow-root']);
+
+/** 取出位置参数（客户端名）—— 跳过 flag 本身和它吃掉的值。 */
+function positionals(args: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg.startsWith('--')) {
+      // ★ flag 后面跟的值不是位置参数。
+      if (VALUE_FLAGS.has(arg)) i++;
+      continue;
+    }
+    out.push(arg);
+  }
+  return out;
 }
 
 /**
@@ -62,7 +88,7 @@ export function parseCommand(argv: string[], knownClients: KnownClients = []): P
     return { command: 'list', dev: false, host: '127.0.0.1' };
   }
 
-  // ★ 「start」可以省略 —— `harness web` ≡ `harness start web`。
+  // ★ 「start」可以省略 —— `codial web` ≡ `codial start web`。
   //   第一个参数既不是子命令、又是已知客户端 → 当成客户端处理。
   let args: string[];
   if (raw === 'start') {
@@ -74,7 +100,7 @@ export function parseCommand(argv: string[], knownClients: KnownClients = []): P
     return { command: 'help', dev: false, host: '127.0.0.1', client: undefined };
   }
 
-  const positional = args.filter((a) => !a.startsWith('--'));
+  const positional = positionals(args);
   const client = positional[0];
   const dev = args.includes('--dev');
   const port = flagValue(args, '--port');

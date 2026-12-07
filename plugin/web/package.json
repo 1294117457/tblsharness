@@ -1,11 +1,10 @@
 {
-  "name": "@codial/plugin-web",
+  "name": "@dustporridge/codial-plugin-web",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
   "description": "Codial Web 查看端 —— 通过浏览器查看工程现状",
   "license": "MIT",
-  "harness": {
+  "codial": {
     "client": "web",
     "title": "Web 查看端",
     "description": "浏览器里查看工程现状 —— 事实、链路、关系、分类",
@@ -21,7 +20,9 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
     "dev": "vite",
@@ -31,7 +32,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "codial-core": "file:../../core",
+    "@dustporridge/codial-sdk": "^0.1.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

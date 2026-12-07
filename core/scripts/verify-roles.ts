@@ -13,7 +13,7 @@ import path from 'node:path';
 
 const root = process.argv[2] ?? '../demo-workspace';
 
-const cfgPath = path.join(root, 'ecp', 'workspace.json');
+const cfgPath = path.join(root, 'codial', 'workspace.json');
 const cfg = JSON.parse(await readFile(cfgPath, 'utf8'));
 
 console.log('工作区：', root);

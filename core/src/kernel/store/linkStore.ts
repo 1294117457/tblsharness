@@ -4,7 +4,7 @@ import type { Link, LinkIndex } from '../ir/link.js';
 import type { WorkspacePaths } from './paths.js';
 
 /**
- * 关系层存储 —— `ecp/links.json`。
+ * 关系层存储 —— `codial/links.json`。
  *
  * ★ 独立于 facts.json 的理由：
  *   - links 会频繁重算（每次扫描都变），facts.json 是带时间戳的快照；
@@ -15,7 +15,7 @@ export class LinkStore {
   constructor(private readonly paths: WorkspacePaths) {}
 
   private get file(): string {
-    return path.join(this.paths.ecpDir, 'links.json');
+    return path.join(this.paths.codialDir, 'links.json');
   }
 
   /** 读全部关系边（不存在返回空）。 */

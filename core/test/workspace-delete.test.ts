@@ -18,11 +18,11 @@ import { startServer } from '../src/expose/http/index.js';
  *   - 工作区管理类接口（list/create/remove/switch）照常工作
  */
 
-const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'ecp-wsdel-'));
+const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'codial-wsdel-'));
 const wsDir = path.join(tmpRoot, 'ws');
-await fs.mkdir(path.join(wsDir, 'ecp'), { recursive: true });
+await fs.mkdir(path.join(wsDir, 'codial'), { recursive: true });
 await fs.writeFile(
-  path.join(wsDir, 'ecp', 'workspace.json'),
+  path.join(wsDir, 'codial', 'workspace.json'),
   JSON.stringify(
     { version: 1, name: 'del-ws', projects: [], databases: [], modules: [], standards: [], staleDays: 14 },
     null,
@@ -31,7 +31,7 @@ await fs.writeFile(
   'utf8',
 );
 
-process.env.ECP_HOME = path.join(tmpRoot, 'home');
+process.env.CODIAL_HOME = path.join(tmpRoot, 'home');
 
 const port = 3987;
 const server = await startServer({ root: wsDir, port, host: '127.0.0.1' });

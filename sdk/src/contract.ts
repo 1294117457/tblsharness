@@ -1,5 +1,5 @@
 /**
- * ECP HTTP 协议契约 —— ★ 客户端与服务端之间唯一的类型真相源。
+ * Codial HTTP 协议契约 —— ★ 客户端与服务端之间唯一的类型真相源。
  *
  * ★ 为什么单独一个文件：
  *   客户端（Web / IDE 插件 / Electron）只认 `/api/*` 这套协议。
@@ -15,7 +15,7 @@
  *   内核改一个字段、这里没改 → 编译就红。
  *
  * ★ 用法：
- *   import type { Entry, Chain } from '@harness/sdk/contract';
+ *   import type { Entry, Chain } from '@dustporridge/codial-sdk/contract';
  */
 
 // ══════════════════════════════════════════════════════════
@@ -153,7 +153,20 @@ export interface MethodCall {
   raw?: string;
   /** 「同类调用」标记 —— `this.foo()` / 无接收者的 `foo()` */
   self?: boolean;
+  /**
+   * ★ 调用实参 —— 「这次调用把谁传进去了」。
+   *
+   * ★ 用途：
+   *   Spring/MyBatis-Plus 的常见写法是**把 Mapper 当参数传给工具方法**：
+   *     `List<NoticePO> rows = TopN.query(noticeMapper, wrapper, n);`
+   *   这里 `noticeMapper` 是**实参**，不是接收者 ——
+   *   调用边只指向 `TopN.query`。
+   */
+  args?: string[];
 }
+
+/** 方法可见性 —— 「这个方法对外暴露吗」。 */
+export type MethodVisibility = 'public' | 'protected' | 'private';
 
 /** 方法签名。 */
 export interface MethodSig {
@@ -162,6 +175,24 @@ export interface MethodSig {
   returns?: string;
   async?: boolean;
   annotations?: string[];
+  /**
+   * ★ 方法可见性 —— 「它对外暴露吗」。
+   *
+   * ★ 判「辅助方法 vs 核心方法」的第一判据。
+   * ★ 缺省 = `'public'`（保守：宁可当核心方法，别把契约藏起来）。
+   */
+  visibility?: MethodVisibility;
+  /**
+   * ★ **这是「实现的细节」吗** —— 不是接口契约的一部分。
+   *
+   * ★ 场景（接口 / 实现合并后）：
+   *   实现类的 private 方法被挂到接口上 ——
+   *   它们带着真实的 calls，丢掉就少了一环，
+   *   但要标明「这是实现细节，不是对外承诺」。
+   *
+   * ★ 缺省 = 契约。
+   */
+  internal?: boolean;
   /** ★★ 方法级出向调用 —— 「这个方法调了谁」 */
   calls?: MethodCall[];
 }
@@ -686,6 +717,19 @@ export interface RelationNode {
    */
   siblings?: MethodRef[];
   /**
+   * ★★★ v21：**字段列表** —— 数据体单元的字段。
+   *
+   *   ★ 用途：选一个数据体时，画布上那个框显示它的**字段**
+   *     （`conversationId: String` / `message: String ✓`）。
+   *
+   *   ★ 为什么不用 methods 表达字段：
+   *     getter/setter 是字段的读写包装 —— 一个字段对应两个方法，
+   *     展示成方法既冗余又丢掉了「类型 / 是否必填」这两个关键信息。
+   *
+   *   ★ 只有数据体单元才有字段 —— 其它层为 undefined。
+   */
+  fields?: FieldSig[];
+  /**
    * ★★★ v13：这个节点在主干里的**位置**。
    *
    *   ★ 为什么要加这个字段（用户反馈：「选择某个入口的接口，
@@ -868,10 +912,30 @@ export interface DetailFlags {
    *
    * ★ 开启后同一个类的所有方法合并成**一个类框**，
    *   框里列出链路上出现过的所有方法。
-   *   ★ **默认关** —— 关闭时保持「一个方法一个框」的旧语义。
+   *   ★ **已废弃** —— 现在**恒定合并**。
+   *
+   *   ★ 保留是为了向后兼容：旧客户端传 `mergeClasses` 不至于 400，
+   *     新内核忽略它的值。真正的行为由内核里的**无条件合并**决定。
    */
   mergeClasses: boolean;
 }
+
+/**
+ * ★ 所有开关的默认值 —— 「标准」那一档。
+ *
+ * ★ 这是协议的**默认值定义** —— 内核与客户端共用一份，
+ *   避免两边各写一套导致「客户端解析出来的开关 ≠ 内核的默认」。
+ */
+export const DEFAULT_DETAIL_FLAGS: DetailFlags = {
+  nodeKind: 'method',
+  data: true,
+  support: false,
+  methodEdges: false,
+  helper: true,
+  fields: true,
+  // ★ 类去重**恒定生效** —— 这个值只是兼容占位
+  mergeClasses: true,
+};
 
 /**
  * ★★★ v29：开关组 → 位掩码字符串（**完整快照**）。
@@ -910,15 +974,7 @@ export function flagsFromQuery(raw: string): DetailFlags | undefined {
     .filter(Boolean);
   if (!parts.length) return undefined;
 
-  const flags: DetailFlags = {
-    nodeKind: 'method',
-    data: false,
-    support: false,
-    methodEdges: false,
-    helper: true,
-    fields: true,
-    mergeClasses: false,
-  };
+  const flags: DetailFlags = { ...DEFAULT_DETAIL_FLAGS };
   let matched = false;
 
   for (const rawPart of parts) {
@@ -1204,7 +1260,14 @@ export interface Link {
   note?: string;
 }
 
-export type TaxonomyDimension = 'cluster' | 'stack' | 'module' | 'layer' | 'package';
+export type TaxonomyDimension =
+  | 'cluster'
+  | 'stack'
+  | 'module'
+  | 'layer'
+  | 'package'
+  /** ★ 待二次分类（静态规则判不出的单元） */
+  | 'unclassified';
 
 export interface TaxonomyDimensionDef {
   id: TaxonomyDimension;

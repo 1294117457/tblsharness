@@ -21,10 +21,10 @@ describe('addProject —— id 自动推导', () => {
   let file: string;
 
   beforeEach(async () => {
-    root = await fs.mkdtemp(path.join(os.tmpdir(), 'ecp-proj-'));
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'codial-proj-'));
     wsRoot = path.join(root, 'ws');
     await fs.mkdir(wsRoot, { recursive: true });
-    file = path.join(wsRoot, 'ecp', 'workspace.json');
+    file = path.join(wsRoot, 'codial', 'workspace.json');
     await fs.mkdir(path.dirname(file), { recursive: true });
     await writeWorkspace(file, defaultWorkspace('test'));
   });

@@ -1,5 +1,5 @@
 {
-  "name": "codial-core",
+  "name": "@dustporridge/codial-core",
   "version": "0.1.0",
   "description": "Codial 工程上下文协议内核 —— 扫描工程、生成事实、维护上下文包，为开发者和 AI Agent 提供同一份工程事实",
   "license": "MIT",
@@ -8,8 +8,7 @@
     "node": ">=18"
   },
   "bin": {
-    "codial": "./dist/cli/index.js",
-    "ecp": "./dist/cli/index.js"
+    "codial": "./dist/cli/index.js"
   },
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
@@ -35,6 +34,10 @@
     "./mcp": {
       "types": "./dist/expose/mcp/index.d.ts",
       "import": "./dist/mcp/index.js"
+    },
+    "./cli": {
+      "types": "./dist/expose/cli/index.d.ts",
+      "import": "./dist/cli/index.js"
     },
     "./package.json": "./package.json"
   },
@@ -81,6 +84,7 @@
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\""
   },
   "dependencies": {
+    "@dustporridge/codial-sdk": "^0.1.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "fast-glob": "^3.3.3",
     "yaml": "^2.9.1",

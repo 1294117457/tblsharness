@@ -7,7 +7,7 @@ import { parseStoredConnection, serializeConnection } from './profile.js';
  * 连接凭据存储 —— 与工作区配置分离。
  *
  * workspace.json 只存 driver / schema / 过滤条件；
- * 密码和自定义 DSN 只存在这里（`ecp/connections/<id>.json`）。
+ * 密码和自定义 DSN 只存在这里（`codial/connections/<id>.json`）。
  *
  * 之所以不放进 workspace.json：工作区经常被提交到 git 或整体拷走，
  * 凭据必须能被排除在外。内核是本地进程，所以这里用文件 + 权限位兜底；
@@ -25,7 +25,7 @@ export class ConnectionStore {
   private readonly dir: string;
 
   constructor(workspaceRoot: string) {
-    this.dir = path.join(path.resolve(workspaceRoot), 'ecp', 'connections');
+    this.dir = path.join(path.resolve(workspaceRoot), 'codial', 'connections');
   }
 
   private file(id: string): string {

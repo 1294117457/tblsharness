@@ -17,7 +17,6 @@ import type {
   ModuleFact,
   PickResult,
   RelationDensity,
-  RelationGranularity,
   RelationDetail,
   DetailFlags,
   RelationView,
@@ -76,7 +75,7 @@ export class StaleFactsError extends Error {
 }
 
 /**
- * EcpClient —— ★ 客户端 SDK（纯 fetch，零 Node 依赖）。
+ * CodialClient —— ★ 客户端 SDK（纯 fetch，零 Node 依赖）。
  *
  * ★ 设计约束：**零 Node 依赖**。
  *   只用 `fetch`（Node 18+ / 浏览器 / VSCode / Cursor / Electron 全都有），
@@ -89,16 +88,16 @@ export class StaleFactsError extends Error {
  *
  * ★ 没有进程内降级：
  *   连不上就是连不上 —— 抛错，让调用方明确知道「内核没起」。
- *   （要进程内能力就用 @harness/core 的 createHarness，那是另一条路。）
+ *   （要进程内能力就用 @dustporridge/codial-core 的 createCodial，那是另一条路。）
  *
  * ★ 用法：
  *   // Web（相对路径，走 Vite proxy 或同源）
- *   const client = new EcpClient({ url: '' });
+ *   const client = new CodialClient({ url: '' });
  *   // IDE 插件 / Electron（直连）
- *   const client = new EcpClient({ url: 'http://127.0.0.1:3780' });
+ *   const client = new CodialClient({ url: 'http://127.0.0.1:3780' });
  */
 
-export interface EcpClientOptions {
+export interface CodialClientOptions {
   /** 内核服务地址（如 http://127.0.0.1:3780）。空串 = 相对路径（当前源）。 */
   url?: string;
   /** 请求超时（毫秒），默认 30s */
@@ -107,20 +106,20 @@ export interface EcpClientOptions {
   fetch?: typeof globalThis.fetch;
 }
 
-export interface EcpClientRequestOptions {
+export interface CodialClientRequestOptions {
   method?: 'GET' | 'POST';
   body?: unknown;
   signal?: AbortSignal;
 }
 
 /** 客户端 —— 所有客户端（Web / Cursor / VSCode / Electron / CLI）都用这一个门面。 */
-export class EcpClient {
+export class CodialClient {
   /** 内核服务地址（去掉末尾斜杠）。空串表示「相对路径」。 */
   readonly url: string;
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof globalThis.fetch;
 
-  constructor(options: EcpClientOptions = {}) {
+  constructor(options: CodialClientOptions = {}) {
     // ★ 允许空 url —— 浏览器里用相对路径（'/api/xxx'）走同源 / 代理。
     //   空串不是「没填」，而是「就当前源」。
     this.url = (options.url ?? '').replace(/\/$/, '');
@@ -141,10 +140,10 @@ export class EcpClient {
    */
   static async firstHealthy(
     urls: string[],
-    options: EcpClientOptions = {},
-  ): Promise<EcpClient | null> {
+    options: CodialClientOptions = {},
+  ): Promise<CodialClient | null> {
     for (const url of urls) {
-      const client = new EcpClient({ ...options, url });
+      const client = new CodialClient({ ...options, url });
       if (await client.ping()) return client;
     }
     return null;
@@ -153,12 +152,12 @@ export class EcpClient {
   /**
    * 探活一组候选地址，返回所有实例的健康状态。
    *
-   * ★ 浏览器端读不到 ~/.ecp/daemon.json（那是内核的落盘实现），
+   * ★ 浏览器端读不到 ~/.codial/daemon.json（那是内核的落盘实现），
    *   所以「有哪些实例」由调用方给出，客户端只负责探活。
    */
   static async discover(
     urls: string[],
-    options: EcpClientOptions = {},
+    options: CodialClientOptions = {},
   ): Promise<DiscoveredInstance[]> {
     const results: DiscoveredInstance[] = [];
     for (const url of urls) {
@@ -347,12 +346,16 @@ export class EcpClient {
     centerId: string,
     density: RelationDensity = 'standard',
     showInjected = false,
-    granularity: RelationGranularity = 'mixed',
+    /**
+     * ★★★ v16.2：detail = 显示层级 —— 「我要看多详细」
+     *   chain 追链 / flow 数据流 / class 全景 / full 完整
+     *   ★ 传了就用它（取代 density）；没传则用默认档位。
+     */
     detail?: RelationDetail,
     /**
      * ★★★ v29：**显示开关（位掩码）** —— 「显示什么」的**自由组合**。
      *
-     * ★ 与 `detail` 优先于 `detail`（位掩码更精确）。
+     * ★ 与 `detail` 的关系：`flags` 优先于 `detail`（位掩码更精确）。
      * ★ 序列化：`?detail=method|data|support|helper|fields`
      */
     flags?: DetailFlags,
@@ -365,7 +368,7 @@ export class EcpClient {
         ? `&detail=${detail}`
         : '';
     return this.get(
-      `/api/relations/${encodeURIComponent(centerId)}?density=${density}&granularity=${granularity}${detailPart}${injected}`,
+      `/api/relations/${encodeURIComponent(centerId)}?density=${density}${detailPart}${injected}`,
     );
   }
 
@@ -452,7 +455,7 @@ export class EcpClient {
     return this.get(`/api/databases/${encodeURIComponent(id)}/snapshot`);
   }
 
-  // ── 连接测试（harness-cursor 那套 profile 模型）──
+  // ── 连接测试（codial-cursor 那套 profile 模型）──
 
   async testConnection(body: {
     profile: ConnectionProfile;
@@ -509,7 +512,7 @@ export class EcpClient {
   }
 
   /** 发起请求，返回原始 Response（调用方决定怎么解析）。 */
-  private async request(path: string, options: EcpClientRequestOptions): Promise<Response> {
+  private async request(path: string, options: CodialClientRequestOptions): Promise<Response> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     // 调用方自己传了 signal → 合并两者
@@ -550,8 +553,8 @@ export class EcpClient {
 }
 
 /** 便捷函数 —— 建一个客户端。 */
-export function createClient(options: EcpClientOptions): EcpClient {
-  return new EcpClient(options);
+export function createClient(options: CodialClientOptions): CodialClient {
+  return new CodialClient(options);
 }
 
 // ══════════════════════════════════════════════════════════

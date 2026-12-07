@@ -64,6 +64,20 @@ describe('parseCommand —— 客户端与开关', () => {
     expect(parseCommand(['start', 'web', '--root', 'D:/ws'], KNOWN).root).toBe('D:/ws');
   });
 
+  it('★ flag 的值不会被当成客户端名', () => {
+    // ★ 回归：`--root demo-workspace` 里的值曾被当成位置参数，
+    //   于是 `codial start --root ./ws` 报「找不到客户端：./ws」。
+    const r = parseCommand(['start', '--root', 'demo-workspace'], KNOWN);
+    expect(r.client).toBeUndefined();
+    expect(r.root).toBe('demo-workspace');
+  });
+
+  it('★ flag 在客户端名之前也不串位', () => {
+    const r = parseCommand(['start', '--port', '4000', 'web'], KNOWN);
+    expect(r.client).toBe('web');
+    expect(r.port).toBe(4000);
+  });
+
   it('解析 --host', () => {
     expect(parseCommand(['start', 'web', '--host', '0.0.0.0'], KNOWN).host).toBe('0.0.0.0');
   });

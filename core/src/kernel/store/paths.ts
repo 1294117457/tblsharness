@@ -3,35 +3,35 @@ import os from 'node:os';
 
 /**
  * 全局工作区注册表路径 —— 与具体工作区无关。
- * 可用 ECP_HOME 覆盖，默认 ~/.ecp/workspaces.json。
+ * 可用 CODIAL_HOME 覆盖，默认 ~/.codial/workspaces.json。
  */
 export function globalWorkspaceIndexFile(): string {
-  const home = process.env.ECP_HOME ? path.resolve(process.env.ECP_HOME) : path.join(os.homedir(), '.ecp');
+  const home = process.env.CODIAL_HOME ? path.resolve(process.env.CODIAL_HOME) : path.join(os.homedir(), '.codial');
   return path.join(home, 'workspaces.json');
 }
 /**
  * 全部路径解析 —— 内核里唯一的路径知识来源。
  *
  * ★ 工作区是一等抽象：
- *   - root = 独立工作区目录（只存 ecp/，不存代码）；
+ *   - root = 独立工作区目录（只存 codial/，不存代码）；
  *   - 代码工程通过 workspace.json 的 projects[].path 链接（相对工作区）。
  */
 
-/** ECP 数据目录名。 */
-export const ECP_DIR = 'ecp';
+/** Codial 数据目录名。 */
+export const CODIAL_DIR = 'codial';
 
 /** 派生视图目录（相对工作区根）。 */
-export const VIEWS_DIR = path.join('docs', 'ECP');
+export const VIEWS_DIR = path.join('docs', 'Codial');
 
 /** 工作区布局。 */
 export interface WorkspacePaths {
   /** 工作区根目录（绝对路径） */
   root: string;
-  /** ecp/ 目录 */
-  ecpDir: string;
+  /** codial/ 目录 */
+  codialDir: string;
   /** workspace.json */
   workspaceFile: string;
-  /** 旧格式 .ecp.json（兼容） */
+  /** 旧格式 .codial.json（兼容） */
   configFile: string;
   /** facts.json */
   factsFile: string;
@@ -62,23 +62,23 @@ export interface WorkspacePaths {
 /** 从工作区根推出全部路径。 */
 export function resolvePaths(root: string): WorkspacePaths {
   const abs = path.resolve(root);
-  const ecpDir = path.join(abs, ECP_DIR);
+  const codialDir = path.join(abs, CODIAL_DIR);
   return {
     root: abs,
-    ecpDir,
-    workspaceFile: path.join(ecpDir, 'workspace.json'),
-    configFile: path.join(ecpDir, '.ecp.json'),
-    factsFile: path.join(ecpDir, 'facts.json'),
-    edgesFile: path.join(ecpDir, 'edges.json'),
-    bindingsFile: path.join(ecpDir, 'bindings.json'),
-    requirementsDir: path.join(ecpDir, 'requirements'),
-    requirementsIndex: path.join(ecpDir, 'requirements', 'index.json'),
-    standardsDir: path.join(ecpDir, 'standards'),
-    adrsDir: path.join(ecpDir, 'adrs'),
-    contextDir: path.join(ecpDir, 'context'),
-    activeDir: path.join(ecpDir, 'context', 'active'),
+    codialDir,
+    workspaceFile: path.join(codialDir, 'workspace.json'),
+    configFile: path.join(codialDir, '.codial.json'),
+    factsFile: path.join(codialDir, 'facts.json'),
+    edgesFile: path.join(codialDir, 'edges.json'),
+    bindingsFile: path.join(codialDir, 'bindings.json'),
+    requirementsDir: path.join(codialDir, 'requirements'),
+    requirementsIndex: path.join(codialDir, 'requirements', 'index.json'),
+    standardsDir: path.join(codialDir, 'standards'),
+    adrsDir: path.join(codialDir, 'adrs'),
+    contextDir: path.join(codialDir, 'context'),
+    activeDir: path.join(codialDir, 'context', 'active'),
     viewsDir: path.join(abs, VIEWS_DIR),
-    dbDir: path.join(ecpDir, 'db'),
+    dbDir: path.join(codialDir, 'db'),
     workspaceIndexFile: globalWorkspaceIndexFile(),
   };
 }

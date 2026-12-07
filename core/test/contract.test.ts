@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Harness } from '../src/kernel/harness.js';
+import { Codial } from '../src/kernel/codial.js';
 import { CONNECTION_DRIVERS } from '../src/kernel/connection/profile.js';
 
 /**
@@ -10,17 +10,17 @@ import { CONNECTION_DRIVERS } from '../src/kernel/connection/profile.js';
  *   这类问题必须在 CI 里拦住，而不是等用户点开弹窗才发现。
  */
 describe('HTTP 契约：/api/drivers', () => {
-  const harness = new Harness(process.cwd());
+  const codial = new Codial(process.cwd());
 
   it('返回 { drivers, dsnExamples } 而不是裸数组', () => {
-    const r = harness.drivers();
+    const r = codial.drivers();
     expect(Array.isArray(r)).toBe(false);
     expect(Array.isArray(r.drivers)).toBe(true);
     expect(Array.isArray(r.dsnExamples)).toBe(true);
   });
 
   it('每个驱动都带前端渲染表单所需的字段', () => {
-    for (const d of harness.drivers().drivers) {
+    for (const d of codial.drivers().drivers) {
       expect(typeof d.id).toBe('string');
       expect(typeof d.label).toBe('string');
       expect(Array.isArray(d.fields)).toBe(true);
@@ -38,15 +38,15 @@ describe('HTTP 契约：/api/drivers', () => {
   });
 
   it('驱动 id 与 CONNECTION_DRIVERS 一致', () => {
-    expect(harness.drivers().drivers.map((d) => d.id)).toEqual(
+    expect(codial.drivers().drivers.map((d) => d.id)).toEqual(
       CONNECTION_DRIVERS.map((d) => d.id),
     );
   });
 
   it('sqlite 只要求 file 字段、postgres 要求服务器字段', () => {
-    const sqlite = harness.drivers().drivers.find((d) => d.id === 'sqlite');
+    const sqlite = codial.drivers().drivers.find((d) => d.id === 'sqlite');
     expect(sqlite?.fields).toEqual(['file']);
-    const pg = harness.drivers().drivers.find((d) => d.id === 'postgres');
+    const pg = codial.drivers().drivers.find((d) => d.id === 'postgres');
     expect(pg?.fields).toContain('host');
     expect(pg?.fields).toContain('port');
     expect(pg?.fields).toContain('database');

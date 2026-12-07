@@ -6,7 +6,7 @@ import { discoverPlugins, findPlugin, pluginRoot } from '../src/registry.js';
  * ★ 插件契约测试 —— 保证「加一个客户端 = 加一个目录 + 一份声明」，不改内核。
  *
  *   契约的两条硬规则：
- *     ① 每个 plugin 包的 package.json 必须有 harness.client
+ *     ① 每个 plugin 包的 package.json 必须有 codial.client
  *     ② 客户端标识必须全局唯一（launcher 靠它匹配）
  */
 
@@ -25,7 +25,7 @@ describe('插件注册表', () => {
 
   it('★ 每个插件都必须声明 client 标识', () => {
     for (const plugin of discoverPlugins(repoRoot)) {
-      expect(plugin.client, `插件 ${plugin.dir} 缺少 harness.client`).toBeTruthy();
+      expect(plugin.client, `插件 ${plugin.dir} 缺少 codial.client`).toBeTruthy();
       expect(plugin.client.length).toBeGreaterThan(0);
     }
   });

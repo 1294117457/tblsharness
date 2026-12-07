@@ -15,7 +15,7 @@ import type { WorkspaceConfig } from '../src/kernel/ir/index.js';
  */
 
 async function makeWorkspace(): Promise<{ root: string; cleanup: () => Promise<void> }> {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'ecp-scan-'));
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codial-scan-'));
   const projectDir = path.join(root, 'backend');
   await fs.mkdir(path.join(projectDir, 'src', 'com', 'x', 'account'), { recursive: true });
   await fs.writeFile(
@@ -87,7 +87,7 @@ describe('addProject', () => {
   it('does not write an empty roots array', async () => {
     const { root, cleanup } = await makeWorkspace();
     try {
-      const file = path.join(root, 'ecp', 'workspace.json');
+      const file = path.join(root, 'codial', 'workspace.json');
       await addProject(root, file, { id: 'backend', path: path.join(root, 'backend') });
       const cfg = await readWorkspace(file);
       const project = cfg.projects.find((p) => p.id === 'backend');
@@ -105,7 +105,7 @@ describe('addProject', () => {
   it('detects the stack from the directory content', async () => {
     const { root, cleanup } = await makeWorkspace();
     try {
-      const file = path.join(root, 'ecp', 'workspace.json');
+      const file = path.join(root, 'codial', 'workspace.json');
       await addProject(root, file, { id: 'backend', path: path.join(root, 'backend') });
       const cfg = await readWorkspace(file);
       const project = cfg.projects.find((p) => p.id === 'backend');
@@ -118,7 +118,7 @@ describe('addProject', () => {
   it('stores the project path relative to the workspace', async () => {
     const { root, cleanup } = await makeWorkspace();
     try {
-      const file = path.join(root, 'ecp', 'workspace.json');
+      const file = path.join(root, 'codial', 'workspace.json');
       await addProject(root, file, { id: 'backend', path: path.join(root, 'backend') });
       const cfg = await readWorkspace(file);
       expect(cfg.projects[0]?.path).toBe('backend');

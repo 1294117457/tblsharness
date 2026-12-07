@@ -21,7 +21,7 @@ const HEIGHT = 900;
 
 /** 启动 headless Chrome，返回 ws 端点。 */
 async function launch() {
-  const profile = mkdtempSync(join(tmpdir(), 'harness-chrome-'));
+  const profile = mkdtempSync(join(tmpdir(), 'codial-chrome-'));
   const proc = spawn(
     CHROME,
     [

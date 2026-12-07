@@ -1,7 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import type { HarnessPlugin } from './registry.js';
+import type { CodialPlugin } from './registry.js';
+import { resolveCoreCli } from './registry.js';
 
 /**
  * 进程编排 —— 拉起内核 + 指定客户端。
@@ -19,7 +20,7 @@ import type { HarnessPlugin } from './registry.js';
  *
  * ★ 退出联动：
  *   Ctrl+C 时内核和客户端一起收 —— 避免留下孤儿内核进程
- *   （内核会往 ~/.ecp/daemon.json 注册自己，孤儿进程会占着端口）。
+ *   （内核会往 ~/.codial/daemon.json 注册自己，孤儿进程会占着端口）。
  */
 
 /** 内核默认端口。 */
@@ -27,10 +28,10 @@ export const DEFAULT_CORE_PORT = 3780;
 
 /** 启动选项。 */
 export interface SupervisorOptions {
-  /** harness 仓库根（harness/ 目录） */
+  /** codial 仓库根（codial/ 目录） */
   repoRoot: string;
   /** 要启动的插件（null = 只起内核） */
-  plugin?: HarnessPlugin | null;
+  plugin?: CodialPlugin | null;
   /** 工作区目录（透传给内核） */
   root?: string;
   /** 内核端口 */
@@ -57,9 +58,20 @@ export interface SupervisorResult {
   workspace: string;
 }
 
-/** 内核 CLI 入口（构建产物）。 */
-function coreCliPath(repoRoot: string): string {
-  return path.join(repoRoot, 'core', 'dist', 'cli', 'index.js');
+/**
+ * 解析内核 CLI 的绝对路径。
+ *
+ * ★ 优先级：
+ *   ① 仓库内 `core/dist/cli/index.js` —— monorepo 开发态
+ *   ② npm 装出来的 `@dustporridge/codial-core` —— 发布态
+ *
+ *   发布态下 core 不在 `../core/` 里，硬拼相对路径必然失败，
+ *   所以走 Node 的模块解析（见 resolve.ts）。
+ */
+export function coreCliPath(repoRoot: string): string {
+  const local = path.join(repoRoot, 'core', 'dist', 'cli', 'index.js');
+  if (existsSync(local)) return local;
+  return resolveCoreCli() ?? local;
 }
 
 /** 内核源码入口（dev 模式用 tsx）。 */
@@ -115,14 +127,18 @@ export async function start(options: SupervisorOptions): Promise<SupervisorResul
   if (!useSource && !existsSync(coreCliPath(repoRoot))) {
     throw new Error(
       `找不到内核可执行文件：${coreCliPath(repoRoot)}\n` +
-        `请先在 harness/ 目录执行 npm run build（或用 dev 模式：harness start --dev）。`,
+        `请先在 codial/ 目录执行 npm run build（或用 dev 模式：codial start --dev）。`,
     );
   }
 
   const coreArgsWithRoot: string[] = [...coreArgs];
-  if (options.root) coreArgsWithRoot.push('--root', options.root);
+  // ★ --root 必须传**绝对路径**。
+  //   内核是在**自己的 cwd**（内核包目录）里解析相对路径的，
+  //   而启动器的 cwd 是用户当前目录 —— 两者不一样，
+  //   相对路径会被解析到内核包下面去，工作区就「不存在」了。
+  if (options.root) coreArgsWithRoot.push('--root', path.resolve(options.root));
   for (const allowed of options.allowedRoots ?? []) {
-    coreArgsWithRoot.push('--allow-root', allowed);
+    coreArgsWithRoot.push('--allow-root', path.resolve(allowed));
   }
 
   // ★ dev 模式 → 内核只提供 /api，客户端起自己的 dev server（热更新）。
@@ -137,19 +153,22 @@ export async function start(options: SupervisorOptions): Promise<SupervisorResul
       coreArgsWithRoot.push('--static', candidate);
     } else {
       console.warn(
-        `[harness] 插件 ${plugin.client} 的静态产物不存在：${candidate}\n` +
+        `[codial] 插件 ${plugin.client} 的静态产物不存在：${candidate}\n` +
           `           请先执行：npm run build -w ${plugin.packageName ?? plugin.client}`,
       );
     }
   }
 
-  console.log(`[harness] 启动内核 … ${coreUrl}`);
+  console.log(`[codial] 启动内核 … ${coreUrl}`);
   const core = spawn(process.execPath, coreArgsWithRoot, {
-    cwd: path.join(repoRoot, 'core'),
+    // ★ cwd 用内核包所在目录（发布态下不是 repoRoot/core）。
+    //   用 dirname(cli) 既能保证相对路径可用，又不影响工作区定位 ——
+    //   工作区是由 --root / 注册表决定的，跟 cwd 无关。
+    cwd: path.dirname(coreArgs[0]!),
     stdio: 'inherit',
     env: {
       ...process.env,
-      ECP_HOME: process.env.ECP_HOME ?? path.join(repoRoot, '.ecp-home'),
+      CODIAL_HOME: process.env.CODIAL_HOME ?? path.join(repoRoot, '.codial-home'),
     },
   });
 
@@ -159,7 +178,7 @@ export async function start(options: SupervisorOptions): Promise<SupervisorResul
     core.kill();
     throw new Error(`内核在 20s 内没有就绪（${coreUrl}）`);
   }
-  console.log(`[harness] 内核就绪 ✓`);
+  console.log(`[codial] 内核就绪 ✓`);
 
   // ── ③ 起客户端 ──
   if (!plugin) {
@@ -168,13 +187,13 @@ export async function start(options: SupervisorOptions): Promise<SupervisorResul
 
   // prod 模式：内核已托管静态产物 → 访问地址就是内核地址，没有独立进程。
   if (!dev && staticDir) {
-    console.log(`[harness] 客户端 ${plugin.client}（内核托管）→ ${coreUrl}`);
+    console.log(`[codial] 客户端 ${plugin.client}（内核托管）→ ${coreUrl}`);
     return { core, client: undefined, coreUrl, clientUrl: coreUrl, workspace: options.root ?? '' };
   }
 
   const spec = plugin.spec.dev;
   if (!spec?.command) {
-    console.warn(`[harness] 插件 ${plugin.client} 没有声明 dev 启动方式，跳过`);
+    console.warn(`[codial] 插件 ${plugin.client} 没有声明 dev 启动方式，跳过`);
     return { core, client: undefined, coreUrl, workspace: options.root ?? '' };
   }
 
@@ -184,12 +203,12 @@ export async function start(options: SupervisorOptions): Promise<SupervisorResul
   // ★ 把内核地址注入给客户端 —— 插件不需要知道端口是多少。
   const env: NodeJS.ProcessEnv = {
     ...process.env,
-    HARNESS_CORE_URL: coreUrl,
-    HARNESS_CORE_PORT: String(port),
+    CODIAL_CORE_URL: coreUrl,
+    CODIAL_CORE_PORT: String(port),
     ...(spec.env ?? {}),
   };
 
-  console.log(`[harness] 启动客户端 ${plugin.client} …`);
+  console.log(`[codial] 启动客户端 ${plugin.client} …`);
   // ★ Windows 上 npm 是 .cmd 批处理，必须走 shell 才能启动。
   //   但 shell:true + 数组参数会触发 Node 的参数注入弃用警告 ——
   //   所以在 Windows 上拼成一条命令字符串，Unix 上直接传数组。
@@ -208,7 +227,7 @@ export async function start(options: SupervisorOptions): Promise<SupervisorResul
       });
 
   const clientUrl = spec.url ?? coreUrl;
-  console.log(`[harness] 客户端 ${plugin.client} → ${clientUrl}`);
+  console.log(`[codial] 客户端 ${plugin.client} → ${clientUrl}`);
 
   return { core, client, coreUrl, clientUrl, workspace: options.root ?? '' };
 }
@@ -216,7 +235,7 @@ export async function start(options: SupervisorOptions): Promise<SupervisorResul
 /**
  * 进程清理 —— 内核和客户端一起收。
  *
- * ★ 内核会往 ~/.ecp/daemon.json 注册自己，
+ * ★ 内核会往 ~/.codial/daemon.json 注册自己，
  *   留着孤儿进程会占着端口，别人再也起不来。
  */
 export function attachCleanup(

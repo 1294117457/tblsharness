@@ -13,7 +13,7 @@ const CHROME = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const URL = process.argv[2] ?? 'http://127.0.0.1:3802/';
 
 async function launch() {
-  const profile = mkdtempSync(join(tmpdir(), 'harness-chrome-'));
+  const profile = mkdtempSync(join(tmpdir(), 'codial-chrome-'));
   const proc = spawn(
     CHROME,
     [

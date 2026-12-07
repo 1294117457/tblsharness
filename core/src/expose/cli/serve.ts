@@ -1,13 +1,15 @@
 import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { createHarness } from '../../kernel/harness.js';
+import { fileURLToPath } from 'node:url';
+import { createCodial } from '../../kernel/codial.js';
 import { startServer } from '../http/index.js';
 import { globalWorkspaceIndexFile } from '../../kernel/store/paths.js';
 import { readWorkspaceIndex } from '../../kernel/store/workspaceRegistry.js';
+import { resolvePackageDir } from './resolve.js';
 
 /**
- * 内核启动器 —— 让 `ecp serve` / `ecp dev` 尽可能少打几个字。
+ * 内核启动器 —— 让 `codial serve` / `codial dev` 尽可能少打几个字。
  *
  * ★ 设计取向：
  *   用户不该每次都记 --root / --static / --port。
@@ -40,7 +42,7 @@ export interface ServeOptions {
 export async function resolveWorkspaceRoot(explicit?: string): Promise<string> {
   if (explicit) return path.resolve(explicit);
 
-  // 1) cwd 里就是一个工作区（有 ecp/workspace.json）
+  // 1) cwd 里就是一个工作区（有 codial/workspace.json）
   const cwd = path.resolve(process.cwd());
   if (await isWorkspace(cwd)) return cwd;
 
@@ -60,14 +62,14 @@ export async function resolveWorkspaceRoot(explicit?: string): Promise<string> {
 
 /** 目录是不是一个工作区。 */
 async function isWorkspace(dir: string): Promise<boolean> {
-  const stat = await fs.stat(path.join(dir, 'ecp', 'workspace.json')).catch(() => null);
+  const stat = await fs.stat(path.join(dir, 'codial', 'workspace.json')).catch(() => null);
   return stat?.isFile() ?? false;
 }
 
 /**
  * 探测同仓库里的 Web 插件构建产物。
  *
- * 目的：让 `ecp serve` 一条命令就能出完整界面，
+ * 目的：让 `codial serve` 一条命令就能出完整界面，
  * 不必再手写 --static 的相对路径。
  */
 export async function detectStaticDir(explicit?: string): Promise<string | undefined> {
@@ -77,15 +79,20 @@ export async function detectStaticDir(explicit?: string): Promise<string | undef
     return ok ? abs : undefined;
   }
 
-  // 从当前文件位置往上找 harness/ 仓库根
-  const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\//, ''));
-  const repoRoot = findRepoRoot(here);
-  if (!repoRoot) return undefined;
+  const candidates: string[] = [];
 
-  const candidates = [
-    path.join(repoRoot, 'harness', 'plugin', 'web', 'dist'),
-    path.join(repoRoot, '..', 'plugin', 'web', 'dist'),
-  ];
+  // ① 仓库内（开发态）
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const repoRoot = findRepoRoot(here);
+  if (repoRoot) {
+    candidates.push(path.join(repoRoot, 'plugin', 'web', 'dist'));
+    candidates.push(path.join(repoRoot, 'codial', 'plugin', 'web', 'dist'));
+  }
+
+  // ② npm 装出来的插件包（发布态）
+  const installed = resolvePackageDir('@dustporridge/codial-plugin-web');
+  if (installed) candidates.push(path.join(installed, 'dist'));
+
   for (const candidate of candidates) {
     const ok = await fs.stat(path.join(candidate, 'index.html')).then((s) => s.isFile()).catch(() => false);
     if (ok) return path.resolve(candidate);
@@ -93,11 +100,11 @@ export async function detectStaticDir(explicit?: string): Promise<string | undef
   return undefined;
 }
 
-/** 往上找包含 harness/ 的仓库根。 */
+/** 往上找包含 core/package.json 的仓库根。 */
 function findRepoRoot(from: string): string | undefined {
   let dir = path.resolve(from);
   for (let i = 0; i < 6; i++) {
-    const marker = path.join(dir, 'harness', 'core', 'package.json');
+    const marker = path.join(dir, 'core', 'package.json');
     if (existsSyncSafe(marker)) return dir;
     const parent = path.dirname(dir);
     if (parent === dir) break;
@@ -130,8 +137,8 @@ export async function serve(options: ServeOptions = {}): Promise<{
   const staticDir = options.noStatic ? undefined : await detectStaticDir(options.staticDir);
   const port = options.port ?? 3780;
 
-  const ecp = createHarness(root);
-  await ecp.registerWorkspace(root);
+  const codial = createCodial(root);
+  await codial.registerWorkspace(root);
 
   await startServer({
     root,

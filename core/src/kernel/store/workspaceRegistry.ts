@@ -5,7 +5,7 @@ import type { WorkspaceConfig } from '../ir/index.js';
 /**
  * 工作区注册表 —— 管理“多个工作区”。
  *
- * 工作区本体放在各自独立目录（ecp/workspace.json），
+ * 工作区本体放在各自独立目录（codial/workspace.json），
  * 注册表只记录这些工作区的绝对路径，供 CLI/Web 枚举和切换。
  */
 
@@ -78,7 +78,7 @@ export async function registerWorkspace(
   if (!stat?.isDirectory()) throw new Error(`工作区目录不存在：${abs}`);
   let config: WorkspaceConfig | undefined;
   try {
-    config = JSON.parse(await fs.readFile(path.join(abs, 'ecp', 'workspace.json'), 'utf8')) as WorkspaceConfig;
+    config = JSON.parse(await fs.readFile(path.join(abs, 'codial', 'workspace.json'), 'utf8')) as WorkspaceConfig;
   } catch { /* 未初始化也可以先注册 */ }
   const displayName = name ?? config?.name ?? path.basename(abs);
   const existing = index.workspaces.find((w) => path.resolve(w.path) === abs);

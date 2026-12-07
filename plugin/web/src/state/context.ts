@@ -6,7 +6,7 @@ import type { AppState, AppActions } from './types';
  *
  * ★ 为什么不用 zustand / redux：
  *   状态规模不大（一个工作区的快照），Context + useReducer 足够，
- *   而且少一层依赖，Web 端能直接被 @harness/core serve 托管。
+ *   而且少一层依赖，Web 端能直接被 @dustporridge/codial-core serve 托管。
  *   真到了需要跨组件高频更新时再换。
  */
 

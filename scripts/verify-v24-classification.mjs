@@ -15,7 +15,7 @@ import { join, resolve } from 'node:path';
 
 const workspaceRoot = resolve(process.argv[2] ?? process.cwd());
 
-const factsPath = join(workspaceRoot, 'ecp', 'facts.json');
+const factsPath = join(workspaceRoot, 'codial', 'facts.json');
 if (!existsSync(factsPath)) {
   console.error(`✗ 找不到 ${factsPath}`);
   console.error('  先跑一次扫描：npm run scan -- --root <workspaceRoot>');

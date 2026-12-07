@@ -2,8 +2,8 @@ import { describe, expect, it, afterAll } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createHarness } from '../src/kernel/harness.js';
-import { EcpClient } from '../src/expose/http/client.js';
+import { createCodial } from '../src/kernel/codial.js';
+import { CodialClient } from '../src/expose/http/client.js';
 import { startServer } from '../src/expose/http/index.js';
 import { createMcpServer } from '../src/expose/mcp/index.js';
 import { readDaemonIndex } from '../src/expose/http/daemon.js';
@@ -15,7 +15,7 @@ import { readDaemonIndex } from '../src/expose/http/daemon.js';
  *   因为它们共用 kernel/ 下的实现，差别只在序列化层。
  */
 
-const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'ecp-expose-'));
+const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'codial-expose-'));
 
 // ── 造一个最小工作区 ──
 const projectDir = path.join(tmpRoot, 'backend');
@@ -34,9 +34,9 @@ await fs.writeFile(
 );
 
 const workspaceDir = path.join(tmpRoot, 'ws');
-await fs.mkdir(path.join(workspaceDir, 'ecp'), { recursive: true });
+await fs.mkdir(path.join(workspaceDir, 'codial'), { recursive: true });
 await fs.writeFile(
-  path.join(workspaceDir, 'ecp', 'workspace.json'),
+  path.join(workspaceDir, 'codial', 'workspace.json'),
   JSON.stringify(
     {
       version: 1,
@@ -55,7 +55,7 @@ await fs.writeFile(
   'utf8',
 );
 
-process.env.ECP_HOME = path.join(tmpRoot, 'home');
+process.env.CODIAL_HOME = path.join(tmpRoot, 'home');
 
 // ── 起 HTTP 服务 ──
 const port = 3971;
@@ -68,16 +68,16 @@ afterAll(async () => {
 
 describe('① 进程内库', () => {
   it('直接拿到 facts', async () => {
-    const ecp = createHarness(workspaceDir);
-    const facts = await ecp.scan();
+    const codial = createCodial(workspaceDir);
+    const facts = await codial.scan();
     expect(facts.units?.length ?? 0).toBeGreaterThan(0);
     expect(facts.units?.some((u) => u.routes?.length)).toBe(true);
   });
 
   it('能生成上下文包', async () => {
-    const ecp = createHarness(workspaceDir);
-    await ecp.scan();
-    const pkg = await ecp.context('user');
+    const codial = createCodial(workspaceDir);
+    await codial.scan();
+    const pkg = await codial.context('user');
     expect(pkg).toBeDefined();
     expect((pkg as { module: string }).module).toBe('user');
   });
@@ -98,14 +98,14 @@ describe('② HTTP', () => {
   });
 
   it('客户端能连上并拿到同样的数据', async () => {
-    const client = new EcpClient({ url: `http://127.0.0.1:${port}` });
+    const client = new CodialClient({ url: `http://127.0.0.1:${port}` });
     expect(await client.ping()).toBe(true);
     const status = await client.status();
     expect(status.totals.units).toBeGreaterThan(0);
   });
 
   it('客户端连不上时抛错（不静默降级）', async () => {
-    const client = new EcpClient({ url: 'http://127.0.0.1:3999', timeout: 800 });
+    const client = new CodialClient({ url: 'http://127.0.0.1:3999', timeout: 800 });
     expect(await client.ping()).toBe(false);
     await expect(client.status()).rejects.toThrow();
   });
@@ -167,15 +167,15 @@ describe('③ MCP', () => {
       _registeredTools?: Record<string, unknown>;
     })._registeredTools ?? {};
     const names = Object.keys(registered);
-    expect(names).toContain('ecp_context');
-    expect(names).toContain('ecp_status');
-    expect(names).toContain('ecp_units');
+    expect(names).toContain('codial_context');
+    expect(names).toContain('codial_status');
+    expect(names).toContain('codial_units');
   });
 });
 
 describe('三种方式的一致性', () => {
   it('进程内与 HTTP 返回相同的状态统计', async () => {
-    const inline = createHarness(workspaceDir);
+    const inline = createCodial(workspaceDir);
     const inlineStatus = (await inline.status()) as { totals: { units: number } };
 
     const res = await fetch(`http://127.0.0.1:${port}/api/status`);

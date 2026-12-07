@@ -3,7 +3,7 @@ import { readFileSync, existsSync, rmSync } from 'node:fs';
 import path from 'node:path';
 
 /**
- * 构建 ecp-core：
+ * 构建 codial-core：
  *   - dist/index.js              ESM 入口（进程内库）
  *   - dist/index.cjs             CJS 入口
  *   - dist/http/index.js         HTTP 服务端

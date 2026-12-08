@@ -2953,6 +2953,26 @@ button.cb-group-head:hover { background: var(--panel2); }
   font-size: 10.5px;
   color: #a8e6a3;
 }
+
+/* ★★★ v32：**类项** —— 一个类一个框（UML 的本体）
+   ★★★ ==================================================
+   ★ 类项和方法项的区别：
+     · 方法项 —— 绿色等宽字，左侧一条细线（细节）
+     · 类项   —— 粗体正文字（本体），带一个「类」标签
+   ★ 点类项 → 走内核的**类级** BFS →
+     能画出继承 / 实现 / 组合 / 聚合。 */
+.cb-item-class {
+  background: rgba(127, 199, 255, .07);
+  border-left: 2px solid rgba(127, 199, 255, .55);
+}
+.cb-item-class .cb-item-label {
+  font-weight: 600;
+  color: #d7e3f4;
+}
+.cb-item-tag-class {
+  color: #7fc7ff;
+  border-color: rgba(127, 199, 255, .45);
+}
 .cb-item-signature {
   flex: none;
   max-width: 40%;
@@ -3353,6 +3373,50 @@ button.cb-group-head:hover { background: var(--panel2); }
 .rc-edge-dot.data { fill: rgba(61, 220, 151, .7); }
 .rc-edge-dot.mount { fill: rgba(185, 166, 255, .7); }
 
+/* ★★★ v32：UML 关系线型 ★★★
+   ───────────────────────────────────────────────
+   继承（泛化）  实线 + 空心三角
+   实现          虚线 + 空心三角
+   组合          实线 + 实心菱形
+   聚合          实线 + 空心菱形
+   关联          实线 + 普通箭头
+   依赖          虚线 + 普通箭头
+   ───────────────────────────────────────────────
+   ★ 箭头形状由 SVG marker 决定（见 RelationCanvas.tsx 的
+     UML_MARKERS）—— 这里只管**线型**。 */
+.rc-edge.extends {
+  stroke: rgba(185, 166, 255, .75);
+  stroke-width: 1.4;
+}
+.rc-edge.implements {
+  stroke: rgba(185, 166, 255, .6);
+  stroke-width: 1.2;
+  stroke-dasharray: 6 3;
+}
+.rc-edge.composition {
+  stroke: rgba(61, 220, 151, .7);
+  stroke-width: 1.3;
+}
+.rc-edge.aggregation {
+  stroke: rgba(61, 220, 151, .55);
+  stroke-width: 1.2;
+}
+.rc-edge.association {
+  stroke: rgba(147, 160, 184, .6);
+  stroke-width: 1.2;
+}
+/* ★ 依赖（code）—— 虚线，跟「继承 / 实现」区分开 */
+.rc-edge.code {
+  stroke: rgba(147, 160, 184, .5);
+  stroke-width: 1.2;
+  stroke-dasharray: 5 3;
+}
+/* ★ 正交折线的拐角 —— 用圆角连接，看起来不那么硬 */
+.rc-edge {
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
 /* ??? v9???????? ?? ????????
    ? ??? ? ????????? `selectPage()` ?????? */
 .rc-edge-label {
@@ -3442,6 +3506,11 @@ button.cb-group-head:hover { background: var(--panel2); }
   font-size: 9.5px;
   line-height: 1.35;
   overflow: hidden;
+  /* ★★★ v31：**左侧留出「主干槽位」** ★★★
+     框内箭头的主干走这里（x = 12），
+     折返后水平指入方法名（到 x = 19）。
+     ★ 不留这个槽位，箭头就会压在方法名上。 */
+  padding-left: 21px;
 }
 .rc-method-dot {
   flex: 0 0 auto;
@@ -3579,43 +3648,58 @@ button.cb-group-head:hover { background: var(--panel2); }
   font-weight: 700;
 }
 /* ==================================================================
-   v30: class-internal relations (self references)
+   v31: class-internal relations — IN-BOX ARROWS
    ------------------------------------------------------------------
    After merging a class's methods into one box, a call like
    `PoolService#list -> PoolService#memberCounts` would aggregate into
    "PoolService -> PoolService" (a node pointing at itself), which
    reads as "no relation" and silently drops the information.
 
-   The kernel extracts such self references into `selfRefs`; here they
-   are rendered as an orange line at the bottom of the class box:
-
+   v30 rendered these as a text line at the bottom of the class box:
      internal call: list() -> memberCounts()
+
+   v31 replaces that with REAL ARROWS drawn *inside* the class box:
+   one trunk leaves the `list` row, runs down the left gutter, and
+   folds back into each target method row:
+
+     | . list() -+
+     |           |
+     |   loadRatioMap() <-+
+     |   applyQfq()     <-+
+     |   queryStockName() <-+
+
+   Why the LEFT gutter: the right side of a method row holds the
+   signature (`loadRatioMap(String, AdjMode): Map`) — an arrow coming
+   from the right would cover it. The left gutter is empty.
 
    Semantics: collaboration *inside* one class, not a cross-class link.
    ================================================================== */
-.rc-node-selfrefs {
-  border-top-color: rgba(255, 180, 84, .2);
+/* The arrow layer — absolutely positioned over the class box.
+   `pointer-events: none` so it never swallows clicks on methods. */
+.rc-selfref-svg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: visible;
+  pointer-events: none;
 }
-.rc-selfref {
+.rc-selfref-path {
+  fill: none;
+  stroke: #ffb454;
+  stroke-width: 1;
+  opacity: .55;
+}
+.rc-selfref-tip {
+  fill: #ffb454;
+  opacity: .8;
+}
+/* The method an arrow points *into* — a subtle left-edge marker so the
+   eye can find which row the arrow is aiming at. */
+.rc-method-selfref-target {
+  position: relative;
+}
+.rc-method-selfref-target .rc-method-name {
   color: #ffc98a;
-  opacity: .88;
-}
-.rc-selfref-dot {
-  flex: 0 0 auto;
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: #ffb454;
-  opacity: .7;
-  align-self: center;
-}
-.rc-selfref-text {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-style: italic;
 }
 /* ?? ?????? */
 .rc-node.rc-layer-entry { border-left: 3px solid #7fc7ff; }
@@ -3740,6 +3824,39 @@ button.cb-group-head:hover { background: var(--panel2); }
 }
 /* ? ???????? ?? ???????????????? */
 .rc-legend-item.rc-legend-method::before { display: none; }
+
+/* ★★★ v32：UML 关系图例 ★★★
+   ───────────────────────────────────────────────
+   图例项显示「一小段线 + 箭头符号」+ 关系名。
+   ★ 线型 / 箭头复用 `.rc-edge` 的样式 —— 保证图例和实际画出来的一致。 */
+.rc-legend-item.rc-legend-relation {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.rc-legend-item.rc-legend-relation::before { display: none; }
+.rc-legend-svg {
+  display: inline-block;
+  overflow: visible;
+  vertical-align: middle;
+}
+.rc-legend-svg .rc-edge {
+  fill: none;
+  stroke-width: 1.2;
+}
+
+/* ★★★ v32：共享 marker 定义 ★★★
+   ★ 这棵 SVG 只用来**定义** marker ——
+     它自己什么都不画，所以尺寸设成 0 且不可见。
+   ★ 但不能 `display: none` ——
+     那样 marker 也会失效。 */
+.rc-marker-defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
 .rc-legend-dot {
   display: inline-block;
   width: 5px;

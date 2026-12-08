@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type React from 'react';
 
+import {
+  allocateChannels,
+  routeOrthogonal,
+  type EdgeRoute,
+  type Obstacle,
+} from './edgeRouting.js';
+
 /**
  * ★★★ 关系画布 —— 「可缩放、可平移、可换方向」的关系图。
  *
@@ -67,18 +74,31 @@ export interface CanvasNode {
    *   ★ 为什么需要它：
    *     合并成类框后，`PoolService#list → PoolService#memberCounts`
    *     这条边聚合后变成「PoolService 连 PoolService」——
-   *     **自己连自己**，视觉上等于消失 ❌
-   *     所以内核把这类自引用单独记在这里：
-   *     `['list() → memberCounts()']`
+     *     **自己连自己**，视觉上等于消失 ❌
+     *     所以内核把这类自引用单独记在这里。
+   *
+   * ★★★ v31：**结构化** —— 前端在类框**内部**画箭头：
+   *   一条主线从「list」行引出，
+   *   每到一个目标方法行就折返指向它。
    *
    *   ★ 语义：这是「类内部的协作」，不是「跨类的链路」。
    */
-  selfRefs?: string[];
+  selfRefs?: CanvasSelfRef[];
   /** ★ 落点坐标（由布局算法算出） */
   x: number;
   y: number;
   w: number;
   h: number;
+}
+
+/**
+ * ★★★ v31：**类内关联**（结构化） —— 「谁调了谁」。
+ *
+ * ★ 只有方法名 —— 它要跟类框里的**方法行**对得上。
+ */
+export interface CanvasSelfRef {
+  from: string;
+  to: string;
 }
 
 /** ★★★ v21：画布节点里的一个字段。 */
@@ -146,10 +166,134 @@ export interface CanvasMethod {
    *     合并前它是「方法节点」，合并后它是「类框里的一个槽位」。
    */
   onChain?: boolean;
+  /**
+   * ★★★ v31：**它被框内箭头指向吗** —— 「中心方法直接调了它」。
+   *
+   *   ★ 这是**另一个维度**，跟 `onChain` 独立：
+   *     · `onChain` = 「它在这条链路上出现过」
+   *     · `selfRefTarget` = 「中心方法**直接调了**它」
+   *
+   *   ★ 一个方法可以两者都是（`loadRatioMap` 既是链路上的、
+   *     又是被 `list` 直接调的），也可以都不是。
+   */
+  selfRefTarget?: boolean;
 }
 
-/** 边的种类。 */
-export type CanvasEdgeKind = 'code' | 'table' | 'http' | 'data' | 'mount';
+/**
+ * ★★★ v32：**边的种类** —— UML 六关系 + 两种非类关系。
+ *
+ * | kind          | UML 关系 | 线型 | 箭头       |
+ * |---------------|----------|------|------------|
+ * | `extends`     | 继承     | 实线 | 空心三角   |
+ * | `implements`  | 实现     | 虚线 | 空心三角   |
+ * | `composition` | 组合     | 实线 | 实心菱形   |
+ * | `aggregation` | 聚合     | 实线 | 空心菱形   |
+ * | `association` | 关联     | 实线 | 普通箭头   |
+ * | `code`        | 依赖     | 虚线 | 普通箭头   |
+ * | `table`       | （数据流）| 虚线 | 无箭头     |
+ * | `http`        | （调用） | 实线 | 普通箭头   |
+ * | `data`        | （数据体）| 虚线 | 无箭头     |
+ * | `mount`       | （挂载） | 点线 | 无箭头     |
+ */
+export type CanvasEdgeKind =
+  | 'code'
+  | 'table'
+  | 'http'
+  | 'data'
+  | 'mount'
+  | 'extends'
+  | 'implements'
+  | 'composition'
+  | 'aggregation'
+  | 'association';
+
+// ══════════════════════════════════════════════════════════
+// ★★★ v32：**UML 箭头符号**
+// ══════════════════════════════════════════════════════════
+
+/** ★ 一个 marker 的定义。 */
+interface UmlMarker {
+  id: string;
+  shape: 'triangle' | 'diamond' | 'arrow';
+  /** 填充色 —— 空心符号用 'none' */
+  fill: string;
+  /** 描边色 */
+  stroke: string;
+}
+
+/**
+ * ★ 各种 UML 关系对应的箭头符号。
+ *
+ * ★ 照 uml.md 的关系表：
+ *   · 继承（泛化）→ **空心三角** + 实线
+ *   · 实现         → **空心三角** + 虚线
+ *   · 组合         → **实心菱形** + 实线
+ *   · 聚合         → **空心菱形** + 实线
+ *   · 关联 / 依赖  → **普通箭头**
+ */
+export const UML_MARKERS: UmlMarker[] = [
+  // ★ 空心三角 —— 继承 / 实现
+  { id: 'rc-arrow-hollow', shape: 'triangle', fill: 'none', stroke: '#93a0b8' },
+  // ★ 实心菱形 —— 组合
+  { id: 'rc-arrow-composition', shape: 'diamond', fill: '#93a0b8', stroke: '#93a0b8' },
+  // ★ 空心菱形 —— 聚合
+  { id: 'rc-arrow-aggregation', shape: 'diamond', fill: 'none', stroke: '#93a0b8' },
+  // ★ 普通箭头 —— 关联 / 依赖
+  { id: 'rc-arrow-solid', shape: 'arrow', fill: '#93a0b8', stroke: '#93a0b8' },
+];
+
+/**
+ * ★ 边类型 → marker id。
+ *
+ * ★ 注意 `table` / `data` / `mount` **没有箭头** ——
+ *   它们是「数据流」不是「控制流」，
+ *   UML 里数据流用的是**开放箭头**（不是实心三角），
+ *   画成实心三角会误导成「调用」。
+ */
+export const UML_MARKER_OF: Partial<Record<CanvasEdgeKind, string>> = {
+  extends: 'rc-arrow-hollow',
+  implements: 'rc-arrow-hollow',
+  composition: 'rc-arrow-composition',
+  aggregation: 'rc-arrow-aggregation',
+  association: 'rc-arrow-solid',
+  code: 'rc-arrow-solid',
+  http: 'rc-arrow-solid',
+};
+
+/**
+ * ★ UML 关系的中文名 —— 图例上显示。
+ *
+ * ★ 照 uml.md 的关系表。
+ */
+export const UML_RELATION_LABEL: Partial<Record<CanvasEdgeKind, string>> = {
+  extends: '继承',
+  implements: '实现',
+  composition: '组合',
+  aggregation: '聚合',
+  association: '关联',
+  code: '依赖',
+};
+
+/** ★ 图例里小图标的线长。 */
+const UML_LEGEND_LEN = 22;
+
+/**
+ * ★ 画布上**实际出现**的 UML 关系类型（按固定顺序）。
+ *
+ * ★ 只显示真的有的 —— 图例不能是一张「可能有用」的清单。
+ */
+function umlKindsOf(edges: CanvasEdge[]): CanvasEdgeKind[] {
+  const ORDER: CanvasEdgeKind[] = [
+    'extends',
+    'implements',
+    'composition',
+    'aggregation',
+    'association',
+    'code',
+  ];
+  const present = new Set(edges.map((e) => e.kind));
+  return ORDER.filter((k) => present.has(k));
+}
 
 /** 画布上的一条边。 */
 export interface CanvasEdge {
@@ -239,20 +383,30 @@ const MAX_SIBLING_METHODS = 6;
 const FIELD_ROW_H = 15;
 
 /**
- * ★★★ v30：**类内关联行高** —— 类框底部那行「内部调用」的占高。
- *
- * ★ 与 `METHOD_ROW_H` 一致（15px）——
- *   它也是一行文字，混排时不会跳。
- */
-const SELFREF_ROW_H = 15;
-
-/**
- * ★★★ v30：类内关联最多显示几行。
+ * ★★★ v31：**类内关联（框内箭头）最多画几条**。
  *
  * ★ 类内部调用通常就 1~2 条（`list()` 调 `memberCounts()`），
  *   很少超过 4 条 —— 超了就折叠，避免类框变成一堵墙。
+ *
+ * ★ 与 `MAX_SIBLING_METHODS` 配合：
+ *   目标方法被折叠掉时，箭头指向「还有 N 个方法…」那一行。
  */
 const MAX_SELFREFS = 4;
+
+/**
+ * ★★★ v31：**框内箭头的主干 x 偏移** —— 距离类框左边缘多少像素。
+ *
+ * ★ 主干走**左侧**（框内左边框内侧）——
+ *   这样箭头从左边指入方法名，**不会挤掉方法签名**。
+ */
+const SELFREF_TRUNK_X = 12;
+
+/**
+ * ★★★ v31：**框内箭头指入方法名的水平距离** —— 从主干到箭头尖。
+ *
+ * ★ 够短才不会横穿方法名，太长会盖住后面的文字。
+ */
+const SELFREF_ARROW_LEN = 7;
 
 /**
  * ★ 字段最多显示几个 —— 超过就折叠成「还有 N 个字段…」。
@@ -412,8 +566,8 @@ export function layoutCanvas(
     methods?: CanvasMethod[];
     /** ★★★ v21：字段 —— 数据体框里的字段（占高度） */
     fields?: CanvasField[];
-    /** ★★★ v30：类内关联 —— 类框底部那几行（占高度） */
-    selfRefs?: string[];
+    /** ★★★ v31：类内关联 —— 结构化，前端画框内箭头 */
+    selfRefs?: CanvasSelfRef[];
   }[],
   edges: CanvasEdge[],
   direction: CanvasDirection,
@@ -475,32 +629,15 @@ export function layoutCanvas(
   //   数据体中心模式下那个框显示的是**字段** ——
   //   框要撑得开，字段行才挤得出来。
   //
-  // ★★★ v30：**类内关联也占高度** ★★★
-  //   类框底部那几行「内部调用」也是内容 ——
-  //   布局算的高度必须和渲染出来的行数一致，否则会溢出/留白。
+  // ★★★ v31：**类内关联不再占高度** ★★★
+  //   以前 `selfRefs` 是「类框底部几行文字」，每行占 15px。
+  //   现在改成**框内箭头** —— 箭头画在方法行之间的空隙里，
+  //   **不新增任何行**，所以高度里要去掉 `SELFREF_ROW_H`。
   const heightOf = (n: (typeof nodes)[number]): number => {
     const count = visibleRowsOf(n);
     const fieldCount = visibleFieldRowsOf(n);
-    const selfRefCount = visibleSelfRefRowsOf(n);
-    if (!count && !fieldCount && !selfRefCount) return NODE_H;
-    return (
-      NODE_H +
-      count * METHOD_ROW_H +
-      fieldCount * FIELD_ROW_H +
-      selfRefCount * SELFREF_ROW_H
-    );
-  };
-
-  /**
-   * ★★★ v30：类内关联的**可见行数**。
-   *
-   * ★ 与 `visibleRowsOf` / `visibleFieldRowsOf` 同一个口径 ——
-   *   布局算的高度和渲染出来的行数必须一致。
-   */
-  const visibleSelfRefRowsOf = (n: (typeof nodes)[number]): number => {
-    const all = n.selfRefs ?? [];
-    if (!all.length) return 0;
-    return Math.min(all.length, MAX_SELFREFS);
+    if (!count && !fieldCount) return NODE_H;
+    return NODE_H + count * METHOD_ROW_H + fieldCount * FIELD_ROW_H;
   };
 
   /**
@@ -1633,7 +1770,11 @@ export function layoutCanvas(
   const seen = new Set<string>();
   for (const e of edges) {
     if (!positions.has(e.from) || !positions.has(e.to)) continue;
-    const key = `${e.from}->${e.to}`;
+    // ★★★ v32：**去重键要带上 `kind`** ★★★
+    //   UML 关系边和链路边都是 `A->B`，但语义完全不同 ——
+    //     `A extends B`（继承）vs `A calls B`（调用）
+    //   只按 (from,to) 去重，继承边会被链路边吃掉 ❌
+    const key = `${e.from}->${e.to}#${e.kind}`;
     if (seen.has(key)) continue;
     seen.add(key);
     outEdges.push(e);
@@ -1743,8 +1884,8 @@ export interface RelationCanvasProps {
     methods?: CanvasMethod[];
     /** ★ 数据体框里的字段 */
     fields?: CanvasField[];
-    /** ★★★ v30：类内关联 —— 类框底部那几行 */
-    selfRefs?: string[];
+    /** ★★★ v31：类内关联 —— 结构化，前端画框内箭头 */
+    selfRefs?: CanvasSelfRef[];
   }[];
   edges: CanvasEdge[];
   /**
@@ -1816,6 +1957,26 @@ export function RelationCanvas({
   const canvasRef = useRef<HTMLDivElement | null>(null);
 
   // ══════════════════════════════════════════════════════════
+  // ★★★ v31：**框内箭头** —— 量方法行的坐标
+  // ══════════════════════════════════════════════════════════
+  //
+  // ★ 目标：在类框**内部**画「主线 + 折返箭头」，
+  //   从「list」那一行指到「loadRatioMap」那一行。
+  //
+  // ★ 为什么要量坐标：
+  //   方法行是 flex 纵向排列，**渲染前不知道每行在哪**。
+  //   唯一可靠的办法是渲染后读 `offsetTop`。
+  //
+  // ★ key 的设计：
+  //   `${nodeId}::${methodName}` —— 因为 selfRefs 里记的是**方法名**，
+  //   不是方法 id，所以要用方法名去对上号。
+  //
+  // ★ 用 `useState` 而不是 `useRef`：
+  //   量完之后必须**触发重渲染**才能把箭头画出来。
+  //   （`useRef` 改了不会重渲染，箭头就永远不出现。）
+  const [rowTops, setRowTops] = useState<Record<string, number>>({});
+
+  // ══════════════════════════════════════════════════════════
   // ★★★ 选区清理 —— 防止拖拽/双击留下文字高亮
   // ══════════════════════════════════════════════════════════
   //
@@ -1845,6 +2006,157 @@ export function RelationCanvas({
       ),
     [nodes, edges, direction, focusId, mounts],
   );
+
+  // ══════════════════════════════════════════════════════════
+  // ★★★ v32：**正交路由 + 通道分配** ★★★
+  // ══════════════════════════════════════════════════════════
+  //
+  // ★ 为什么要在布局之后单独算：
+  //   通道分配需要**所有节点的位置**（才知道带与带之间的空隙在哪），
+  //   而布局是按主干推进方向排的 —— 顺序不能反。
+  //
+  // ★ 「带」怎么定：
+  //   主干节点按 `layer` 分带（entry / function / foundation / table），
+  //   带号 = 该层在推进方向上的序号。
+  //   挂载节点（数据体 / 支撑层）不属于任何带 —— 给它一个特殊带号。
+  //
+  // ★ 为什么挂载节点要特殊处理：
+  //   挂载框是**横切**摆开的（主干上方 / 下方），
+  //   边从主干节点之间穿过时**会撞上它们**。
+  //   所以边必须**绕行** —— 见 `routeFor` 里的绕行分支。
+  const routes = useMemo(() => {
+    // ── ① 带号 ──
+    const LAYER_BAND: Record<string, number> = {
+      entry: 0,
+      function: 1,
+      foundation: 2,
+      table: 3,
+    };
+    const bandOf = (id: string): number => {
+      const n = data.nodes.find((x) => x.id === id);
+      if (!n) return 9;
+      // ★ 挂载层（数据体 / 支撑）—— 特殊带号
+      if (n.layer === 'data' || n.layer === 'support') return 8;
+      return LAYER_BAND[n.layer] ?? 4;
+    };
+
+    // ── ② 通道分配 ──
+    const keyed = data.edges.map((e, i) => ({
+      from: e.from,
+      to: e.to,
+      key: `${i}:${e.from}->${e.to}:${e.kind}`,
+    }));
+    const slots = allocateChannels(keyed, bandOf);
+
+    // ── ③ 逐条边算路由 ──
+    const map = new Map<string, EdgeRoute>();
+    data.edges.forEach((e, i) => {
+      const key = `${i}:${e.from}->${e.to}:${e.kind}`;
+      const a = data.nodes.find((n) => n.id === e.from);
+      const b = data.nodes.find((n) => n.id === e.to);
+      if (!a || !b) return;
+
+      // ── ★★★ v32：**障碍 = 除端点外的所有节点** ★★★
+      //
+      //   ★ 为什么所有节点都是障碍：
+      //     用户反馈的核心问题是「线和 node 重叠」。
+      //     根因有两类：
+      //       ① **中间的节点** —— 同带内 A→B 时，
+      //          中间横着的节点被直接穿过 ❌
+      //       ② **挂载节点** —— 数据体横切摆在主干上方，
+      //          主干间的横向边从它**中间穿过** ❌
+      //     两类都是「别穿过这个矩形」，**同一套机制**解决。
+      //
+      //   ★ 为什么排除自己的两个端点：
+      //     路径**必然**要从 A 的边缘出发、到 B 的边缘结束 ——
+      //     把端点当障碍，路径就没法开始了。
+      const obstacles: Obstacle[] = [];
+      for (const n of data.nodes) {
+        if (n.id === a.id || n.id === b.id) continue;
+        obstacles.push({ x: n.x, y: n.y, w: n.w, h: n.h });
+      }
+
+      map.set(
+        key,
+        routeOrthogonal(a, b, slots.get(key) ?? 0, direction, obstacles),
+      );
+    });
+    return map;
+  }, [data, direction]);
+
+  /**
+   * ★ 取一条边的路由结果 —— 渲染时用。
+   */
+  const routeFor = useCallback(
+    (e: CanvasEdge, i: number, a: CanvasNode, b: CanvasNode): EdgeRoute => {
+      const key = `${i}:${e.from}->${e.to}:${e.kind}`;
+      const r = routes.get(key);
+      if (r) return r;
+      // ★ 兜底 —— 理论上不该走到这
+      return routeOrthogonal(a, b, 0, direction);
+    },
+    [routes, direction],
+  );
+
+  // ══════════════════════════════════════════════════════════
+  // ★★★ v32：**图例里要显示哪些 UML 关系** ★★★
+  // ══════════════════════════════════════════════════════════
+  //
+  //   ★ 只显示画布上**真的有**的关系 ——
+  //     图例不能是一张「可能有用」的清单。
+  const umlKinds = useMemo(() => umlKindsOf(data.edges), [data.edges]);
+
+  // ══════════════════════════════════════════════════════════
+  // ★★★ v31：**框内箭头** —— 量方法行坐标 ★★★
+  // ══════════════════════════════════════════════════════════
+  //
+  // ★ 为什么要单独量：
+  //   方法行是 flex 纵向排列，渲染前不知道每行 y 在哪。
+  //   唯一可靠的办法是渲染后读 `offsetTop`。
+  //
+  // ★ 为什么用 `useEffect` + DOM 查询，而不是 ref 回调：
+  //   ref 回调在**每次渲染**都会跑（解绑+绑定），
+  //   在里面 setState 会造成「渲染→量→setState→渲染」的循环。
+  //   useEffect 只在依赖变化后跑一次，稳。
+  //
+  // ★ `rowSig` 是「有哪些节点、每个几个方法」的指纹 ——
+  //   指纹变了 = 布局变了 = 要重量。
+  const rowSig = useMemo(
+    () => data.nodes.map((n) => `${n.id}:${n.methods?.length ?? 0}`).join('|'),
+    [data.nodes],
+  );
+
+  useEffect(() => {
+    // ★★★ v31：**不要先清空** ★★★
+    //
+    //   ★ 为什么要先量再替换（而不是先清空再量）：
+    //     清空 → 重渲染一次（箭头全没了）→ 再量 → 再重渲染（箭头回来）。
+    //     用户会看到**箭头闪一下**。
+    //
+    //   ★ 先量后替换 = 一次重渲染搞定，箭头不闪。
+    //
+    //   ★ 而且旧坐标是**按 nodeId 命名空间**存的：
+    //     换了中心节点，旧坐标的 key 里 nodeId 不同，
+    //     自然查不到 → 不会画出错位的箭头。
+    //
+    // ★ 等一帧 —— DOM 刚渲染完，`offsetTop` 才准
+    const raf = requestAnimationFrame(() => {
+      const stage = canvasRef.current?.querySelector('.rc-stage');
+      if (!stage) return;
+      const next: Record<string, number> = {};
+      for (const nodeEl of Array.from(stage.querySelectorAll('.rc-node'))) {
+        const nodeId = nodeEl.getAttribute('data-node-id');
+        if (!nodeId) continue;
+        for (const rowEl of Array.from(nodeEl.querySelectorAll('.rc-method[data-method-name]'))) {
+          const name = rowEl.getAttribute('data-method-name');
+          if (!name) continue;
+          next[`${nodeId}::${name}`] = (rowEl as HTMLElement).offsetTop;
+        }
+      }
+      setRowTops(next);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [rowSig, data]);
 
   /** 内容尺寸 —— 用来算缩放范围和空白区 */
   const bounds = useMemo(() => {
@@ -2148,6 +2460,47 @@ export function RelationCanvas({
       </div>
 
       {/* ══════════════════════════════════════════════════════════
+          ★★★ v32：**UML 箭头符号**（marker）—— **共享定义**
+          ══════════════════════════════════════════════════════════
+          ★ 为什么要单独一个 SVG：
+            marker 的引用（`url(#id)`）是**按文档**解析的，
+            但只有**定义了它的那棵 SVG** 内部才能用。
+            图例在画布**外面** —— 所以定义必须放在公共祖先上。
+
+          ★ 各种关系用不同的箭头形状：
+            · 空心三角 → 继承 / 实现（泛化）
+            · 实心菱形 → 组合
+            · 空心菱形 → 聚合
+            · 普通箭头 → 关联 / 依赖
+
+          ★ marker 的 `fill` 要显式设 ——
+            否则会继承 `path` 的 `fill: none`，箭头就变成空心了。 */}
+      <svg className="rc-marker-defs" width="0" height="0" aria-hidden="true">
+        <defs>
+          {UML_MARKERS.map((m) => (
+            <marker
+              key={m.id}
+              id={m.id}
+              viewBox="0 0 10 10"
+              refX="9"
+              refY="5"
+              markerWidth="7"
+              markerHeight="7"
+              orient="auto-start-reverse"
+            >
+              {m.shape === 'triangle' ? (
+                <path d="M 0 0 L 10 5 L 0 10 z" fill={m.fill} stroke={m.stroke} strokeWidth="1" />
+              ) : m.shape === 'diamond' ? (
+                <path d="M 5 0 L 10 5 L 5 10 L 0 5 z" fill={m.fill} stroke={m.stroke} strokeWidth="1" />
+              ) : (
+                <path d="M 0 0 L 10 5 L 0 10 z" fill={m.fill} />
+              )}
+            </marker>
+          ))}
+        </defs>
+      </svg>
+
+      {/* ══════════════════════════════════════════════════════════
           画布
           ══════════════════════════════════════════════════════════ */}
       <div
@@ -2179,7 +2532,8 @@ export function RelationCanvas({
               const a = data.nodes.find((n) => n.id === e.from);
               const b = data.nodes.find((n) => n.id === e.to);
               if (!a || !b) return null;
-              const { d, mid } = edgePath(a, b, direction);
+              // ★★★ v32：**正交路由**（带通道分配）★★★
+              const route = routeFor(e, i, a, b);
               // ★★★ v9：方法级边 —— 在连线中点标出「调了哪个方法」
               //
               //   ★ 只标**终点的方法名**（`selectPage()`）——
@@ -2193,14 +2547,21 @@ export function RelationCanvas({
                 : e.method
                   ? `${e.method.to}()`
                   : undefined;
+              // ★★★ v32：箭头 marker —— 按关系类型选
+              const marker = UML_MARKER_OF[e.kind];
               return (
                 <g key={i}>
-                  <path d={d} className={`rc-edge ${e.kind}`} />
-                  <circle cx={mid.x} cy={mid.y} r={2.5} className={`rc-edge-dot ${e.kind}`} />
+                  <path
+                    d={route.d}
+                    className={`rc-edge ${e.kind}`}
+                    markerEnd={marker ? `url(#${marker})` : undefined}
+                  />
+                  {/* ★★★ v32：方法名标签 → 移到**最后一段**上
+                      —— 正交折线的拐角容易盖住中点标签。 */}
                   {label && (
                     <text
-                      x={mid.x}
-                      y={mid.y - 6}
+                      x={route.mid.x}
+                      y={route.mid.y - 6}
                       className="rc-edge-label"
                       textAnchor="middle"
                     >
@@ -2259,7 +2620,10 @@ export function RelationCanvas({
             const shownFields = allFields.slice(0, MAX_FIELDS);
             const hiddenFields = allFields.length - shownFields.length;
 
-            // ★★★ v30：**类内关联** —— 折叠口径与 `visibleSelfRefRowsOf` 一致
+            // ★★★ v31：**类内关联** —— 结构化，前端画框内箭头 ★★★
+            //
+            //   ★ 之前是「类框底部几行文字」（`list() → memberCounts()`），
+            //     现在改成**框内箭头** —— 直接从方法行指到方法行。
             const allSelfRefs = n.selfRefs ?? [];
             const shownSelfRefs = allSelfRefs.slice(0, MAX_SELFREFS);
             const hiddenSelfRefs = allSelfRefs.length - shownSelfRefs.length;
@@ -2267,6 +2631,7 @@ export function RelationCanvas({
             return (
               <div
                 key={n.id}
+                data-node-id={n.id}
                 className={`rc-node rc-layer-${n.layer} ${n.kind} ${n.focus ? 'focus' : ''} ${
                   isHi ? 'highlight' : ''
                 }`}
@@ -2279,6 +2644,26 @@ export function RelationCanvas({
                     : `${n.label}\n（单击高亮，双击在左侧树中定位）`
                 }
               >
+                {/* ★★★ v31：**框内箭头图层** ★★★
+                    ★ 这层 SVG 画在类框**内部**——
+                      坐标是「框内局部坐标」，
+                      所以每张 SVG 都得**跟着自己的类框**走。
+                    ★ `pointer-events: none` —— 不能挡住方法的点击/双击。 */}
+                {shownSelfRefs.length > 0 && (
+                  <svg className="rc-selfref-svg" width="100%" height="100%">
+                    {shownSelfRefs.map((r, i) => {
+                      const geo = selfRefGeometry(r, rowTops, n.id);
+                      if (!geo) return null;
+                      return (
+                        <g key={i} className="rc-selfref">
+                          <path d={geo.d} className="rc-selfref-path" />
+                          <circle cx={geo.tipX} cy={geo.tipY} r={2} className="rc-selfref-tip" />
+                        </g>
+                      );
+                    })}
+                  </svg>
+                )}
+
                 <span className="rc-node-label">{n.label}</span>
                 {/* ★ v8：副标题可能有多行（文件路径 + 路由串）——
                     用 `<span>` 分行渲染，`white-space: nowrap` 仍保留。 */}
@@ -2295,6 +2680,7 @@ export function RelationCanvas({
                     {shown.map((m) => (
                       <div
                         key={m.id}
+                        data-method-name={m.name}
                         className={`rc-method ${m.active ? 'rc-method-active' : 'rc-method-sibling'}${
                           // ★★★ v26：辅助方法 —— 淡显 + 斜体，和核心方法区分开
                           m.helper ? ' rc-method-helper' : ''
@@ -2306,6 +2692,13 @@ export function RelationCanvas({
                           //     onChain = 链路上出现过的 → 次级高亮
                           //     无标记  = 同文件其它方法 → 灰显
                           m.onChain ? ' rc-method-onchain' : ''
+                        }${
+                          // ★★★ v31：**被框内箭头指向的方法** —— 再加一层标记
+                          //
+                          //   ★ 它同时可能是 `onChain`（链路上），
+                          //     但「被箭头指向」是**另一个维度**：
+                          //     「list 直接调了它」。
+                          m.selfRefTarget ? ' rc-method-selfref-target' : ''
                         }`}
                         // ★★★ v11：双击方法行 —— 让左边的树定位到**这个方法**
                         //
@@ -2334,6 +2727,14 @@ export function RelationCanvas({
                     ))}
                     {hidden > 0 && (
                       <div className="rc-method rc-method-more">还有 {hidden} 个方法…</div>
+                    )}
+                    {/* ★★★ v31：**折叠掉的类内关联** —— 提示还有几条箭头没画 ★★★
+                        ★ 箭头画不出来（目标方法被折叠 / 被 `MAX_SELFREFS` 截断），
+                          这里给个提示 —— 不然用户会以为「就这几个调用」。 */}
+                    {hiddenSelfRefs > 0 && (
+                      <div className="rc-method rc-method-more rc-selfref-more">
+                        还有 {hiddenSelfRefs} 条类内调用…
+                      </div>
                     )}
                   </div>
                 )}
@@ -2365,32 +2766,6 @@ export function RelationCanvas({
                     )}
                   </div>
                 )}
-
-                {/* ★★★ v30：**类内关联** —— 「这个类内部的方法互相调用」 ★★★
-                    ★ 合并成类框后，`PoolService#list → PoolService#memberCounts`
-                      这条边聚合后变成「PoolService 连 PoolService」——
-                      自己连自己，视觉上等于消失 ❌
-                    ★ 所以内核把它抽到 `selfRefs`，这里渲染成一行。
-                    ★ 语义：这是「类内部的协作」，不是「跨类的链路」。 */}
-                {shownSelfRefs.length > 0 && (
-                  <div className="rc-node-methods rc-node-selfrefs">
-                    {shownSelfRefs.map((r, i) => (
-                      <div
-                        key={i}
-                        className="rc-method rc-selfref"
-                        title="类内部的方法调用 —— 不是跨类的链路"
-                      >
-                        <span className="rc-selfref-dot" />
-                        <span className="rc-selfref-text">{r}</span>
-                      </div>
-                    ))}
-                    {hiddenSelfRefs > 0 && (
-                      <div className="rc-method rc-method-more">
-                        还有 {hiddenSelfRefs} 条类内调用…
-                      </div>
-                    )}
-                  </div>
-                )}
               </div>
             );
           })}
@@ -2415,40 +2790,92 @@ export function RelationCanvas({
           <i className="rc-legend-dot rc-legend-dot-sibling" />
           同文件其它方法
         </span>
+
+        {/* ★★★ v32：**UML 关系图例** ★★★
+            ★ 只在画布上**真的有** UML 关系边时才显示 ——
+              否则图例一片空白，占地方又没信息。 */}
+        {umlKinds.length > 0 && (
+          <>
+            <span className="rc-legend-sep" />
+            {umlKinds.map((k) => (
+              <span
+                key={k}
+                className="rc-legend-item rc-legend-relation"
+                title={UML_RELATION_LABEL[k] ?? k}
+              >
+                <svg width="22" height="10" className="rc-legend-svg">
+                  <path
+                    d={`M 1 5 L ${UML_LEGEND_LEN - 8} 5`}
+                    className={`rc-edge ${k}`}
+                    markerEnd={`url(#${UML_MARKER_OF[k]})`}
+                  />
+                </svg>
+                {UML_RELATION_LABEL[k]}
+              </span>
+            ))}
+          </>
+        )}
       </div>
     </div>
   );
 }
 
 /**
- * ★ 边的路径 —— 从节点边缘到节点边缘。
+ * ══════════════════════════════════════════════════════════
+ * ★★★ v31：**框内箭头**的几何计算
+ * ══════════════════════════════════════════════════════════
  *
- *   横向：从右边中点 → 左边中点
- *   纵向：从下边中点 → 上边中点
+ * ★ 画出来长这样（`list` 调三个私有辅助方法）：
+ *
+ *     ┌────────────────────────────────┐
+ *     │ KlineService                    │
+ *     ├────────────────────────────────┤
+ *     │ ● list() ┐                      │  ← 从 list 行引出
+ *     │          │                      │
+ *     │   loadRatioMap() ◄┐             │  ← 折返指入
+ *     │          │       │              │
+ *     │   applyQfq() ◄────┤             │
+ *     │          │       │              │
+ *     │   queryStockName() ◄┤           │
+ *     └────────────────────────────────┘
+ *
+ * ★ 走**左侧**的原因：
+ *   方法名右边是**签名**（`loadRatioMap(String, AdjMode): Map`）——
+ *   箭头从右边来会把签名盖掉。
+ *   左边是空白，主干贴左边框走，
+ *   每个目标行从左边被箭头**指入**，签名完整保留。
+ *
+ * ★ 坐标全是**框内局部坐标**（`offsetTop` 相对类框）——
+ *   因为 SVG 就画在类框内部。
  */
-function edgePath(
-  a: CanvasNode,
-  b: CanvasNode,
-  direction: CanvasDirection,
-): { d: string; mid: { x: number; y: number } } {
-  if (direction === 'horizontal') {
-    const x1 = a.x + a.w;
-    const y1 = a.y + a.h / 2;
-    const x2 = b.x;
-    const y2 = b.y + b.h / 2;
-    const mx = (x1 + x2) / 2;
-    return {
-      d: `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`,
-      mid: { x: mx, y: (y1 + y2) / 2 },
-    };
-  }
-  const x1 = a.x + a.w / 2;
-  const y1 = a.y + a.h;
-  const x2 = b.x + b.w / 2;
-  const y2 = b.y;
-  const my = (y1 + y2) / 2;
-  return {
-    d: `M ${x1} ${y1} C ${x1} ${my}, ${x2} ${my}, ${x2} ${y2}`,
-    mid: { x: (x1 + x2) / 2, y: my },
-  };
+export function selfRefGeometry(
+  ref: CanvasSelfRef,
+  rowTops: Record<string, number>,
+  nodeId: string,
+): { d: string; tipX: number; tipY: number } | undefined {
+  const fromTop = rowTops[`${nodeId}::${ref.from}`];
+  const toTop = rowTops[`${nodeId}::${ref.to}`];
+  // ★ 量不到 = 目标方法被折叠了（不在 DOM 里）→ 这条箭头画不了
+  if (fromTop === undefined || toTop === undefined) return undefined;
+
+  // ★ 行高 —— 行的**中线**才是箭头的落点
+  const fromY = fromTop + METHOD_ROW_H / 2;
+  const toY = toTop + METHOD_ROW_H / 2;
+
+  // ★ 起点行和终点行一样高 —— 说明是自调用，画不了箭头
+  if (Math.abs(fromY - toY) < 0.5) return undefined;
+
+  const trunkX = SELFREF_TRUNK_X;
+  // ★ 箭头尖 —— 从主干水平指入，落在方法名前面一点
+  const tipX = trunkX + SELFREF_ARROW_LEN;
+
+  // ★ 路径：起点 → 水平到主干 → 垂直走到目标行 → 水平折返指入
+  const d = [
+    `M ${trunkX + SELFREF_ARROW_LEN} ${fromY}`,
+    `L ${trunkX} ${fromY}`,
+    `L ${trunkX} ${toY}`,
+    `L ${tipX} ${toY}`,
+  ].join(' ');
+
+  return { d, tipX, tipY: toY };
 }

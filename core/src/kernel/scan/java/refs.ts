@@ -68,7 +68,8 @@ export function extractJavaRefs(
   // 2) 字段声明（Spring 依赖注入的主要形式）
   FIELD_DECL_RE.lastIndex = 0;
   while ((m = FIELD_DECL_RE.exec(source))) {
-    const type = m[1]!;
+    // ★ v32：捕获组顺序 —— ① 修饰符 ② 类型 ③ 字段名
+    const type = m[2]!;
     if (type.includes('<')) continue; // 泛型跳过
     push(type, '字段注入');
   }
@@ -123,7 +124,12 @@ export function extractDeps(source: string, selfClass: string): UnitDep[] {
   const deps: UnitDep[] = [];
   const seen = new Set<string>();
 
-  const push = (typeName: string, name: string | undefined, via: UnitDep['via']): void => {
+  const push = (
+    typeName: string,
+    name: string | undefined,
+    via: UnitDep['via'],
+    isFinal = false,
+  ): void => {
     const bare = typeName.replace(/<.*$/, '').trim();
     if (!bare) return;
     if (bare === selfClass) return;
@@ -136,16 +142,40 @@ export function extractDeps(source: string, selfClass: string): UnitDep[] {
     const key = `${bare}:${name ?? ''}`;
     if (seen.has(key)) return;
     seen.add(key);
-    deps.push({ typeName: bare, name, via });
+    deps.push({ typeName: bare, name, via, ...(isFinal ? { final: true } : {}) });
   };
 
   // ── ① 字段声明 ──
   FIELD_DECL_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = FIELD_DECL_RE.exec(source))) {
-    const type = m[1]!;
+    // ★ v32：捕获组顺序 —— ① 修饰符 ② 类型 ③ 字段名
+    const modifiers = m[1] ?? '';
+    const type = m[2]!;
+    const fieldName = m[3]!;
     if (type.includes('<')) continue; // 泛型跳过
-    push(type, m[2], '字段注入');
+    // ★★★ v32：**区分「注入」和「持有」** ★★★
+    //
+    //   ★ 为什么要分：
+    //     UML 的「聚合 / 组合」是**结构关系** ——
+    //     「这个类的对象里装着另一个类的对象」。
+    //     而注入的依赖是「用」，不是「装着」——
+    //     `private final FooService foo;`（构造注入）
+    //     和 `private Foo bar;`（普通持有）语义完全不同。
+    //
+    //   ★ 判据：**字段声明处有没有注入注解**。
+    //     `@Autowired` / `@Resource` / `@Inject` → 注入
+    //     其余 → 持有
+    //
+    //   ★ 没有注解但**构造器里赋了值** —— 那也是注入，
+    //     但 `extractDeps` 的第 ② 步会把它记成 `构造注入`，
+    //     这里先不重复记。
+    const declStart = Math.max(0, m.index! - 160);
+    const declContext = source.slice(declStart, m.index!);
+    const isInjected = /@(Autowired|Resource|Inject|Value)\b/.test(declContext);
+    // ★ v32：`final` → 组合；非 final → 聚合
+    const isFinal = /\bfinal\b/.test(modifiers);
+    push(type, fieldName, isInjected ? '字段注入' : '持有', isFinal);
   }
 
   // ── ② 构造注入 ──

@@ -132,7 +132,9 @@ describe('入口分组 —— 与功能层 / 基础层同构', () => {
     // ★ 只应该有一个组 —— 全部方法归在 RoleController 下
     expect(entryCat.groups).toHaveLength(1);
     expect(entryCat.groups[0]!.label).toBe('RoleController');
-    expect(entryCat.groups[0]!.items).toHaveLength(6);
+    // ★★★ v32：组内 = 1 个类项 + 6 个方法项
+    expect(entryCat.groups[0]!.items).toHaveLength(7);
+    expect(entryCat.groups[0]!.items[0]!.kind).toBe('unit');
 
     // ★ 组副标题 —— 「6 个方法」（与功能层、基础层同口径）
     expect(entryCat.groups[0]!.sub).toBe('6 个方法');
@@ -156,11 +158,16 @@ describe('入口分组 —— 与功能层 / 基础层同构', () => {
     const entryCat = tree.categories.find((c) => c.category === 'entry')!;
     const items = entryCat.groups[0]!.items;
 
-    // ★★★ 全部是方法项 ★★★
-    expect(items.every((i) => i.kind === 'method')).toBe(true);
+    // ★★★ v32：第 0 项是**类项**（不带 `#`）——
+    //   内核据此走**类级** BFS，能画出 UML 的类关系。
+    expect(items[0]!.kind).toBe('unit');
+    expect(items[0]!.id).toBe('backend:java:RoleController');
+
+    // ★★★ 其余全是方法项 ★★★
+    expect(items.slice(1).every((i) => i.kind === 'method')).toBe(true);
 
     // ★ 方法 id 带 `#` —— 内核据此走**方法级** BFS
-    expect(items.map((i) => i.id).sort()).toEqual([
+    expect(items.slice(1).map((i) => i.id).sort()).toEqual([
       'backend:java:RoleController#all',
       'backend:java:RoleController#create',
     ]);
@@ -208,7 +215,8 @@ describe('入口分组 —— 与功能层 / 基础层同构', () => {
       entries,
     });
     const entryCat = tree.categories.find((c) => c.category === 'entry')!;
-    const item = entryCat.groups[0]!.items[0]!;
+    // ★★★ v32：第 0 项是**类项** —— 方法项从第 1 项开始
+    const item = entryCat.groups[0]!.items.find((i) => i.id.endsWith('#save'))!;
 
     expect(item.sub).toContain('POST /api/roles');
     expect(item.sub).toContain('PUT /api/roles');
@@ -282,7 +290,8 @@ describe('入口分组 —— 与功能层 / 基础层同构', () => {
     expect(entryCat.groups).toHaveLength(2);
 
     const configGroup = entryCat.groups.find((g) => g.label.includes('config'))!;
-    expect(configGroup.items).toHaveLength(4);
+    // ★★★ v32：组内 = 1 个类项 + 4 个方法项
+    expect(configGroup.items).toHaveLength(5);
     expect(configGroup.items.map((i) => i.id)).toContain(
       `backend:python:src.context.bar.api.router.config#list_bars`,
     );

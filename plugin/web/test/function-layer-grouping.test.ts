@@ -87,13 +87,19 @@ describe('功能层分组 —— 一个类一组，组内列方法', () => {
     const fn = tree.categories.find((c) => c.category === 'function')!;
     const group = fn.groups[0]!;
 
-    expect(group.items.length).toBe(2);
-    expect(group.items[0]!.kind).toBe('method');
-    expect(group.items[0]!.label).toBe('list()');
-    expect(group.items[0]!.signature).toBe('list(RoleQuery): List<RoleVO>');
-    expect(group.items[0]!.returns).toBe('List<RoleVO>');
+    // ★★★ v32：组内第一项是**类项**（UML 的本体）
+    expect(group.items.length).toBe(3);
+    expect(group.items[0]!.kind).toBe('unit');
+    expect(group.items[0]!.label).toBe('RoleService');
+    // ★ 类项的 id 不带 `#` —— 内核据此走类级 BFS
+    expect(group.items[0]!.id).toBe('backend:java:RoleService');
+
+    expect(group.items[1]!.kind).toBe('method');
+    expect(group.items[1]!.label).toBe('list()');
+    expect(group.items[1]!.signature).toBe('list(RoleQuery): List<RoleVO>');
+    expect(group.items[1]!.returns).toBe('List<RoleVO>');
     // ★ 方法项要指回它所属的单元（点击时用）
-    expect(group.items[0]!.unitId).toBe('backend:java:RoleService');
+    expect(group.items[1]!.unitId).toBe('backend:java:RoleService');
   });
 
   it('组副标题显示方法数', () => {
@@ -125,7 +131,9 @@ describe('功能层分组 —— 一个类一组，组内列方法', () => {
 
     const fn = tree.categories.find((c) => c.category === 'function')!;
     expect(fn.groups.length).toBe(1);
-    expect(fn.groups[0]!.items.length).toBe(0);
+    // ★★★ v32：仍然有**类项**（只有一个类，没有方法）
+    expect(fn.groups[0]!.items.length).toBe(1);
+    expect(fn.groups[0]!.items[0]!.kind).toBe('unit');
     // ★ 副标题退回文件路径
     expect(fn.groups[0]!.sub).toContain('EmptyService.java');
   });
@@ -150,10 +158,12 @@ describe('功能层分组 —— 一个类一组，组内列方法', () => {
     // ★ v11：基础层改成「一个类一组」—— 和功能层统一，
     //   这样 Mapper 的方法能直接列出来（原来按包分组，方法一个都看不到）。
     expect(fdn.groups[0]!.by).toBe('unit');
-    // ★ 组标题是类名，组内每一项都是**方法**
+    // ★ 组标题是类名，组内第一项是**类项**，其余是**方法**
     expect(fdn.groups[0]!.label).toBe('RoleMapper');
-    expect(fdn.groups[0]!.items.length).toBe(1);
-    expect(fdn.groups[0]!.items[0]!.kind).toBe('method');
-    expect(fdn.groups[0]!.items[0]!.label).toBe('selectById()');
+    expect(fdn.groups[0]!.items.length).toBe(2);
+    expect(fdn.groups[0]!.items[0]!.kind).toBe('unit');
+    expect(fdn.groups[0]!.items[0]!.label).toBe('RoleMapper');
+    expect(fdn.groups[0]!.items[1]!.kind).toBe('method');
+    expect(fdn.groups[0]!.items[1]!.label).toBe('selectById()');
   });
 });

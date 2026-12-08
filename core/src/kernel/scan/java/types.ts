@@ -85,9 +85,27 @@ export const INTERFACE_METHOD_RE =
 /** ★ import 语句 */
 export const IMPORT_RE = /^\s*import\s+(?:static\s+)?([\w.]+(?:\.\*)?)\s*;/gm;
 
-/** ★ 字段/局部变量声明 —— `private final FooService fooService;` */
+/**
+ * ★ 字段/局部变量声明 —— `private final FooService fooService;`
+ *
+ * ★★★ v32：**捕获 `final`** ★★★
+ *
+ *   ★ 为什么要捕获：
+ *     UML 的「组合」vs「聚合」靠 `final` 区分 ——
+ *       `private final FooService foo;` → 组合（部分依附整体生命周期）
+ *       `private FooService foo;`         → 聚合（可替换的独立对象）
+ *
+ *   ★ 原来 `final` 在**非捕获组**里（`(?:static\s+|final\s+|...)*`）——
+ *     正则扫过就**丢掉了**，后面再也拿不到 ❌
+ *     现在把它单独捕获成第 3 组。
+ *
+ * ★ 捕获组：
+ *   ① 修饰符串（`final` / `static final` / `''`）
+ *   ② 类型（`FooService`）
+ *   ③ 字段名（`fooService`）
+ */
 export const FIELD_DECL_RE =
-  /(?:private|protected|public)\s+(?:static\s+|final\s+|volatile\s+)*([\w.]+(?:<[^>]+>)?(?:\[\])?)\s+(\w+)\s*(?:=|;|,)/g;
+  /(?:private|protected|public)\s+((?:static\s+|final\s+|volatile\s+|transient\s+)*)([\w.]+(?:<[^>]+>)?(?:\[\])?)\s+(\w+)\s*(?:=|;|,)/g;
 
 /** ★ 构造/方法参数注入 —— `(FooService fooService)` */
 export const PARAM_TYPE_RE = /\b([A-Z]\w+)\s+\w+\s*(?:,|\))/g;

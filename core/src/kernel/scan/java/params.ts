@@ -145,17 +145,40 @@ export function parseParams(params: string): { name: string; type: string; annot
     .filter((p) => p.name && p.type);
 }
 
-/** 抽取字段（粗粒度）。 */
-export function extractFields(source: string): { name: string; type: string; required: boolean }[] {
-  const fields: { name: string; type: string; required: boolean }[] = [];
-  const re = /^\s*(?:private|public|protected)\s+(?:final\s+)?([\w<>,.?\[\]\s]+?)\s+(\w+)\s*(?:=|;)/gm;
+/**
+ * ★ 抽取字段（粗粒度）。
+ *
+ * ★★★ v32：**顺带记下修饰符** ★★★
+ *
+ *   ★ 为什么要记 `final`：
+ *     UML 的「组合」vs「聚合」靠它区分 ——
+ *       `private final FooRepo repo;` → 组合（部分依附整体生命周期）
+ *       `private FooRepo repo;`         → 聚合（可替换的独立对象）
+ *
+ *   ★ 正则要改一下 —— 原来 `(?:final\s+)?` 把 final **吃掉了**，
+ *     现在捕获出来。
+ */
+export function extractFields(
+  source: string,
+): { name: string; type: string; required: boolean; modifiers?: string }[] {
+  const fields: { name: string; type: string; required: boolean; modifiers?: string }[] = [];
+  const re =
+    /^\s*(?:private|public|protected)\s+((?:static\s+|final\s+|transient\s+|volatile\s+)*)([\w<>,.?\[\]\s]+?)\s+(\w+)\s*(?:=|;)/gm;
   let m: RegExpExecArray | null;
   while ((m = re.exec(source))) {
-    const type = (m[1] ?? '').trim();
-    const name = m[2] ?? '';
+    const modifiers = (m[1] ?? '').trim();
+    const type = (m[2] ?? '').trim();
+    const name = m[3] ?? '';
     const lineContext = source.slice(Math.max(0, m.index - 120), m.index);
     const required = /@(?:NotNull|NotBlank|NotEmpty)/.test(lineContext);
-    if (type && name) fields.push({ name, type, required });
+    if (type && name) {
+      fields.push({
+        name,
+        type,
+        required,
+        modifiers: modifiers || undefined,
+      });
+    }
   }
   return fields;
 }

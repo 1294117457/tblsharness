@@ -587,8 +587,9 @@ describe('★ v30 类去重 —— 一个类一个框，方法进槽位', () => 
     const node = v.nodes.find((n) => n.id === SVC)!;
 
     // ★ `chat() → insertUserMessage()` 是类内协作
+    // ★★★ v31：**结构化** —— `{ from, to }`
     expect(node.selfRefs).toBeDefined();
-    expect(node.selfRefs!.some((r) => r.includes('chat()') && r.includes('insertUserMessage()'))).toBe(
+    expect(node.selfRefs!.some((r) => r.from === 'chat' && r.to === 'insertUserMessage')).toBe(
       true,
     );
     // ★ 不存在「自己连自己」的边

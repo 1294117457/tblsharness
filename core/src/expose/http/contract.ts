@@ -768,11 +768,11 @@ export interface RelationNode {
    *     画布上就看不到「它们之间有调用」了 ——
    *     自引用边会变成「自己连自己」，视觉上等于消失。
    *
-   *   ★ 所以内核把这类自引用**单独记下来**：
-   *     `['list() → memberCounts()']`
-   *     前端渲染成类框里的一行橙色提示。
+   * ★★★ v31：**结构化** —— `{ from: 'list', to: 'memberCounts' }`
+   *   前端在类框**内部**画「主线 + 折返箭头」，
+   *   从「list」那一行指到「memberCounts」那一行。
    */
-  selfRefs?: string[];
+  selfRefs?: { from: string; to: string }[];
 }
 
 /**
@@ -786,11 +786,29 @@ export interface RelationNode {
  */
 export type RelationTrunk = 'chain' | 'injected' | 'unknown' | 'barrier';
 
+/**
+ * ★★★ v32：**UML 关系类型** —— 六种标准类关系。
+ *
+ * ★ 对照 uml.md 的关系表：
+ *   继承（泛化）→ `extends`      实现 → `implements`
+ *   组合        → `composition`  聚合 → `aggregation`
+ *   关联        → `association`  依赖 → `code`
+ */
+export type RelationEdgeKind =
+  | 'code'
+  | 'table'
+  | 'http'
+  | 'extends'
+  | 'implements'
+  | 'composition'
+  | 'aggregation'
+  | 'association';
+
 /** 一条关联边。 */
 export interface RelationEdge {
   from: string;
   to: string;
-  kind: 'code' | 'table' | 'http';
+  kind: RelationEdgeKind;
   via?: string;
   /** ★ 相对于中心的方向 */
   direction: 'out' | 'in';

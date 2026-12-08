@@ -23,6 +23,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { createCodial } from '../../kernel/codial.js';
+import { moduleDir } from './moduleDir.js';
 
 /** 打印帮助。 */
 function help(): void {
@@ -348,7 +349,23 @@ function findRootOption(args: string[]): string {
  * 这样不管在哪个目录敲命令都能定位到。
  */
 function findWebDir(): string | undefined {
-  const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\//, ''));
+  // ★★★ v32：**用 `moduleDir()`** —— ESM / CJS 都能拿到正确的目录 ★★★
+  //
+  //   ★ 为什么要改：
+  //     ① `import.meta.url` 在 **CJS** 产物里是空的
+  //        （esbuild 把它编成 `import_meta = {}`）——
+  //        `new URL(undefined)` 直接抛 `Invalid URL` ❌
+  //        而 `dist/index.cjs` **恰好**是这个文件所在的产物 ❌❌
+  //
+  //     ② 就算在 ESM 里，`new URL(...).pathname` 在 **Windows** 上
+  //        返回 `/D:/codes/...`（带前导斜杠）——
+  //        靠 `.replace(/^\//, '')` 硬掰。
+  //        ★ 那个 replace 是**手写**的，漏了就会拼出错误路径。
+  //
+  //   ★ `moduleDir()` 两边都对：
+  //     · CJS 走 `__dirname`（原生绝对路径）；
+  //     · ESM 走 `fileURLToPath(import.meta.url)`（跨平台原生路径）。
+  const here = moduleDir();
   let dir = path.resolve(here);
   for (let i = 0; i < 6; i++) {
     const candidate = path.join(dir, 'plugin', 'web');

@@ -99,15 +99,19 @@ describe('v22 支撑层分组 —— 一个类一组，组内列方法', () => {
     const sup = tree.categories.find((c) => c.category === 'support')!;
     const group = sup.groups[0]!;
 
-    expect(group.items.length).toBe(2);
-    expect(group.items[0]!.kind).toBe('method');
-    expect(group.items[0]!.label).toBe('resolve()');
-    expect(group.items[0]!.signature).toBe('resolve(String): Duration');
-    expect(group.items[0]!.returns).toBe('Duration');
+    // ★★★ v32：组内第一项是**类项**
+    expect(group.items.length).toBe(3);
+    expect(group.items[0]!.kind).toBe('unit');
+    expect(group.items[0]!.label).toBe('TimeSpecResolver');
+
+    expect(group.items[1]!.kind).toBe('method');
+    expect(group.items[1]!.label).toBe('resolve()');
+    expect(group.items[1]!.signature).toBe('resolve(String): Duration');
+    expect(group.items[1]!.returns).toBe('Duration');
     // ★ 方法项要指回它所属的单元
-    expect(group.items[0]!.unitId).toBe('backend:java:TimeSpecResolver');
+    expect(group.items[1]!.unitId).toBe('backend:java:TimeSpecResolver');
     // ★ 分类是 support（不是 function —— 否则图标/颜色会错）
-    expect(group.items[0]!.category).toBe('support');
+    expect(group.items[1]!.category).toBe('support');
   });
 
   it('方法项的 id 带 `#` —— 与画布方法节点 id 同构', () => {
@@ -116,7 +120,9 @@ describe('v22 支撑层分组 —— 一个类一组，组内列方法', () => {
 
     const sup = tree.categories.find((c) => c.category === 'support')!;
     // ★ 内核按 id 里有没有 `#` 判断走方法级 BFS 还是类级 BFS
-    expect(sup.groups[0]!.items[0]!.id).toBe('backend:java:TimeSpecResolver#resolve');
+    //   第 0 项是**类项**（不带 `#`），第 1 项才是方法项
+    expect(sup.groups[0]!.items[0]!.id).toBe('backend:java:TimeSpecResolver');
+    expect(sup.groups[0]!.items[1]!.id).toBe('backend:java:TimeSpecResolver#resolve');
   });
 
   it('组副标题显示方法数', () => {
@@ -141,20 +147,26 @@ describe('v22 支撑层分组 —— 一个类一组，组内列方法', () => {
       'AgentModelConfig',
       'AuthCoverageTest',
     ]);
-    // ★ 不列空方法区
-    expect(sup.groups[0]!.items.length).toBe(0);
+    // ★ 不列空方法区 —— 但**类项**还在（v32）
+    expect(sup.groups[0]!.items.length).toBe(1);
+    expect(sup.groups[0]!.items[0]!.kind).toBe('unit');
     // ★ 副标题退回文件路径
     expect(sup.groups[0]!.sub).toContain('.java');
   });
 
-  it('支撑层的方法项是「纯方法」—— 没有独立的单元项', () => {
+  it('★ v32：支撑层组内 = 1 个类项 + 若干方法项', () => {
     // ★ v22 之前支撑层组里是 `kind: 'unit'` 的项（只有类名）；
-    //   现在组本身就是类，组内全是方法项。
+    //   v22 改成「组本身就是类，组内全是方法项」；
+    //   ★ v32 又加回了**类项**（排第一）——
+    //     因为 UML 的类关系（继承 / 组合 / 聚合）
+    //     只有以类为中心时才画得出来。
     const units = [supportUnit('TimeSpecResolver', [{ name: 'resolve' }])];
     const tree = buildProjectTree({ projectId: 'backend', units, entries: [] });
 
     const sup = tree.categories.find((c) => c.category === 'support')!;
-    expect(sup.groups[0]!.items.every((i) => i.kind === 'method')).toBe(true);
+    const items = sup.groups[0]!.items;
+    expect(items[0]!.kind).toBe('unit');
+    expect(items.slice(1).every((i) => i.kind === 'method')).toBe(true);
   });
 
   it('支撑层与功能层互不串扰', () => {

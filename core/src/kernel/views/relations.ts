@@ -1,4 +1,14 @@
-import type { CodeUnit, Entry, FieldSig, Layer, MethodEdge, MethodRef, MethodSig, Role } from '../ir/index.js';
+import type {
+  CodeUnit,
+  Entry,
+  FieldSig,
+  Layer,
+  MethodEdge,
+  MethodRef,
+  MethodSig,
+  Role,
+  UnitDep,
+} from '../ir/index.js';
 import { isCrossCut } from '../ir/index.js';
 import { parseMethodId } from '../ir/methodId.js';
 import type { Link } from '../ir/link.js';
@@ -168,21 +178,71 @@ export interface RelationNode {
    *     画布上就看不到「它们之间有调用」了 ——
    *     自引用边会变成「自己连自己」，视觉上等于消失。
    *
-   *   ★ 所以内核把这类自引用**单独记下来**：
-   *     `['list() → memberCounts()']`
-   *     前端渲染成类框里的一行橙色提示。
+   * ★★★ v31：**改为结构化** —— 前端要画「框内箭头」 ★★★
+   *
+   *   ★ 之前是 `['list() → memberCounts()']`（**字符串**）——
+   *     前端只能把它当一行文字显示，**画不出箭头**：
+   *     字符串里没有「起点方法」和「终点方法」是**哪两个槽位**的信息。
+   *
+   *   ★ 现在是 `{ from: 'list', to: 'memberCounts' }`（**结构化**）——
+   *     前端能把它映射到方法列表的**具体行**，
+   *     从而在类框内画「主线 + 折返箭头」。
    *
    *   ★ 语义：这是「类内部的协作」，不是「跨类的链路」。
    */
-  selfRefs?: string[];
+  selfRefs?: ClassSelfRef[];
 }
+
+/**
+ * ★★★ v31：**类内自引用**（结构化） —— 「谁调了谁」。
+ *
+ * ★ 只有方法名（不带签名、不带 id）——
+ *   因为它要跟类框里的**方法槽位**对得上，
+ *   而槽位上显示的就是方法名。
+ */
+export interface ClassSelfRef {
+  /** 调用方方法名（框内的起点行） */
+  from: string;
+  /** 被调用方方法名（框内的终点行） */
+  to: string;
+}
+
+/**
+ * ★★★ v32：**UML 关系类型** —— 六种标准类关系。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★ 对照 uml.md 的关系表
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   | UML 关系      | kind           | 线型 | 箭头       |
+ *   |---------------|----------------|------|------------|
+ *   | 继承（泛化）  | `extends`      | 实线 | 空心三角   |
+ *   | 实现          | `implements`   | 虚线 | 空心三角   |
+ *   | 组合          | `composition`  | 实线 | 实心菱形   |
+ *   | 聚合          | `aggregation`  | 实线 | 空心菱形   |
+ *   | 关联          | `association`  | 实线 | 普通箭头   |
+ *   | 依赖          | `code`         | 虚线 | 普通箭头   |
+ *
+ * ★ 另有两种**非 UML 类关系**（保留原有语义）：
+ *   · `table` —— 代码单元 ↔ 数据表（数据流，不是类关系）
+ *   · `http`  —— HTTP 调用（跨进程，不是类关系）
+ */
+export type RelationEdgeKind =
+  | 'code'
+  | 'table'
+  | 'http'
+  | 'extends'
+  | 'implements'
+  | 'composition'
+  | 'aggregation'
+  | 'association';
 
 /** 一条关联边。 */
 export interface RelationEdge {
   from: string;
   to: string;
-  /** 边类型 */
-  kind: 'code' | 'table' | 'http';
+  /** 边类型 —— UML 关系（见 `RelationEdgeKind`） */
+  kind: RelationEdgeKind;
   /** 边的依据 */
   via?: string;
   /** ★ 相对于中心的方向 */
@@ -1996,6 +2056,28 @@ export function buildRelations(
     }
   }
 
+  // ══════════════════════════════════════════════════════════
+  // ★★★ v32：**UML 类关系边** —— 继承 / 实现 / 组合 / 聚合 / 关联 ★★★
+  // ══════════════════════════════════════════════════════════
+  //
+  // ★ 为什么要单独加这一段：
+  //   前面 BFS 出来的边是「**链路**」——
+  //   谁调谁、谁读写哪张表、哪个 HTTP 入口。
+  //   它们回答「**这条请求怎么走**」，
+  //   但**不回答**「类与类之间的静态关系是什么」——
+  //   而后者正是 UML 类图要表达的东西。
+  //
+  // ★ 数据来源（**全部现成**，不需要重新扫描）：
+  //   · `refs` 里 `note === '继承'` → 继承 / 实现
+  //   · `deps`（类级依赖）→ 组合 / 聚合 / 关联
+  //   · `unit.implementation` → 实现（更可靠）
+  //
+  // ★ 方向约定（照 uml.md 的表）：
+  //   「指向方（符号左）」= 子类 / 整体 / 使用方
+  //   「被指向方（符号右）」= 父类 / 部分 / 被使用方
+  //   → 所以 `from` = 子类，`to` = 父类。
+  addUmlRelationEdges();
+
   return {
     center,
     nodes: all.sort((a, b) => a.depth - b.depth || byLabel(a, b)),
@@ -2005,6 +2087,196 @@ export function buildRelations(
     entries: entryNodes.sort(byLabel),
     mounts: mounts.length ? mounts : undefined,
   };
+
+  // ══════════════════════════════════════════════════════════
+  // ★★★ v32：**UML 类关系边**的推导
+  // ══════════════════════════════════════════════════════════
+  function addUmlRelationEdges(): void {
+    // ★ 只有**单元节点**才有类关系 —— 表 / 入口不是类。
+    const unitIds = [...nodes.values()]
+      .filter((n) => n.kind === 'unit')
+      .map((n) => n.id);
+    if (unitIds.length < 2) return;
+
+    // ★ 简单名 → 单元 id —— 用来把 `refs` 里的类型名解析成节点。
+    //
+    //   `refs.target` 可能是简单名（`BaseService`）也可能是全限定名
+    //   （`com.x.BaseService`）—— 两种都要能对上。
+    const bySimpleName = new Map<string, string[]>();
+    for (const id of unitIds) {
+      const unit = unitById.get(id);
+      if (!unit) continue;
+      const simple = simpleNameOf(unit.fqn ?? unit.id) ?? unit.symbol;
+      if (!simple) continue;
+      const list = bySimpleName.get(simple) ?? [];
+      list.push(id);
+      bySimpleName.set(simple, list);
+    }
+
+    /** ★ 把 `refs.target`（类型名）解析成画布上的节点 id。 */
+    const resolveTarget = (target: string): string | undefined => {
+      if (!target) return undefined;
+      // ── ① 已经是完整 id ──
+      if (nodes.has(target)) return target;
+      // ── ② 全限定名 → 简单名 ──
+      const simple = simpleNameOf(target) ?? target;
+      const cands = bySimpleName.get(simple);
+      if (!cands || !cands.length) return undefined;
+      // ★ 多个同名（不同包）—— 取**第一个**，
+      //   反正 `implMerge` 已经把接口/实现合并过了。
+      return cands[0];
+    };
+
+    /** ★ 这个单元是不是接口 —— 决定「继承」还是「实现」。 */
+    const isInterfaceUnit = (id: string): boolean =>
+      unitById.get(id)?.kind === 'interface';
+
+    // ══════════════════════════════════════════════════════════
+    // ① **继承 / 实现** —— 来自 `refs` 的 `note === '继承'`
+    // ══════════════════════════════════════════════════════════
+    //
+    //   ★ java.ts 的 `EXTENDS_RE` 把 `extends` 和 `implements`
+    //     **都**记成了 `note: '继承'` ——
+    //     所以要靠「目标是不是接口」来区分：
+    //       目标是接口 → `implements`（实现）
+    //       目标是类   → `extends`（继承）
+    //
+    //   ★ 泛型实参不参与 —— `extends BaseMapper<FooPO>` 里
+    //     `FooPO` 是**泛型参数**不是父类。
+    for (const id of unitIds) {
+      const unit = unitById.get(id);
+      if (!unit) continue;
+      for (const ref of unit.refs ?? []) {
+        if (ref.note !== '继承') continue;
+        if (ref.kind !== 'code') continue;
+        // ★ 剥掉泛型 —— `BaseMapper<FooPO>` → `BaseMapper`
+        const bare = (ref.target ?? '').replace(/<.*$/, '').trim();
+        if (!bare) continue;
+        const targetId = resolveTarget(bare);
+        if (!targetId || targetId === id) continue;
+        // ★ 目标不在画布上 → 画出来就是一条断线，不画。
+        if (!nodes.has(targetId)) continue;
+
+        const kind: RelationEdgeKind = isInterfaceUnit(targetId)
+          ? 'implements'
+          : 'extends';
+        pushUmlEdge(id, targetId, kind, '继承');
+      }
+    }
+
+    // ══════════════════════════════════════════════════════════
+    // ② **实现** —— 来自 `unit.implementation`
+    // ══════════════════════════════════════════════════════════
+    //
+    //   ★ 这是**更可靠**的实现信号 ——
+    //     `implMerge` 已经把接口和实现类合并过了，
+    //     接口单元带着 `implementation` 字段记着实现类。
+    //
+    //   ★ 方向：**实现类 → 接口**（照 uml.md 的约定）。
+    for (const id of unitIds) {
+      const unit = unitById.get(id);
+      if (!unit) continue;
+      const impl = unit.implementation;
+      if (!impl?.unitId) continue;
+      if (impl.unitId === id) continue;
+      // ★ 实现类必须在画布上，接口也要在画布上。
+      if (!nodes.has(impl.unitId)) continue;
+      pushUmlEdge(impl.unitId, id, 'implements', '实现');
+    }
+
+    // ══════════════════════════════════════════════════════════
+    // ③ **组合 / 聚合 / 关联** —— 来自 `deps`（类级依赖）
+    // ══════════════════════════════════════════════════════════
+    //
+    //   ★ 判据（照 uml.md 的语义 + Java 惯例）：
+    //
+    //     · `via === '持有'` → **持有**引用
+    //       · 字段是 `final` → **组合**（部分依附整体生命周期）
+    //       · 其它         → **聚合**（部分是独立对象）
+    //
+    //     · `via === '字段注入' / '构造注入'` → **依赖**（用完即弃）
+    //
+    //     · `via === '参数注入'` → **依赖**（方法级的一次性使用）
+    //
+    //   ★ 为什么「持有」才算聚合/组合：
+    //     UML 里聚合/组合是**结构关系**——
+    //     「这个类的对象里装着另一个类的对象」。
+    //     注入的依赖不是「装着」，是「用」。
+    for (const id of unitIds) {
+      const unit = unitById.get(id);
+      if (!unit) continue;
+      for (const dep of unit.deps ?? []) {
+        const targetId = resolveTarget(dep.typeName);
+        if (!targetId || targetId === id) continue;
+        if (!nodes.has(targetId)) continue;
+
+        if (dep.via === '持有') {
+          // ★ 组合 vs 聚合 —— 看字段是不是 `final`。
+          //
+          //   ★ 判据来自 **dep.final**（抽取时就记下了）——
+          //     不能去查 `unit.fields`：事实层**只给数据载体存字段**，
+          //     Controller / Service 的字段压根不在里面 ❌
+          const kind: RelationEdgeKind = isFinalField(unit, dep)
+            ? 'composition'
+            : 'aggregation';
+          pushUmlEdge(id, targetId, kind, dep.name ?? '持有');
+          continue;
+        }
+        // ★ 注入 / 参数 → 依赖
+        pushUmlEdge(id, targetId, 'code', dep.name ?? dep.via);
+      }
+    }
+  }
+
+  /**
+   * ★ 这个依赖字段是不是 `final` —— 判「组合」还是「聚合」。
+   *
+   *   `private final FooService foo;` → 组合（生命周期依附）
+   *   `private FooService foo;`         → 聚合（可替换）
+   *
+   * ★ 判据优先级：
+   *   ① `dep.final` —— 抽取时就记下了（**最可靠**）
+   *   ② `unit.fields` —— 数据体才有字段，兜底
+   *
+   * ★ 找不到证据 → 保守判**聚合**。
+   */
+  function isFinalField(unit: CodeUnit, dep: UnitDep): boolean {
+    // ① dep 上的标记（抽取时捕获的 `final`）
+    if (dep.final) return true;
+    // ② 数据体的字段（只有它们在事实层里存了字段）
+    if (!dep.name) return false;
+    const field = (unit.fields ?? []).find((f) => f.name === dep.name);
+    if (!field) return false;
+    return /\bfinal\b/.test(field.modifiers ?? '') || /\bfinal\b/.test(field.type ?? '');
+  }
+
+  /**
+   * ★ 加一条 UML 关系边 —— **去重**。
+   *
+   * ★ 为什么要按 `kind` 分开去重：
+   *   同一个「A → B」可能既是继承又是实现（不太可能），
+   *   更常见的是「A 继承 B」和「A 调用 B」同时存在 ——
+   *   它们**语义不同**，必须都画出来。
+   */
+  function pushUmlEdge(
+    from: string,
+    to: string,
+    kind: RelationEdgeKind,
+    via: string,
+  ): void {
+    const key = `${from}->${to}#${kind}`;
+    if (edgeKeys.has(key)) return;
+    edgeKeys.add(key);
+    edges.push({
+      from,
+      to,
+      kind,
+      via,
+      // ★ 相对中心的方向 —— 中心是子类则 'out'，是父类则 'in'。
+      direction:
+        classCenterId === from ? 'out' : classCenterId === to ? 'in' : 'out',
+    });
+  }
 }
 
 // ══════════════════════════════════════════════════════════

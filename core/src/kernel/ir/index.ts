@@ -672,6 +672,19 @@ export interface FieldSig {
   comment?: string;
   /** 归一化后的类型（跨侧比对用） */
   normalizedType?: NormalizedType;
+  /**
+   * ★★★ v32：**字段修饰符** —— Java: `final` / `static` / `transient`。
+   *
+   * ★ 为什么要存它：
+   *   UML 的「组合」vs「聚合」要靠它区分 ——
+   *     `private final FooRepo repo;` → 组合（部分依附整体生命周期）
+   *     `private FooRepo repo;`         → 聚合（可替换的独立对象）
+   *
+   *   ★ 没有它就只能把两者都画成聚合 —— 语义就丢了。
+   *
+   * ★ 其它语言留空 —— 它们没有等价的「final 字段」概念。
+   */
+  modifiers?: string;
 }
 
 /** 参数。 */
@@ -1055,6 +1068,24 @@ export interface UnitDep {
   via: '字段注入' | '构造注入' | '参数注入' | '持有';
   /** 是否是接口类型（Spring 注入的都是接口） */
   interface?: boolean;
+  /**
+   * ★★★ v32：字段是不是 `final` —— 决定「组合」还是「聚合」。
+   * ══════════════════════════════════════════════════════════
+   *
+   * ★ 为什么要记在 dep 上（而不是去查 `unit.fields`）：
+   *   事实层**只给数据载体（PO/VO/DTO）存字段** ——
+   *   Controller / Service 的 `private final XxxService x;`
+   *   在 `unit.fields` 里**根本不存在** ❌
+   *
+   *   而 UML 的组合 / 聚合判定恰恰要看 Controller / Service 的字段 ——
+   *   所以这个信息**必须在抽取 dep 的那一刻**记下来
+   *   （那时候正则正扫着字段声明，`final` 就在眼前）。
+   *
+   * ★ 语义：
+   *   `private final XxxService x;`  → final = true  → **组合**
+   *   `private XxxService x;`        → final = false → **聚合**
+   */
+  final?: boolean;
 }
 
 /**

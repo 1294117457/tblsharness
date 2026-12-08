@@ -1,9 +1,8 @@
 import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { createCodial } from '../../kernel/codial.js';
-import { startServer } from '../http/index.js';
+import { moduleDir } from './moduleDir.js';import { startServer } from '../http/index.js';
 import { globalWorkspaceIndexFile } from '../../kernel/store/paths.js';
 import { readWorkspaceIndex } from '../../kernel/store/workspaceRegistry.js';
 
@@ -84,7 +83,10 @@ export async function detectStaticDir(explicit?: string): Promise<string | undef
   }
 
   // ① 仓库内（开发态：monorepo 里直接跑 core 的 CLI）
-  const here = path.dirname(fileURLToPath(import.meta.url));
+  //
+  // ★ v32：用 `moduleDir()` 而不是 `fileURLToPath(import.meta.url)` ——
+  //   后者在 **CJS** 产物里会炸（`import.meta.url` 是 undefined）。
+  const here = moduleDir();
   const repoRoot = findRepoRoot(here);
   if (repoRoot) {
     const candidates = [

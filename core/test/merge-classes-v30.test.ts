@@ -149,9 +149,9 @@ describe('★ v30 类内关联 —— selfRefs', () => {
     // ★ 自引用被抽出来了
     expect(svc.selfRefs).toBeDefined();
     expect(svc.selfRefs!.length).toBeGreaterThan(0);
-    // ★ 描述形如 `list() → memberCounts()`
+    // ★★★ v31：**结构化** —— `{ from: 'list', to: 'memberCounts' }`
     expect(
-      svc.selfRefs!.some((r) => r.includes('list()') && r.includes('memberCounts()')),
+      svc.selfRefs!.some((r) => r.from === 'list' && r.to === 'memberCounts'),
     ).toBe(true);
   });
 
@@ -165,6 +165,13 @@ describe('★ v30 类内关联 —— selfRefs', () => {
     const v = buildRelations(`${CTRL}#list`, opts)!;
     const mapper = v.nodes.find((n) => n.id === MAPPER)!;
     expect(mapper.selfRefs ?? []).toHaveLength(0);
+  });
+
+  it('★ 没有重复的自引用 —— 同一对方法只记一次', () => {
+    const v = buildRelations(`${CTRL}#list`, opts)!;
+    const svc = v.nodes.find((n) => n.id === SVC)!;
+    const keys = (svc.selfRefs ?? []).map((r) => `${r.from}->${r.to}`);
+    expect(new Set(keys).size).toBe(keys.length);
   });
 });
 

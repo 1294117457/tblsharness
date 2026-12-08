@@ -743,7 +743,22 @@ function groupEntryUnits(
       label: displayName(owner),
       // ★ 组副标题 —— 「6 个方法」/ 文件路径（与功能层、基础层同口径）
       sub: methods.length ? `${methods.length} 个方法` : owner.file,
-      items: methodItems,
+      // ★★★ v32：**类项排第一** —— 它的 id 不带 `#`，
+      //   内核会走**类级** BFS，能画出 UML 的类关系。
+      //   （方法项带 `#`，走方法级。）
+      items: [
+        {
+          id: owner.id,
+          kind: 'unit' as const,
+          label: displayName(owner),
+          sub: '类视图 —— 继承 / 实现 / 组合 / 聚合',
+          layer: owner.role.layer,
+          role: owner.role,
+          category: 'entry' as const,
+          unitId: owner.id,
+        },
+        ...methodItems,
+      ],
       children: [],
       by: 'file',
     });
@@ -874,17 +889,44 @@ function groupByUnit(units: CodeUnit[], category: TreeCategory = 'function'): Tr
       };
     });
 
+    // ── ★★★ v32：**类级项**（UML 类图的入口）★★★
+    //
+    //   ★ 为什么必须有它：
+    //     UML 的**类关系**（继承 / 实现 / 组合 / 聚合）
+    //     描述的是**类与类之间**的静态结构 ——
+    //     它只有以**类**为中心时才画得出来。
+    //
+    //     ★ 之前树里**只有方法项**（`<unitId>#<method>`）——
+    //       用户点任何东西都是「方法级」中心，
+    //       类关系边**永远画不出来** ❌
+    //
+    //   ★ 这个项的 id 就是 `unitId`（**不带 `#`**）——
+    //     内核按 id 里有没有 `#` 判断走哪套 BFS，
+    //     不带 → 类级 ✅
+    const classItem: TreeItem = {
+      id: u.id,
+      kind: 'unit' as const,
+      label: displayName(u),
+      // ★ 副标题 —— 明确告诉用户点它会看到什么
+      sub: '类视图 —— 继承 / 实现 / 组合 / 聚合',
+      layer: u.role.layer,
+      role: u.role,
+      category,
+      unitId: u.id,
+    };
+
     groups.push({
       id: `unit:${u.id}`,
       label: displayName(u),
       // ★ 组副标题 —— 「6 个方法」/ 文件路径
       sub: methods.length ? `${methods.length} 个方法` : u.file,
-      items: methodItems,
+      // ★★★ v32：**类项排第一** —— 它是这一组的「本体」，
+      //   方法是它的细节。UML 类图就是从类出发的。
+      items: [classItem, ...methodItems],
       children: [],
       by: 'unit',
     });
   }
-
   // ★ 按类名排序 —— 顺序稳定才好找
   groups.sort((a, b) => a.label.localeCompare(b.label));
 

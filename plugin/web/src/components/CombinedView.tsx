@@ -590,6 +590,9 @@ function ItemRow({
       className={`cb-item ${selected ? 'selected' : ''} ${revealed ? 'revealed' : ''} cat-${
         item.category
       } ${item.kind === 'method' ? 'cb-item-method' : ''} ${
+        // ★★★ v32：**类项** —— 一个类一个框（UML 的本体）
+        item.kind === 'unit' ? 'cb-item-class' : ''
+      } ${
         // ★★★ v26：辅助方法 —— 淡显，和核心方法区分开
         item.helper ? 'cb-item-helper' : ''
       }`}
@@ -607,6 +610,8 @@ function ItemRow({
     >
       <span className="cb-item-label">{item.label}</span>
       {item.kind === 'table' && <span className="cb-item-tag">表</span>}
+      {/* ★★★ v32：**类项标记** —— 告诉用户「点它看类级视图」。 */}
+      {item.kind === 'unit' && <span className="cb-item-tag cb-item-tag-class">类</span>}
       {item.mapsToTable && <span className="cb-item-tag">→ {item.mapsToTable}</span>}
       {/* ★★★ 入口项 —— 显示承载它的方法名。
           ★ 一个 Controller 里有多个接口方法，光看路由串不知道是哪个方法。 */}

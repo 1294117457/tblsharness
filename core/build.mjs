@@ -1,6 +1,8 @@
 import * as esbuild from 'esbuild';
 import { readFileSync, existsSync, rmSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { resolve } from 'node:path';
 
 /**
  * 构建 codial-core：
@@ -36,7 +38,7 @@ const shared = {
   minify: production,
   logLevel: watch ? 'warning' : 'info',
   // CJS 依赖（fast-glob 等）保持外部引用，避免 bundle 到 ESM 里出现
-  // "Dynamic require is not supported"。
+    // "Dynamic require is not supported"。
   external: [
     'vscode',
     'web-tree-sitter',
@@ -58,13 +60,93 @@ const shared = {
   ],
 };
 
+/**
+ * ★★★ v32：**模块目录** —— 构建期按格式**换整个模块** ★★★
+ * ══════════════════════════════════════════════════════════════
+ *
+ * ★ 为什么要这么做
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   `import.meta.url` 在 **CJS 产物**里是空的
+ *   （esbuild 编成 `import_meta = {}`）——
+ *   `fileURLToPath(undefined)` 抛错，
+ *   `new URL(undefined)` 更直接抛 `Invalid URL` ❌
+ *   实测：`dist/index.cjs` 跑 `codial dev` 直接崩。
+ *
+ * ★ 为什么不用 esbuild 的 `define`
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   `define` 只接受**标识符或字面量** ——
+ *   塞不了 `dirname(fileURLToPath(import.meta.url))` 这种表达式 ❌
+ *
+ *   ★ 而且就算塞得进去，**运行时**再判断
+ *     `typeof import.meta !== 'undefined'` 也没用 ——
+ *     esbuild 依然会把 `import.meta` 编进 CJS 产物（照样报警告）。
+ *
+ * ★ 所以用 **esbuild 插件** ——
+ *   拦截 `./moduleDir.js` 这个 import，
+ *   按产物格式替换成不同实现：
+ *     · CJS → `moduleDir.cjs.ts`（用 `__dirname`，CJS 原生就有）
+ *     · ESM → `moduleDir.esm.ts`（用 `import.meta.url`）
+ *
+ * ★ 副作用：CJS 产物里**完全不出现 `import.meta`** → 警告消失 ✅
+ */
+
+/** ESM 版的模块目录模块（相对 core 根）。 */
+const ESM_MODULE_DIR_IMPL = './src/expose/cli/moduleDir.esm.ts';
+
+/** CJS 版的模块目录模块（相对 core 根）。 */
+const CJS_MODULE_DIR_IMPL = './src/expose/cli/moduleDir.cjs.ts';
+
+/**
+ * ★ 拦截 `moduleDir` 的 import，按格式换实现。
+ * @param impl 替换成的模块（相对 core 根）
+ */
+function moduleDirPlugin(impl) {
+  // ★ esbuild 的 `file` 命名空间要求**绝对路径**
+  const absImpl = resolve(impl);
+  return {
+    name: 'codial-module-dir',
+    setup(build) {
+      build.onResolve({ filter: /(^|\/)moduleDir\.js$/ }, () => ({
+        path: absImpl,
+        namespace: 'file',
+      }));
+    },
+  };
+}
+
 const builds = [
   // ① 进程内库
-  { ...shared, entryPoints: ['src/index.ts'], format: 'esm', outfile: 'dist/index.js' },
-  { ...shared, entryPoints: ['src/index.ts'], format: 'cjs', outfile: 'dist/index.cjs' },
+  {
+    ...shared,
+    entryPoints: ['src/index.ts'],
+    format: 'esm',
+    outfile: 'dist/index.js',
+    plugins: [moduleDirPlugin(ESM_MODULE_DIR_IMPL)],
+  },
+  {
+    ...shared,
+    entryPoints: ['src/index.ts'],
+    format: 'cjs',
+    outfile: 'dist/index.cjs',
+    plugins: [moduleDirPlugin(CJS_MODULE_DIR_IMPL)],
+  },
   // ② HTTP —— 服务端（Node）
-  { ...shared, entryPoints: ['src/expose/http/index.ts'], format: 'esm', outfile: 'dist/http/index.js' },
-  { ...shared, entryPoints: ['src/expose/http/daemon.ts'], format: 'esm', outfile: 'dist/http/daemon.js' },
+  {
+    ...shared,
+    entryPoints: ['src/expose/http/index.ts'],
+    format: 'esm',
+    outfile: 'dist/http/index.js',
+    plugins: [moduleDirPlugin(ESM_MODULE_DIR_IMPL)],
+  },
+  {
+    ...shared,
+    entryPoints: ['src/expose/http/daemon.ts'],
+    format: 'esm',
+    outfile: 'dist/http/daemon.js',
+    plugins: [moduleDirPlugin(ESM_MODULE_DIR_IMPL)],
+  },
   // ② HTTP —— 客户端 SDK（★ browser 平台：禁止 Node 内建模块）
   {
     ...shared,
@@ -73,6 +155,7 @@ const builds = [
     outfile: 'dist/http/client.js',
     platform: 'browser',
     target: ['es2022', 'chrome100', 'firefox100', 'safari15'],
+    plugins: [moduleDirPlugin(ESM_MODULE_DIR_IMPL)],
   },
   // ② HTTP —— 协议契约（只有类型，零运行时）
   {
@@ -82,9 +165,16 @@ const builds = [
     outfile: 'dist/http/contract.js',
     platform: 'browser',
     target: ['es2022', 'chrome100', 'firefox100', 'safari15'],
+    plugins: [moduleDirPlugin(ESM_MODULE_DIR_IMPL)],
   },
   // ③ MCP
-  { ...shared, entryPoints: ['src/expose/mcp/index.ts'], format: 'esm', outfile: 'dist/mcp/index.js' },
+  {
+    ...shared,
+    entryPoints: ['src/expose/mcp/index.ts'],
+    format: 'esm',
+    outfile: 'dist/mcp/index.js',
+    plugins: [moduleDirPlugin(ESM_MODULE_DIR_IMPL)],
+  },
   // CLI
   {
     ...shared,
@@ -92,6 +182,7 @@ const builds = [
     format: 'esm',
     outfile: 'dist/cli/index.js',
     banner: { js: '#!/usr/bin/env node' },
+    plugins: [moduleDirPlugin(ESM_MODULE_DIR_IMPL)],
   },
 ];
 
@@ -136,7 +227,15 @@ if (watch) {
  *   这里从**脚本自身位置**往上找。
  */
 function resolveTscBin() {
-  const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\//, ''));
+  // ★★★ v32：**用 `fileURLToPath`** —— 不要用 `.pathname` ★★★
+  //
+  //   ★ 为什么：
+  //     `new URL(import.meta.url).pathname` 在 **Windows** 上返回
+  //     `/D:/codes/...`（带前导斜杠）——
+  //     靠 `.replace(/^\//, '')` 硬掰。
+  //     ★ 那个 replace 是**手写**的，漏了就会拼出错误路径。
+  //     `fileURLToPath` 直接给**原生路径**，不用手动修。
+  const here = path.dirname(fileURLToPath(import.meta.url));
   const candidates = [
     path.join(here, 'node_modules', 'typescript', 'bin', 'tsc'),
     path.join(here, '..', 'node_modules', 'typescript', 'bin', 'tsc'),

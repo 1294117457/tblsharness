@@ -202,9 +202,8 @@ describe('★ v23 方向纯净 —— 上游链不会「往回走」', () => {
     expect(onChainSiblings(svc)).toContain('memberCounts');
 
     // ★ 类内自引用记到 `selfRefs`（不画成「自己连自己」的边）
-    expect(svc.selfRefs!.some((r) => r.includes('list()') && r.includes('memberCounts()'))).toBe(
-      true,
-    );
+    // ★★★ v31：**结构化** —— `{ from, to }`
+    expect(svc.selfRefs!.some((r) => r.from === 'list' && r.to === 'memberCounts')).toBe(true);
 
     // ★ 但链路**没断** —— `PoolMemberMapper#selectMemberCounts` 照样在，
     //   而且边 `SVC → MEMBER_MAPPER` 上带着方法信息

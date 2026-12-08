@@ -113,7 +113,7 @@ describe('v19 快照 —— 三个链路层同构', () => {
     expect(out).toContain('入口');
   });
 
-  it('★★★ 入口 / 功能 / 基础 三层的项**全是方法**', () => {
+  it('★★★ v32：入口 / 功能 / 基础 三层的项 = **1 个类项 + 若干方法项**', () => {
     const tree = buildProjectTree({
       projectId: 'backend',
       units: [controller, service, mapper],
@@ -123,8 +123,18 @@ describe('v19 快照 —— 三个链路层同构', () => {
     for (const cat of tree.categories) {
       if (!['entry', 'function', 'foundation'].includes(cat.category)) continue;
       for (const g of cat.groups) {
+        // ★★★ v32：每组**第一项**是类项（UML 的本体），
+        //   后面才是方法项。
+        expect(g.items.length, `分类 ${cat.category} 的组 ${g.label} 是空的`).toBeGreaterThan(0);
         expect(
-          g.items.every((i) => i.kind === 'method'),
+          g.items[0]!.kind,
+          `分类 ${cat.category} 的组 ${g.label} 第一项不是类项`,
+        ).toBe('unit');
+        // ★ 类项的 id **不带 `#`** —— 内核据此走类级 BFS
+        expect(g.items[0]!.id.includes('#')).toBe(false);
+        // ★ 其余都是方法项
+        expect(
+          g.items.slice(1).every((i) => i.kind === 'method'),
           `分类 ${cat.category} 的组 ${g.label} 里有非方法项`,
         ).toBe(true);
       }
@@ -142,7 +152,7 @@ describe('v19 快照 —— 三个链路层同构', () => {
       const cat = tree.categories.find((c) => c.category === category)!;
       return cat.groups.map((g) => ({
         label: g.label,
-        // ★ 组内全是方法
+        // ★★★ v32：组内 = 1 个类项 + 方法项
         methods: g.items.map((i) => i.label),
         // ★ 组副标题口径一致：「N 个方法」
         sub: g.sub,
@@ -152,21 +162,22 @@ describe('v19 快照 —— 三个链路层同构', () => {
     expect(shapeOf('entry')).toEqual([
       {
         label: 'PoolController',
-        methods: ['list()', 'create()', 'helper()'],
+        // ★ 第一项是类项（label = 类名，不带 `()`）
+        methods: ['PoolController', 'list()', 'create()', 'helper()'],
         sub: '3 个方法',
       },
     ]);
     expect(shapeOf('function')).toEqual([
       {
         label: 'PoolService',
-        methods: ['list()', 'create()'],
+        methods: ['PoolService', 'list()', 'create()'],
         sub: '2 个方法',
       },
     ]);
     expect(shapeOf('foundation')).toEqual([
       {
         label: 'StockPoolMapper',
-        methods: ['selectPage()'],
+        methods: ['StockPoolMapper', 'selectPage()'],
         sub: '1 个方法',
       },
     ]);

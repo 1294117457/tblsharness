@@ -1,5 +1,5 @@
 import type { MethodRef } from '../../ir/index.js';
-import type { RelationEdge, RelationMount, RelationNode } from '../relations.js';
+import type { ClassSelfRef, RelationEdge, RelationMount, RelationNode } from '../relations.js';
 
 /**
  * ════════════════════════════════════════════════════════════
@@ -53,8 +53,12 @@ import type { RelationEdge, RelationMount, RelationNode } from '../relations.js'
  *   **自己连自己**，视觉上等于消失 ❌
  *
  *   ★ 解法：内核把这类**自引用**单独记在节点的 `selfRefs` 上：
- *     `['list() → memberCounts()']`
- *     前端渲染成类框里的一行橙色提示。
+ *     `[{ from: 'list', to: 'memberCounts' }]`
+ *
+ * ★★★ v31：**结构化** —— 前端在类框**内部**画「主线 + 折返箭头」，
+ *   直接从「list」那一行指到「memberCounts」那一行。
+ *   （之前是字符串 `['list() → memberCounts()']`，
+ *     只能当文字显示，画不出指向哪个槽位。）
  *
  *   ★ 语义：这是「类内部的协作」，不是「跨类的链路」。
  */
@@ -142,6 +146,14 @@ export function mergeClasses(args: {
     // ── 只有一个方法 —— **也合成类框**（统一语义）──
     if (list.length === 1) {
       const only = list[0]!;
+      // ★★★ v31：防御 —— 同名方法不重复进 `siblings`
+      //
+      //   单方法类的 `only.siblings` 来自 `siblingsOf`，
+      //   正常情况下已排除自己 —— 但那是「按 ref 名」排除的。
+      //   万一 ref 缺失（`method` 为 undefined），这里再兜一道，
+      //   保证「中心方法名」永远不会在 `siblings` 里再出现一次。
+      const onlyName = only.method?.name;
+      const onlySiblings = only.siblings?.filter((s) => s.name !== onlyName);
       out.set(classId, {
         ...only,
         id: classId,
@@ -149,7 +161,7 @@ export function mergeClasses(args: {
         // ★ 中心方法保持 active
         method: only.method ? { ...only.method, active: true } : undefined,
         // ★ 同文件其它方法保留（它们在类框里灰显）
-        siblings: only.siblings,
+        siblings: onlySiblings && onlySiblings.length ? onlySiblings : undefined,
       });
       methodToClass.set(only.id, classId);
       continue;
@@ -177,6 +189,32 @@ export function mergeClasses(args: {
     //   · 各方法自带的 siblings（同文件其它方法）→ 追加，去重
     const siblings: MethodRef[] = [];
     const seenMethodNames = new Set<string>();
+
+    // ★★★ v31：**中心方法名预占位** —— 修「同一个方法显示两遍」
+    //
+    //   ★ 问题（真实案例 · KlineService#list）：
+    //
+    //     链路上有 4 个**同类**方法节点：
+    //       list / loadRatioMap / applyQfq / queryStockName
+    //     （`list` 内部裸调用了那三个私有方法 →
+    //       方法级边把它们拉进路径，`classIdOf` 全部映射到同一个类）
+    //
+    //     `siblingsOf` 排除的是「**自己那个** ref」——
+    //       `loadRatioMap` 节点的 siblings 里**含 `list`**。
+    //
+    //     ★ 于是三段拼接时，`list` 会从**别的节点的 siblings** 里漏进来，
+    //       最终 `method.list`（active）+ `siblings.list` → 画布上显示两遍。
+    //
+    //   ★ 解法：把**中心方法名**预先塞进去重集合 ——
+    //     中心方法永远只出现在 `method` 槽位上，
+    //     任何同名 sibling 都不该再进 `siblings`。
+    //
+    //   ★ 为什么不能只在最后过滤：
+    //     `seenMethodNames` 是**累积**的 ——
+    //     中心方法名若不预占位，`siblings` 里先出现的同名项
+    //     会占掉位置，后面的真正「链路上方法」反而被挤掉。
+    const primaryName = primary.method?.name;
+    if (primaryName) seenMethodNames.add(primaryName);
 
     for (const m of sorted.slice(1)) {
       if (!m.method) continue;
@@ -244,7 +282,7 @@ export function mergeClasses(args: {
   const outEdges: RelationEdge[] = [];
   const edgeKeys = new Set<string>();
   /** 类 id → 自引用描述列表 */
-  const selfRefs = new Map<string, string[]>();
+  const selfRefs = new Map<string, ClassSelfRef[]>();
 
   for (const e of edges) {
     const rawFrom = e.from;
@@ -258,10 +296,12 @@ export function mergeClasses(args: {
     // ── 自引用 ──
     if (from === to) {
       // ★ 类内自引用 —— 单独记下来，不画成边
-      const desc = selfRefDesc(e, rawFrom, rawTo);
-      if (desc) {
+      // ★★★ v31：**结构化** —— 记「谁调了谁」，前端才能画框内箭头
+      const ref = selfRefOf(e, rawFrom, rawTo);
+      if (ref) {
         const arr = selfRefs.get(from) ?? [];
-        if (!arr.includes(desc)) arr.push(desc);
+        // ★ 去重 —— 同一对方法可能有多条边（不同 confidence）
+        if (!arr.some((r) => r.from === ref.from && r.to === ref.to)) arr.push(ref);
         selfRefs.set(from, arr);
       }
       continue;
@@ -326,19 +366,34 @@ export function mergeClasses(args: {
 }
 
 /**
- * ★ 自引用的描述 —— `list() → memberCounts()`。
+ * ★ 自引用（结构化） —— 「谁调了谁」。
  *
  * ★ 优先用边上的 `method` 信息；
  *   没有就从 id 里拆方法名。
+ *
+ * ★★★ v31：返回 `{ from, to }`（结构化）——
+ *   前端要把它映射到类框里**具体的方法行**，
+ *   才能在框内画「主线 + 折返箭头」。
+ *   返回字符串的话前端只知道「有个调用」，画不出指向谁。
  */
-function selfRefDesc(e: RelationEdge, rawFrom: string, rawTo: string): string | undefined {
+function selfRefOf(e: RelationEdge, rawFrom: string, rawTo: string): ClassSelfRef | undefined {
   if (e.method?.from && e.method?.to) {
-    return `${e.method.from}() → ${e.method.to}()`;
+    return { from: e.method.from, to: e.method.to };
   }
   const fromName = methodNameOf(rawFrom);
   const toName = methodNameOf(rawTo);
   if (!fromName || !toName) return undefined;
-  return `${fromName}() → ${toName}()`;
+  return { from: fromName, to: toName };
+}
+
+/**
+ * ★ 自引用的文字描述 —— `list() → memberCounts()`。
+ *
+ * ★★★ v31：**仅用于调试 / 日志**——
+ *   渲染已经改成画箭头了，不再需要这个字符串。
+ */
+export function selfRefDesc(ref: ClassSelfRef): string {
+  return `${ref.from}() → ${ref.to}()`;
 }
 
 /** 方法 id → 方法名（`X#list` → `list`）。 */

@@ -233,6 +233,29 @@ export function buildMethodView(options: BuildMethodViewOptions): RelationView |
     routeOf.set(key, arr);
   }
 
+  // ★★★ v31：**同类链路上方法名索引** —— 「这个类在链路上出现过哪些方法」
+  //
+  //   ★ 用途：`siblingsOf` 排除「同类的链路上方法」——
+  //     它们已经由 `onChain` 槽位承载了，
+  //     再作为「同文件其它方法」灰显一遍就是重复。
+  //
+  //   ★ 真实案例（KlineService#list）：
+  //     `list` 内部裸调用 `loadRatioMap` / `applyQfq` / `queryStockName`
+  //     → 这三个方法也在链路上 → 它们各自成为方法节点。
+  //     而 `loadRatioMap` 节点的 siblings 里含 `list`
+  //     （`siblingsOf` 只排除「自己那个 ref」）——
+  //     合并成类框时 `list` 会漏进 `siblings` → 显示两遍。
+  const chainNamesOf = new Map<string, Set<string>>();
+  for (const mid of path.methodIds) {
+    const unitId = path.unitOf.get(mid);
+    if (!unitId) continue;
+    const name = parseMethodId(mid)?.name;
+    if (!name) continue;
+    const set = chainNamesOf.get(unitId) ?? new Set<string>();
+    set.add(name);
+    chainNamesOf.set(unitId, set);
+  }
+
   for (const mid of sortedMethodIds) {
     const unitId = path.unitOf.get(mid);
     if (!unitId) continue;
@@ -299,7 +322,20 @@ export function buildMethodView(options: BuildMethodViewOptions): RelationView |
       //
       //   ★★★ v26：传入 `helperKindOf` —— 辅助方法标上 `helper: true`，
       //     UI 据此区分显示效果（淡显 / 折叠到「内部方法」）。
-      siblings: siblingsOf(unit, ref, helperKindOf),
+      //
+      //   ★★★ v31：传入 `chainNamesOf` —— 排除**同类的链路上方法**。
+      //
+      //   ★ 为什么（真实案例 · KlineService#list）：
+      //     `list` 内部裸调用了 `loadRatioMap` / `applyQfq` / `queryStockName`
+      //     → 这三个方法**也在链路上** → 它们各自成为方法节点。
+      //     而 `loadRatioMap` 节点的 siblings 里**含 `list`**
+      //     （`siblingsOf` 只排除「自己那个 ref」）——
+      //     合并成类框时 `list` 会从别的节点的 siblings 里漏进来，
+      //     于是 `method.list` + `siblings.list` → 显示两遍。
+      //
+      //   ★ 解法：同类的**链路上方法**不作为「同文件其它方法」灰显 ——
+      //     它们已经由 `onChain` 槽位承载了。
+      siblings: siblingsOf(unit, ref, helperKindOf, chainNamesOf.get(unitId)),
       // ★ v16.2：屏障节点标成 'injected' 之外的第三态 ——
       //   'chain'    = 链路的业务环节
       //   'barrier'  = 共享横切设施（环境，不是环节）
@@ -890,12 +926,30 @@ function siblingsOf(
   unit: CodeUnit,
   ref: MethodRef | undefined,
   helperKindOf?: (unitId: string, methodName: string) => 'core' | 'helper',
+  /**
+   * ★★★ v31：**同类的链路上方法名** —— 排除用。
+   *
+   * ★ 为什么需要（真实案例 · KlineService#list）：
+   *   `list` 内部裸调用了 `loadRatioMap` / `applyQfq` / `queryStockName`
+   *   → 这三个方法**也在链路上** → 各自成为一个方法节点。
+   *   而 `loadRatioMap` 节点的 siblings 里**含 `list`**
+   *   （`siblingsOf` 只排除「自己那个 ref」）——
+   *   合并成类框时 `list` 会从别的节点的 siblings 里漏进来，
+   *   最终 `method.list`（active）+ `siblings.list` → **同一个方法显示两遍**。
+   *
+   * ★ 解法：同类的**链路上方法**不作为「同文件其它方法」灰显 ——
+   *   它们已经由 `onChain` 槽位承载了，灰显一遍就是重复。
+   */
+  chainNames?: Set<string>,
 ): MethodRef[] | undefined {
   const methods = unit.methods ?? [];
   if (methods.length <= 1) return undefined;
   const out: MethodRef[] = [];
   methods.forEach((m, i) => {
+    // ★ 排除自己那个 ref
     if (m.name === ref?.name) return;
+    // ★★★ v31：排除**同类的链路上方法** —— 它们由 onChain 槽位承载
+    if (chainNames?.has(m.name)) return;
     const arity = m.params?.length ?? 0;
     const isHelper = helperKindOf?.(unit.id, m.name) === 'helper';
     out.push({

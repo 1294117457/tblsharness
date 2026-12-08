@@ -64,6 +64,105 @@ function paramsOf(signature?: string): string | undefined {
 }
 
 /**
+ * ★★★ v31：**类框里的方法列表** —— 「同一个方法只显示一遍」。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ★ 问题（真实案例 · KlineService#list）
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   画布上的类框里，`list` 出现了**两次**：
+ *
+ *     ┌────────────────────────────┐
+ *     │ KlineService                │
+ *     │ ● list()      ← method 槽位 │
+ *     │   ...                       │
+ *     │   list()      ← ❌ 又来了    │
+ *     └────────────────────────────┘
+ *
+ *   ★ 根因（内核侧）：
+ *     `list` 内部裸调用了 `loadRatioMap` / `applyQfq` / `queryStockName`
+ *     → 这三个方法**也在链路上** → 各自成为一个方法节点；
+ *     合并成类框时，`list` 从**别的节点的 siblings** 里漏了进来。
+ *
+ *   ★ 这里做**前端兜底**：
+ *     内核已修（`mergeClasses.ts` 预占位中心方法名、
+ *     `methodView.ts` 排除同类链路上方法），
+ *     但前端**不依赖内核版本** ——
+ *     老 facts / 老内核产出的数据也能正确显示。
+ *
+ * ★ 参数
+ *   · `showHelper` —— 辅助方法开关（关掉 = 辅助方法完全不出现）
+ */
+export function methodsOf(
+  n: RelationNode,
+  showHelper = true,
+): {
+  id: string;
+  name: string;
+  active: boolean;
+  signature?: string;
+  params?: string;
+  order?: number;
+  helper?: boolean;
+  onChain?: boolean;
+  selfRefTarget?: boolean;
+}[] {
+  // ★★★ v31：**被框内箭头指向的方法名** ——
+  //   `selfRefs` 记的是「谁调了谁」（`{from, to}`），
+  //   这里把**终点**（`to`）收集起来，给对应的方法行打标记。
+  const selfRefTargets = new Set<string>((n.selfRefs ?? []).map((r) => r.to));
+
+  const active = n.method
+    ? [
+        {
+          id: n.method.id,
+          name: n.method.name,
+          active: true,
+          signature: n.method.signature,
+          // ★★★ v12：参数摘要内联显示
+          params: paramsOf(n.method.signature),
+          // ★ v8：源文件里的位置 —— 高亮方法放回原位
+          order: n.method.order,
+          // ★★★ v26：辅助方法标记
+          helper: n.method.helper,
+          // ★★★ v31：中心方法自己被指向（自调用）时也标记
+          selfRefTarget: selfRefTargets.has(n.method.name),
+        },
+      ]
+    : [];
+
+  const siblings = (n.siblings ?? [])
+    // ★★★ v31：**同名去重** —— 同一个方法不显示两遍
+    //
+    //   ★ 中心方法已经在 `method` 槽位里了，
+    //     siblings 里再出现同名方法就是重复 ❌
+    .filter((s) => s.name !== n.method?.name)
+    // ★★★ v29：辅助方法开关 —— 关掉 = 辅助方法完全不出现
+    .filter((s) => showHelper || !s.helper)
+    .map((s) => ({
+      id: s.id,
+      name: s.name,
+      active: false,
+      signature: s.signature,
+      // ★★★ v12：参数摘要内联显示
+      params: paramsOf(s.signature),
+      // ★ v8：源文件里的位置
+      order: s.order,
+      // ★★★ v26：辅助方法标记 —— UI 据此淡显
+      helper: s.helper,
+      // ★★★ v30：**链路上出现过的方法** —— 次级高亮
+      //
+      //   ★ 内核合并类框时打的标记 ——
+      //     合并前它是「方法节点」，合并后是「类框里的一个槽位」。
+      onChain: s.onChain,
+      // ★★★ v31：**被框内箭头指向** —— 「中心方法直接调了它」
+      selfRefTarget: selfRefTargets.has(s.name),
+    }));
+
+  return [...active, ...siblings];
+}
+
+/**
  * ★★★ 关联面板 —— 「选中任意一个点，看它连着什么」。
  *
  * ══════════════════════════════════════════════════════════════
@@ -124,6 +223,37 @@ const DENSITY_OPTIONS: { value: RelationDensity; label: string; hint: string }[]
     value: 'full',
     label: '完整',
     hint: '完整 —— 再加上支撑层和全部挂载线，能看到完整的影响面',
+  },
+];
+
+/**
+ * ★★★ v32：**节点形态** —— 方法级 / 类级。
+ * ══════════════════════════════════════════════════════════════
+ *
+ * ★ 为什么要有这一轴
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   UML 的**类关系**（继承 / 实现 / 组合 / 聚合）
+ *   描述的是**类与类之间**的静态结构 ——
+ *   它只在「一个框 = 一个类」时才有意义。
+ *
+ *   · 方法级：一个框 = 一个方法
+ *     → 「这个方法继承自谁」根本无从表达 ❌
+ *   · 类级：一个框 = 一个类
+ *     → 「子类 → 父类」「整体 → 部分」直接就是连线 ✅
+ *
+ * ★ 所以想看 UML 类图，必须切到「类级」。
+ */
+const NODE_KIND_OPTIONS: { value: 'method' | 'class'; label: string; hint: string }[] = [
+  {
+    value: 'method',
+    label: '方法',
+    hint: '方法级 —— 一个方法一个框，看调用链路和数据流',
+  },
+  {
+    value: 'class',
+    label: '类',
+    hint: '类级 —— 一个类一个框，能画出 UML 的继承 / 实现 / 组合 / 聚合',
   },
 ];
 
@@ -255,6 +385,22 @@ export function RelationPanel({
     helper: true,
     fields: true,
   });
+  /**
+   * ★★★ v32：**节点形态** —— 方法级 还是 类级。
+   * ══════════════════════════════════════════════════════════════
+   *
+   * ★ 为什么必须有这个开关：
+   *   UML 的**类关系**（继承 / 实现 / 组合 / 聚合）只在**类级**视图里
+   *   才有意义 ——
+   *     · 方法级视图：每个框是一个**方法**，
+   *       「这个方法继承自谁」根本无从表达 ❌
+   *     · 类级视图：每个框是一个**类**，
+   *       「子类 → 父类」「整体 → 部分」直接就是连线 ✅
+   *
+   * ★ 默认值：`method` —— 保持既有行为不变。
+   *   用户想看 UML 类图时切到 `class`。
+   */
+  const [nodeKind, setNodeKind] = useState<'method' | 'class'>('method');
   // ★★★ v12：原 `highlighted` 状态已移除 ——
   //   高亮信息条被删掉后，面板层不再需要知道「谁被高亮了」。
   //   画布内部自己维护高亮状态。
@@ -270,7 +416,9 @@ export function RelationPanel({
     setError(null);
     api
       .relations(centerId, density, false, undefined, {
-        nodeKind: 'method',
+        // ★★★ v32：节点形态跟着用户选择走 ——
+        //   `class` 才能画 UML 的继承 / 组合 / 聚合。
+        nodeKind,
         data: toggles.data,
         support: toggles.support,
         methodEdges: false,
@@ -295,7 +443,7 @@ export function RelationPanel({
     return () => {
       cancelled = true;
     };
-  }, [centerId, density, toggles.data, toggles.support]);
+  }, [centerId, density, toggles.data, toggles.support, nodeKind]);
 
   // ── 画布数据 ──
   const canvasData = useMemo(() => {
@@ -382,44 +530,7 @@ export function RelationPanel({
         //
         //   · active   —— 链路上那个方法（高亮）
         //   · siblings —— 同文件其它方法（灰显占位）
-        methods: [
-          ...(n.method
-            ? [
-                {
-                  id: n.method.id,
-                  name: n.method.name,
-                  active: true,
-                  signature: n.method.signature,
-                  // ★★★ v12：参数摘要内联显示
-                  params: paramsOf(n.method.signature),
-                  // ★ v8：源文件里的位置 —— 高亮方法放回原位
-                  order: n.method.order,
-                  // ★★★ v26：辅助方法标记
-                  helper: n.method.helper,
-                },
-              ]
-            : []),
-          ...(n.siblings ?? [])
-            // ★★★ v29：辅助方法开关 —— 关掉 = 辅助方法完全不出现
-            .filter((s) => toggles.helper || !s.helper)
-            .map((s) => ({
-            id: s.id,
-            name: s.name,
-            active: false,
-            signature: s.signature,
-            // ★★★ v12：参数摘要内联显示
-            params: paramsOf(s.signature),
-            // ★ v8：源文件里的位置
-            order: s.order,
-            // ★★★ v26：辅助方法标记 —— UI 据此淡显
-            helper: s.helper,
-            // ★★★ v30：**链路上出现过的方法** —— 次级高亮
-            //
-            //   ★ 内核合并类框时打的标记 ——
-            //     合并前它是「方法节点」，合并后是「类框里的一个槽位」。
-            onChain: s.onChain,
-          })),
-        ],
+        methods: methodsOf(n, toggles.helper),
         // ★★★ v21：**字段** —— 数据体框里显示的字段 ★★★
         //
         //   ★ 只有数据体单元有字段 —— 其它层为 undefined。
@@ -434,12 +545,13 @@ export function RelationPanel({
               comment: f.comment,
             }))
           : undefined,
-        // ★★★ v30：**类内关联** —— 类框底部那几行 ★★★
+        // ★★★ v31：**类内关联** —— 结构化，前端画框内箭头 ★★★
         //
         //   ★ 内核合并成类框后，
         //     `PoolService#list → PoolService#memberCounts` 这条边
         //     聚合后变成「自己连自己」——
         //     所以内核把它抽出来记在这里。
+        //   ★ 结构化（`{from, to}`）才能画箭头指向具体方法行。
         selfRefs: n.selfRefs,
       })),
       edges: view.edges
@@ -462,12 +574,18 @@ export function RelationPanel({
         //   （`selectPage` / `selectCount`），
         //   按 (from,to) 去重会把它们合并掉，只剩一个。
         //   所以方法级的去重键要带上方法名。
+        //
+        // ★★★ v32：**去重键要带上 `kind`** ★★★
+        //   UML 关系边和链路边**语义完全不同** ——
+        //     `A extends B`（继承）vs `A calls B`（调用）
+        //   两者都是 `A->B`，按 (from,to) 去重会把继承边吃掉 ❌
         .filter(
           (e, i, arr) =>
             arr.findIndex(
               (x) =>
                 x.from === e.from &&
                 x.to === e.to &&
+                x.kind === e.kind &&
                 (x.method?.from ?? '') === (e.method?.from ?? '') &&
                 (x.method?.to ?? '') === (e.method?.to ?? ''),
             ) === i,
@@ -657,6 +775,36 @@ export function RelationPanel({
                     title={d.hint}
                   >
                     {d.label}
+                  </button>
+                ))}
+              </div>
+
+              <span className="rc-sep" />
+
+              {/* ══════════════════════════════════════════════════════
+                  ★★★ v32：**节点形态** —— 方法级 / 类级
+                  ══════════════════════════════════════════════════════
+                  ★ 为什么单独一个分段按钮（而不是塞进「显示」复选框）：
+                    这是**互斥的两档**，用分段按钮表达最直观。
+
+                  ★ 关键价值：
+                    「类级」才能画出 UML 的**类关系** ——
+                    继承 / 实现 / 组合 / 聚合。
+                    方法级视图里每个框是一个方法，
+                    「这个方法继承自谁」无从表达 ❌
+               */}
+              <div className="rp-density" role="group" aria-label="节点形态">
+                <span className="rp-density-label">形态</span>
+                {NODE_KIND_OPTIONS.map((k) => (
+                  <button
+                    key={k.value}
+                    type="button"
+                    className={`rp-density-btn ${nodeKind === k.value ? 'active' : ''}`}
+                    onClick={() => setNodeKind(k.value)}
+                    aria-pressed={nodeKind === k.value}
+                    title={k.hint}
+                  >
+                    {k.label}
                   </button>
                 ))}
               </div>

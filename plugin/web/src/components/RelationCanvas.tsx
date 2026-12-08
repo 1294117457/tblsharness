@@ -322,6 +322,115 @@ export interface CanvasEdge {
   via?: string;
 }
 
+/**
+ * ★★★ v32：**边的语义分类** —— 决定线**画成什么颜色**。
+ * ══════════════════════════════════════════════════════════════
+ *
+ * ★ 为什么要单独一个分类（不能直接用 `kind`）
+ * ══════════════════════════════════════════════════════════════
+ *
+ *   ★ 问题（用户反馈）：
+ *     「AuthService 会用到某个支撑层 convert，
+ *       这里面的连线是绿色的 ——
+ *       按原本设计，链接数据体是绿色，链接支撑层应该是紫色」
+ *
+ *   ★ 根因：**两套语义撞车了**。
+ *     · `kind` 的语义 = **UML 关系类型**（组合 / 聚合 / 依赖…）
+ *     · 颜色的语义 = **目标节点的层**（数据体绿 / 支撑层紫）
+ *
+ *     `composition`（组合）原本是**绿色** ——
+ *     而支撑层节点常常就是组合目标（`private final XxxConverter c;`），
+ *     于是「连支撑层」画出来就是绿色 ❌
+ *     用户按**层色**去读图，自然读错。
+ *
+ * ★ 解决：把「线色」和「UML 关系」**拆开**。
+ *   · 颜色 = 按**目标节点的层**决定（数据体绿 / 支撑层紫 / 其它灰）
+ *   · 箭头 + 线型 = 仍由 `kind` 决定（继承空心三角 / 组合实心菱形…）
+ *
+ *   两者**正交** —— 一条边可以是「紫色 + 实心菱形」，
+ *   表达「连的是支撑层，且是组合关系」✅
+ */
+export type EdgeSemantics = 'data' | 'support' | 'uml' | 'plain';
+
+/**
+ * ★★★ v32：**算边的语义分类** —— 线色由**目标节点的层**决定。
+ * ══════════════════════════════════════════════════════════════
+ *
+ * @param kind       边的 UML 关系类型
+ * @param targetLayer **目标节点**的层（`data` / `support` / 其它）
+ *
+ * ★ 为什么看**目标**而不是两端：
+ *   「这条线连的是什么」—— 用户关心的是**终点那个框**是什么层。
+ *   `AuthService → convert` 的终点是支撑层 → 紫色 ✅
+ *   `AuthService → AuthRequest` 的终点是数据体 → 绿色 ✅
+ *
+ * ★★★ v33 修正：**层色优先，kind 只管线型** ★★★
+ *
+ *   ★ 旧实现（用户反馈「有的绿色线条指向支撑层」）：
+ *     `if (kind === 'data') return 'data'` 排在**最前面** ——
+ *     于是**任何** `data` 边都被强制画成绿色，
+ *     哪怕它的终点其实是**支撑层** ❌
+ *
+ *   ★ 根因：
+ *     `kind`（UML 关系 / 边的类型）和「目标层的颜色」
+ *     是**两个正交的维度**，
+ *     但旧实现让 `kind` **抢了优先级** ❌
+ *
+ *   ★ 现在的规则（干净且可预测）：
+ *     ① 终点在数据体 → 绿；终点在支撑层 → 紫（**永远**）
+ *     ② 终点不在挂载域 → 才看 kind：
+ *        · `data`（数据流）→ 绿、`mount`（挂载）→ 紫
+ *        · UML 关系 → 紫灰、其它 → 灰
+ *
+ *   ★ 这样「连支撑层」永远是紫的，
+ *     「连数据体」永远是绿的 —— 不用记任何规则 ✅
+ */
+export function edgeSemantics(
+  kind: CanvasEdgeKind,
+  targetLayer: string | undefined,
+): EdgeSemantics {
+  // ★ ① 终点在挂载域 —— **层色说了算**（与 kind 完全正交）
+  //
+  //   ★ 这是修「绿线指向支撑层」的核心：
+  //     颜色只由**终点那个框是什么层**决定，
+  //     不再让 `kind`（数据流 / 挂载）抢优先级 ❌→✅
+  if (targetLayer === 'data') return 'data';
+  if (targetLayer === 'support') return 'support';
+
+  // ★ ② 终点**不在**挂载域 —— 才看边的类型
+  //
+  //   ★★★ v33：**数据流边指向「非数据体」时，用中性色** ★★★
+  //
+  //   ★ 问题（用户反馈 · 「有的绿色线条指向支撑层」）：
+  //     数据体的挂载会生成**两种**方向的边：
+  //       · 上游 → 数据体   （终点 = 数据体 → 绿 ✅）
+  //       · 数据体 → 下游   （终点 = **主干节点**！）
+  //     后者的终点**不是数据体** ——
+  //     但旧代码按 `kind === 'data'` 照样画成绿色 ❌
+  //     → 用户看到「绿线指向一个 Service」，语义就乱了
+  //
+  //   ★ 规则（**绿 = 连数据体**，这是唯一承诺）：
+  //     终点是数据体 → 绿
+  //     终点是支撑层 → 紫
+  //     终点是别的   → **中性色**（UML 紫灰 / 普通灰）
+  //     —— 绿线**只**出现在「指向数据体」的地方 ✅
+  //
+  //   ★ 线型（虚线 / 点线）仍由 kind 决定 ——
+  //     它表达的是「这是数据流」，与颜色正交 ✅
+  if (
+    kind === 'extends' ||
+    kind === 'implements' ||
+    kind === 'composition' ||
+    kind === 'aggregation' ||
+    kind === 'association' ||
+    kind === 'code'
+  ) {
+    return 'uml';
+  }
+  // ★ `data` / `mount` 边但终点不是挂载域 → 中性色
+  return 'plain';
+}
+
 /** 画布的一条挂载 —— 「数据体 / 工具挂在链路的哪一段」。 */
 export interface CanvasMount {
   /** 被挂载的节点 id */
@@ -947,7 +1056,8 @@ export function layoutCanvas(
   }
 
   const dataItems: MountItem[] = [];
-  const supportItems: MountItem[] = [];
+  // ★★★ v33：支撑层分成两个去处（跟着数据体的 / 其余的）——
+  //   变量在下面声明（要先算出「谁跟着谁」才知道去哪儿）
 
   /**
    * ★ 节点的宽度 —— 用来算挂载锚点（中心点）。
@@ -1148,14 +1258,111 @@ export function layoutCanvas(
     }
   }
 
+  // ★★★ v33：**支撑层的两个去处** ──
+  //   · `supportBesideItems` —— 跟着某个数据体的（排到数据体那一侧）
+  //   · `supportBelowItems`  —— 其余的（排在主干下方）
+  let supportBesideItems: MountItem[] = [];
+  let supportBelowItems: MountItem[] = [];
+
   // ── ② 支撑层 —— 锚在宿主上 ──
-  for (const [hostId, list] of supportByHost) {
-    const anchor = trunkAnchorOf(hostId);
-    if (anchor === undefined) continue;
-    for (const m of list) {
-      // ★ v28：同上 —— 类 id → 方法节点 id
-      supportItems.push({ unitId: mountNodeIdOf(m.unitId), anchor });
+  //
+  // ★★★ v33：**支撑层要跟着「它加工的数据体」走** ★★★
+  // ══════════════════════════════════════════════════════════
+  //
+  // ★ 问题（用户反馈）：
+  //   「有的绿色线条指向支撑层，是不是有的数据体是支撑层 convert 处理的」
+  //   —— 用户自己也察觉到了：**支撑层和数据体是一伙的**，
+  //   不该被分到两个大区（数据体在上、支撑层在下）❌
+  //
+  // ★ 旧实现：支撑层的锚点**只**来自 `host` ——
+  //   于是 `convert` 和它加工的 `XxxVO` 落在**不同的区**，
+  //   视觉上「不相关」，但语义上它们是**一对** ❌
+  //
+  // ★ 新做法（**纯数据驱动**，不认名字）：
+  //   ① 建「数据体 → 锚点」索引
+  //   ② 某个支撑层如果出现在某个数据体的
+  //      `host` / `from` / `to` 里 → 它的锚点**跟那个数据体**走
+  //   ③ 多个数据体都指向它 → 取**最靠上游**的那个（同一口径）
+  //
+  // ★ 这样 `convert` 和它加工的数据体落在**同一个区** ——
+  //   「这俩是一伙的」一眼看得出来 ✅
+  {
+    // ── ① 数据体 → 锚点 索引 ──
+    const dataAnchorOf = new Map<string, number>();
+    for (const it of dataItems) {
+      const cur = dataAnchorOf.get(it.unitId);
+      if (cur === undefined || it.anchor < cur) {
+        dataAnchorOf.set(it.unitId, it.anchor);
+      }
     }
+
+    // ── ② 支撑层 → 它关联的数据体（取最靠上游的）──
+    const supportFollowsData = new Map<string, number>();
+    for (const m of mounts) {
+      // ★ 只看**数据体**域的挂载 ——
+      //   「谁加工 / 谁携带 / 谁流向」这个数据体
+      const dataUnit = m.domain === 'data' ? mountNodeIdOf(m.unitId) : undefined;
+      if (!dataUnit) continue;
+      const anchor = dataAnchorOf.get(dataUnit);
+      if (anchor === undefined) continue;
+      // ★ 挂载记录里提到的每个端点，都可能是「这个数据体的搭档」
+      for (const ref of [m.host, m.from, m.to]) {
+        if (!ref) continue;
+        const refId = mountNodeIdOf(ref);
+        const meta = metaById.get(refId);
+        // ★ 只关心**支撑层**的端点
+        if (!meta || meta.layer !== 'support') continue;
+        const cur = supportFollowsData.get(refId);
+        if (cur === undefined || anchor < cur) {
+          supportFollowsData.set(refId, anchor);
+        }
+      }
+    }
+
+    // ★★★ v33：**跟着数据体的支撑层 → 排到数据体那一侧** ★★★
+    //
+    //   ★ 为什么：
+    //     数据体在上、支撑层在下的**硬编码分区**，
+    //     让「convert 加工 XxxVO」这对关系**跨了主干** ——
+    //     要跨过整条主干才能看到它们是一对 ❌
+    //
+    //   ★ 新做法：
+    //     凡是**跟着某个数据体**的支撑层，
+    //     直接排到**数据体那一侧**（上方），
+    //     并且**紧挨着**那个数据体 ——
+    //     「这俩是一伙的」不用看线就知道 ✅
+    //
+    //   ★ 剩下的支撑层（纯工具 / 配置）→ 仍然排在**下方**，
+    //     保持「挂在链路上」的原语义 ✅
+    const supportBeside: MountItem[] = [];
+    const supportBelow: MountItem[] = [];
+
+    for (const [hostId, list] of supportByHost) {
+      const hostAnchor = trunkAnchorOf(hostId);
+      for (const m of list) {
+        // ★ v28：类 id → 方法节点 id
+        const unitId = mountNodeIdOf(m.unitId);
+        // ★★★ v33：**优先跟数据体走** ★★★
+        const follows = supportFollowsData.get(unitId);
+        if (follows !== undefined) {
+          supportBeside.push({ unitId, anchor: follows });
+        } else {
+          const anchor = hostAnchor;
+          if (anchor === undefined) continue;
+          supportBelow.push({ unitId, anchor });
+        }
+      }
+    }
+
+    // ★ 跟着数据体的支撑层 → 排到**数据体那一侧** ✅
+    //   （横向模式 = 上方；纵向模式 = 左侧）
+    // ★ 其余支撑层 → 主干**下方**
+    //
+    // ★ 注意：真正的 `placeMounts` 调用放在**后面** ——
+    //   `placeMounts` 是个 `const` 箭头函数，
+    //   在它定义之前调用会踩 TDZ ❌
+    supportBesideItems = supportBeside;
+    supportBelowItems = supportBelow;
   }
 
   /**
@@ -1164,27 +1371,34 @@ export function layoutCanvas(
    * ★ 支撑层也可能有多条挂载记录
    *   （同一个 util 被多个方法用 —— 各有一条记录）。
    * ★ 取**最靠上游**的那条（和数据体一个口径）。
+   *
+   * ★★★ v33：**两个去处各自去重** ★★★
+   *   （同一个框只会出现在其中一个去处里）
    */
   {
-    const firstAnchor = new Map<string, number>();
-    for (const it of supportItems) {
-      const cur = firstAnchor.get(it.unitId);
-      if (cur === undefined || it.anchor < cur) {
-        firstAnchor.set(it.unitId, it.anchor);
+    const dedupe = (items: MountItem[]): void => {
+      const firstAnchor = new Map<string, number>();
+      for (const it of items) {
+        const cur = firstAnchor.get(it.unitId);
+        if (cur === undefined || it.anchor < cur) {
+          firstAnchor.set(it.unitId, it.anchor);
+        }
       }
-    }
-    for (const it of supportItems) {
-      it.anchor = firstAnchor.get(it.unitId)!;
-    }
-    const seen = new Set<string>();
-    for (let i = supportItems.length - 1; i >= 0; i--) {
-      const id = supportItems[i]!.unitId;
-      if (seen.has(id)) {
-        supportItems.splice(i, 1);
-      } else {
-        seen.add(id);
+      for (const it of items) {
+        it.anchor = firstAnchor.get(it.unitId)!;
       }
-    }
+      const seen = new Set<string>();
+      for (let i = items.length - 1; i >= 0; i--) {
+        const id = items[i]!.unitId;
+        if (seen.has(id)) {
+          items.splice(i, 1);
+        } else {
+          seen.add(id);
+        }
+      }
+    };
+    dedupe(supportBesideItems);
+    dedupe(supportBelowItems);
   }
 
   /**
@@ -1481,8 +1695,11 @@ export function layoutCanvas(
 
   // ★ 数据体挂载行 —— 主干**上方**（基准是主干的实际最上边）
   placeMounts(dataItems, '-', trunkTop);
-  // ★ 支撑层挂载行 —— 主干**下方**（基准是主干的实际最下边）
-  placeMounts(supportItems, '+', trunkBottom + MOUNT_ROW_OFFSET);
+  // ★★★ v33：**跟着数据体的支撑层 → 数据体那一侧** ✅
+  //   （横向模式 = 上方；纵向模式 = 左侧）
+  placeMounts(supportBesideItems, '-', trunkTop);
+  // ★ 其余支撑层 —— 主干**下方**（基准是主干的实际最下边）
+  placeMounts(supportBelowItems, '+', trunkBottom + MOUNT_ROW_OFFSET);
 
   // ══════════════════════════════════════════════════════════
   // ★★★ v28：没有挂载点的「孤儿」挂载节点
@@ -2549,11 +2766,18 @@ export function RelationCanvas({
                   : undefined;
               // ★★★ v32：箭头 marker —— 按关系类型选
               const marker = UML_MARKER_OF[e.kind];
+              // ★★★ v32：**线色** —— 按**目标节点的层**决定 ★★★
+              //
+              //   ★ 这是修「支撑层连线是绿色」那个 bug 的关键 ——
+              //     颜色语义 = 层（数据体绿 / 支撑层紫），
+              //     箭头语义 = UML 关系（继承三角 / 组合菱形…）。
+              //     两者正交，各管各的。
+              const semantics = edgeSemantics(e.kind, b.layer);
               return (
                 <g key={i}>
                   <path
                     d={route.d}
-                    className={`rc-edge ${e.kind}`}
+                    className={`rc-edge rc-edge-${semantics} ${e.kind}`}
                     markerEnd={marker ? `url(#${marker})` : undefined}
                   />
                   {/* ★★★ v32：方法名标签 → 移到**最后一段**上

@@ -62,7 +62,22 @@ function segmentsOf(d: string): [number, number, number, number][] {
   return segs;
 }
 
-/** ★ 线段是否与矩形相交。 */
+/**
+ * ★ 线段是否与矩形相交。
+ *
+ * ★★★ v33：**「只在边框上收尾」不算相交** ★★★
+ *
+ *   ★ 为什么：
+ *     路径的**终点本来就应该落在**目标节点的边框上 ——
+ *     那是箭头的落点（`tip`）。
+ *     如果把它算成「相交」，
+ *     那**任何**正确画法的边都会被判为「穿节点」❌
+ *
+ *   ★ 所以判定要**要求正长度的重叠**：
+ *     水平段 —— y 必须**严格**落在矩形**内部**
+ *     竖直段 —— x 必须**严格**落在矩形**内部**
+ *     并且沿轴方向要有**正长度**的交集
+ */
 function segmentHitsRect(
   x1: number,
   y1: number,
@@ -76,8 +91,17 @@ function segmentHitsRect(
   const hiY = Math.max(y1, y2);
   if (hiX < r.x || loX > r.x + r.w) return false;
   if (hiY < r.y || loY > r.y + r.h) return false;
-  if (y1 === y2) return y1 > r.y && y1 < r.y + r.h;
-  if (x1 === x2) return x1 > r.x && x1 < r.x + r.w;
+
+  if (y1 === y2) {
+    // ★ 水平段 —— y 要**严格**在内部，且 x 方向要有**正长度**交集
+    if (!(y1 > r.y && y1 < r.y + r.h)) return false;
+    return Math.min(hiX, r.x + r.w) - Math.max(loX, r.x) > 0;
+  }
+  if (x1 === x2) {
+    // ★ 竖直段 —— x 要**严格**在内部，且 y 方向要有**正长度**交集
+    if (!(x1 > r.x && x1 < r.x + r.w)) return false;
+    return Math.min(hiY, r.y + r.h) - Math.max(loY, r.y) > 0;
+  }
   return false;
 }
 

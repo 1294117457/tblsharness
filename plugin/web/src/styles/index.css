@@ -3360,20 +3360,10 @@ button.cb-group-head:hover { background: var(--panel2); }
 /* ??? v10????? ???????????????
    ? ???? ?? ???? ??? ???? ?? ???
    ? ???? ?? ?? ???? ?? ???? */
-.rc-edge.data {
-  stroke: rgba(61, 220, 151, .5);
-  stroke-dasharray: 5 4;
-  stroke-width: 1;
-}
-.rc-edge.mount {
-  stroke: rgba(185, 166, 255, .5);
-  stroke-dasharray: 2 3;
-  stroke-width: 1;
-}
 .rc-edge-dot.data { fill: rgba(61, 220, 151, .7); }
 .rc-edge-dot.mount { fill: rgba(185, 166, 255, .7); }
 
-/* ★★★ v32：UML 关系线型 ★★★
+/* ★★★ v32：**UML 关系线型** ★★★
    ───────────────────────────────────────────────
    继承（泛化）  实线 + 空心三角
    实现          虚线 + 空心三角
@@ -3383,34 +3373,75 @@ button.cb-group-head:hover { background: var(--panel2); }
    依赖          虚线 + 普通箭头
    ───────────────────────────────────────────────
    ★ 箭头形状由 SVG marker 决定（见 RelationCanvas.tsx 的
-     UML_MARKERS）—— 这里只管**线型**。 */
-.rc-edge.extends {
-  stroke: rgba(185, 166, 255, .75);
-  stroke-width: 1.4;
-}
-.rc-edge.implements {
-  stroke: rgba(185, 166, 255, .6);
-  stroke-width: 1.2;
-  stroke-dasharray: 6 3;
-}
-.rc-edge.composition {
-  stroke: rgba(61, 220, 151, .7);
-  stroke-width: 1.3;
-}
-.rc-edge.aggregation {
-  stroke: rgba(61, 220, 151, .55);
-  stroke-width: 1.2;
-}
-.rc-edge.association {
-  stroke: rgba(147, 160, 184, .6);
-  stroke-width: 1.2;
-}
+     UML_MARKERS）—— 这里只管**线型**。
+
+   ★★★ v32 修正：**颜色不再由 `kind` 决定** ★★★
+   ───────────────────────────────────────────────
+   ★ 问题（用户反馈）：
+     「AuthService 会用到某个支撑层 convert，
+       这里面的连线是绿色的」
+
+   ★ 根因：`composition`（组合）原本是**绿色** ——
+     而支撑层节点常是组合目标，于是「连支撑层」画成了绿色 ❌
+     用户是按**层色**读图的（绿=数据体，紫=支撑层），
+     颜色一撞车，图就读不懂了。
+
+   ★ 现在把两套语义**拆开**：
+     · **颜色** = `rc-edge-<语义>`（按**目标节点的层**）
+       data=绿 / support=紫 / uml=紫灰 / plain=灰
+     · **线型 + 箭头** = `.rc-edge.<kind>`（按 UML 关系）
+   ★ 两者**正交** —— 一条边可以是「紫色 + 实心菱形」，
+     表达「连的是支撑层，且是组合关系」✅
+
+   ★ 所以下面这些规则**只管线型 / 线宽**，不再碰 `stroke`。 */
+
+/* ── ① 语义色（**决定颜色**）── */
+.rc-edge-data { stroke: rgba(61, 220, 151, .5); }
+.rc-edge-support { stroke: rgba(185, 166, 255, .5); }
+/* ★ UML 色 —— 偏紫灰，和「支撑层的紫」区分开（更淡、更灰） */
+.rc-edge-uml { stroke: rgba(185, 166, 255, .6); }
+.rc-edge-plain { stroke: rgba(147, 160, 184, .5); }
+
+/* ── ② UML 线型（**不碰颜色**）── */
+.rc-edge.extends { stroke-width: 1.4; }
+.rc-edge.implements { stroke-dasharray: 6 3; stroke-width: 1.2; }
+.rc-edge.composition { stroke-width: 1.3; }
+.rc-edge.aggregation { stroke-width: 1.2; }
+.rc-edge.association { stroke-width: 1.2; }
 /* ★ 依赖（code）—— 虚线，跟「继承 / 实现」区分开 */
-.rc-edge.code {
-  stroke: rgba(147, 160, 184, .5);
-  stroke-width: 1.2;
-  stroke-dasharray: 5 3;
-}
+.rc-edge.code { stroke-dasharray: 5 3; stroke-width: 1.2; }
+
+/* ── ③ 层色边的线型（**层语义**）──
+   ★★★ 放在 UML 线型**之后** ★★★
+   ───────────────────────────────────────────────
+   ★ 为什么顺序重要：
+     CSS 同优先级时**后写的赢**。
+     `.rc-edge.code` 和 `.rc-edge.rc-edge-support` 优先级一样，
+     所以层色边的线型必须写在**后面**才能覆盖 ——
+
+     ★ 否则「支撑层 + code 关系」的边会拿到 code 的 `5 3` 虚线，
+       而不是支撑层该有的 `2 3` 点线 ❌
+   ─────────────────────────────────────────────── */
+/* 数据体 —— 绿色虚线 */
+.rc-edge.rc-edge-data { stroke-dasharray: 5 4; stroke-width: 1; }
+/* 支撑层 —— 紫色点线 */
+.rc-edge.rc-edge-support { stroke-dasharray: 2 3; stroke-width: 1; }
+
+/* ── ④ 中性色边的线型（v33）──
+   ───────────────────────────────────────────────
+   ★ 为什么需要：
+     `data` / `mount` 边如果**终点不是**数据体 / 支撑层，
+     颜色会退到**中性色**（plain）——
+     但线型仍要表达「这是数据流 / 挂载」，
+     所以这里补上对应的线型 ✅
+
+     ★ 规则：
+       · 数据流边指向非数据体 → 绿色**虚线**（5 4），中性色
+       · 挂载边指向非支撑层   → 紫色**点线**（2 3），中性色
+   ─────────────────────────────────────────────── */
+.rc-edge.rc-edge-plain.data { stroke-dasharray: 5 4; stroke-width: 1; }
+.rc-edge.rc-edge-plain.mount { stroke-dasharray: 2 3; stroke-width: 1; }
+
 /* ★ 正交折线的拐角 —— 用圆角连接，看起来不那么硬 */
 .rc-edge {
   stroke-linejoin: round;

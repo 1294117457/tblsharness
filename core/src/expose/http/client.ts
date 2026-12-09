@@ -1,5 +1,9 @@
 import type {
   Chain,
+  ClassificationDecision,
+  ClassificationQueueItem,
+  ClassificationTarget,
+  ClassificationTrace,
   CodeUnit,
   ConnectionProfile,
   Database,
@@ -558,6 +562,28 @@ export class CodialClient {
     anchor?: PickAnchor,
   ): Promise<PickResult> {
     return this.post('/api/pick/file', { title, startDir, filter, anchor }, { timeout: 190_000 });
+  }
+
+  // ══════════════════════════════════════════════════════════
+  // 分类增强与人工 / Agent 覆写
+  // ══════════════════════════════════════════════════════════
+
+  async classifyQueue(): Promise<ClassificationQueueItem[]> {
+    return this.get('/api/classify/queue');
+  }
+
+  async explainClassification(unitId: string): Promise<ClassificationTrace> {
+    return this.get(`/api/classify/explain?unitId=${encodeURIComponent(unitId)}`);
+  }
+
+  async classifyUnits(
+    decisions: ClassificationDecision[],
+  ): Promise<{ updated: number; totalOverrides: number }> {
+    return this.post('/api/classify/units', { decisions });
+  }
+
+  async revertClassification(targets: ClassificationTarget[]): Promise<{ remaining: number }> {
+    return this.post('/api/classify/revert', { targets });
   }
 
   // ══════════════════════════════════════════════════════════

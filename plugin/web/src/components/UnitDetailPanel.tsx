@@ -38,6 +38,7 @@ export function UnitDetailPanel({
   const [detail, setDetail] = useState<UnitDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [savingRole, setSavingRole] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -83,6 +84,50 @@ export function UnitDetailPanel({
   const { unit, upstream, downstream, comparisons, refs } = detail;
   const methods = unit.methods ?? [];
   const fields = unit.fields ?? [];
+  const hasOverride = unit.role.roleSource === 'human' || unit.role.roleSource === 'agent';
+
+  const currentRoleKey =
+    unit.role.category === 'component' && unit.role.layer ? unit.role.layer : unit.role.category;
+
+  const handleRoleChange = async (nextKey: string) => {
+    const nextRole =
+      nextKey === 'entry' || nextKey === 'function' || nextKey === 'foundation'
+        ? { category: 'component' as const, layer: nextKey }
+        : { category: nextKey as 'data' | 'support' | 'unclassified' };
+    setSavingRole(true);
+    try {
+      await api.classifyUnits([
+        {
+          target: { unitId: unit.id },
+          role: nextRole,
+          source: 'human',
+          step: 'human:ui-override',
+          reason: 'Web UI 人工调整分类',
+          evidence: [{ kind: 'override', value: `manual:${nextKey}`, file: unit.file }],
+          confidence: 1,
+        },
+      ]);
+      const refreshed = await api.unitDetail(unitId);
+      setDetail(refreshed);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSavingRole(false);
+    }
+  };
+
+  const handleRevertRole = async () => {
+    setSavingRole(true);
+    try {
+      await api.revertClassification([{ unitId: unit.id }]);
+      const refreshed = await api.unitDetail(unitId);
+      setDetail(refreshed);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSavingRole(false);
+    }
+  };
 
   return (
     <div className="udp">
@@ -90,6 +135,31 @@ export function UnitDetailPanel({
       <header className="udp-head">
         <div className="udp-head-main">
           <span className={`udp-role role-${roleClass(unit.role)}`}>{roleLabel(unit.role)}</span>
+          <select
+            className="udp-role-select"
+            aria-label="调整分类"
+            value={currentRoleKey}
+            disabled={savingRole}
+            onChange={(e) => void handleRoleChange(e.target.value)}
+            title="人工覆写该单元的层级分类（写入 codial/overrides.json）"
+          >
+            <option value="entry">入口层 (entry)</option>
+            <option value="function">功能层 (function)</option>
+            <option value="foundation">基础层 (foundation)</option>
+            <option value="data">数据体 (data)</option>
+            <option value="support">支撑层 (support)</option>
+            <option value="unclassified">未分类 (unclassified)</option>
+          </select>
+          {hasOverride && (
+            <button
+              className="btn"
+              disabled={savingRole}
+              onClick={() => void handleRevertRole()}
+              title="撤销人工/Agent 覆写（下次重扫恢复静态判定）"
+            >
+              撤销覆写
+            </button>
+          )}
           <h3 className="udp-title" title={unit.fqn}>
             {simpleName(unit.fqn)}
           </h3>

@@ -609,6 +609,120 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
 
   // ── 扫描（会写 facts.json）──
   server.registerTool(
+    'codial_classify_queue',
+    {
+      title: '获取待分类/低置信度队列',
+      description:
+        '返回当前工作区中未分类（unclassified）、低置信度（low-confidence）、方法冲突或覆写过期的代码单元队列，供 Agent 批量精分类。',
+      inputSchema: {},
+    },
+    async () => {
+      const queue = await codial.classifyQueue();
+      return { content: [{ type: 'text' as const, text: JSON.stringify(queue, null, 2) }] };
+    },
+  );
+
+  server.registerTool(
+    'codial_classify_explain',
+    {
+      title: '解释单元分类轨迹',
+      description: '返回指定代码单元的完整分类判定轨迹（静态证据 + 覆写裁决 + 指纹状态）。',
+      inputSchema: {
+        unitId: z.string().describe('代码单元 id'),
+      },
+    },
+    async ({ unitId }) => {
+      const trace = await codial.explainClassification(unitId);
+      if (!trace) {
+        return {
+          isError: true,
+          content: [{ type: 'text' as const, text: `找不到代码单元 ${unitId}。` }],
+        };
+      }
+      return { content: [{ type: 'text' as const, text: JSON.stringify(trace, null, 2) }] };
+    },
+  );
+
+  if (includeWrite) {
+    server.registerTool(
+      'codial_classify_units',
+      {
+        title: '写入 Agent/人工 分类裁决',
+        description:
+          '将 Agent 或人工对代码单元/方法的分类裁决持久化到 codial/overrides.json 并同步更新 facts.json（后续重扫自动回放且不被静态规则覆盖）。',
+        inputSchema: {
+          decisions: z
+            .array(
+              z.object({
+                target: z.object({
+                  unitId: z.string().describe('代码单元 id'),
+                  method: z.string().optional().describe('可选方法名'),
+                }),
+                role: z.object({
+                  category: z.enum(['data', 'component', 'support', 'unclassified']),
+                  layer: z.enum(['entry', 'function', 'foundation']).optional(),
+                  foundationKind: z.enum(['storage', 'cache', 'mq', 'remote']).optional(),
+                  supportKind: z.enum(['utility', 'config', 'unknown']).optional(),
+                }),
+                source: z.enum(['agent', 'human']).default('agent'),
+                step: z.string().default('agent:classify'),
+                reason: z.string().optional(),
+                evidence: z
+                  .array(
+                    z.object({
+                      kind: z.enum([
+                        'annotation',
+                        'io',
+                        'structure',
+                        'graph',
+                        'inheritance',
+                        'topology',
+                        'method',
+                        'override',
+                      ]),
+                      value: z.string(),
+                      file: z.string().optional(),
+                      line: z.number().optional(),
+                    }),
+                  )
+                  .default([]),
+                confidence: z.number().min(0).max(1).default(0.95),
+              }),
+            )
+            .describe('分类裁决列表'),
+        },
+      },
+      async ({ decisions }) => {
+        const res = await codial.applyClassificationDecisions(decisions as never);
+        return { content: [{ type: 'text' as const, text: JSON.stringify(res, null, 2) }] };
+      },
+    );
+
+    server.registerTool(
+      'codial_classify_revert',
+      {
+        title: '撤销分类覆写',
+        description: '从 codial/overrides.json 中移除指定单元或方法的覆写裁决。',
+        inputSchema: {
+          targets: z
+            .array(
+              z.object({
+                unitId: z.string().describe('代码单元 id'),
+                method: z.string().optional().describe('可选方法名'),
+              }),
+            )
+            .describe('待撤销的目标列表'),
+        },
+      },
+      async ({ targets }) => {
+        const res = await codial.revertClassificationDecisions(targets);
+        return { content: [{ type: 'text' as const, text: JSON.stringify(res, null, 2) }] };
+      },
+    );
+  }
+
+  // ── 扫描（会写 facts.json）──
+  server.registerTool(
     'codial_scan',
     {
       title: '扫描工程',

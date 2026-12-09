@@ -23,9 +23,16 @@ import { FactsStore } from './store/factsStore.js';
 import { resolvePaths } from './store/paths.js';
 import { LinkStore } from './store/linkStore.js';
 import { DomainStore } from './store/domainStore.js';
+import { OverrideStore } from './store/overrideStore.js';
 import { RequirementStore } from './store/requirementStore.js';
 import { ConnectionStore } from './connection/store.js';
 import type { ConnectionDriver, ConnectionProfile } from './connection/profile.js';
+import type {
+  ClassificationDecision,
+  ClassificationQueueItem,
+  ClassificationTarget,
+  ClassificationTrace,
+} from '../engine/classify/index.js';
 import type { WorkspaceIndex } from './store/workspaceRegistry.js';
 import type {
   DetailFlags,
@@ -71,6 +78,7 @@ export class Codial {
     const connectionStore = new ConnectionStore(this.root);
     const linkStore = new LinkStore(this.paths);
     const domainStore = new DomainStore(this.paths);
+    const overrideStore = new OverrideStore(this.paths);
 
     this.services = createServices({
       root: this.root,
@@ -80,6 +88,7 @@ export class Codial {
       connectionStore,
       linkStore,
       domainStore,
+      overrideStore,
       host: this.host,
       getWorkspace: async () => {
         if (this.configCache) return this.configCache;
@@ -247,6 +256,20 @@ export class Codial {
   }
   taxonomyGroup(id: string) {
     return this.services.classification.taxonomyGroup(id);
+  }
+  classifyQueue(): Promise<ClassificationQueueItem[]> {
+    return this.services.classification.queue();
+  }
+  explainClassification(unitId: string): Promise<ClassificationTrace | undefined> {
+    return this.services.classification.explain(unitId);
+  }
+  applyClassificationDecisions(
+    decisions: ClassificationDecision[],
+  ): Promise<{ updated: number; totalOverrides: number }> {
+    return this.services.classification.applyDecisions(decisions);
+  }
+  revertClassificationDecisions(targets: ClassificationTarget[]): Promise<{ remaining: number }> {
+    return this.services.classification.revertDecisions(targets);
   }
 
   // ── 规划、领域与需求 ──

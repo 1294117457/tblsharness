@@ -39,6 +39,10 @@ export interface WorkspacePaths {
   edgesFile: string;
   /** bindings.json（Agent 裁决） */
   bindingsFile: string;
+  /** overrides.json（L3 Agent/人工分类裁决，跨重扫保留） */
+  overridesFile: string;
+  /** plan.json（L4 统一模块规划真相源） */
+  planFile: string;
   /** 需求目录 */
   requirementsDir: string;
   /** 需求索引 */
@@ -71,6 +75,8 @@ export function resolvePaths(root: string): WorkspacePaths {
     factsFile: path.join(codialDir, 'facts.json'),
     edgesFile: path.join(codialDir, 'edges.json'),
     bindingsFile: path.join(codialDir, 'bindings.json'),
+    overridesFile: path.join(codialDir, 'overrides.json'),
+    planFile: path.join(codialDir, 'plan.json'),
     requirementsDir: path.join(codialDir, 'requirements'),
     requirementsIndex: path.join(codialDir, 'requirements', 'index.json'),
     standardsDir: path.join(codialDir, 'standards'),

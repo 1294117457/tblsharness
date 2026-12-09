@@ -655,6 +655,36 @@ async function dispatchApi(
       return json(200, { applied: true, domains });
     }
 
+    // ── 分类增强与人工/Agent 覆写 ──
+    case '/api/classify/queue': {
+      const queue = await codial.classifyQueue();
+      return json(200, queue);
+    }
+
+    case '/api/classify/explain': {
+      const unitId = params.get('unitId');
+      if (!unitId) return json(400, { error: 'missing unitId' });
+      const trace = await codial.explainClassification(unitId);
+      if (!trace) return json(404, { error: `unit not found: ${unitId}` });
+      return json(200, trace);
+    }
+
+    case '/api/classify/units': {
+      if (req.method !== 'POST') return json(405, { error: 'method not allowed' });
+      const body = await readBody(req);
+      const decisions = Array.isArray(body.decisions) ? body.decisions : [];
+      const result = await codial.applyClassificationDecisions(decisions as never);
+      return json(200, result);
+    }
+
+    case '/api/classify/revert': {
+      if (req.method !== 'POST') return json(405, { error: 'method not allowed' });
+      const body = await readBody(req);
+      const targets = Array.isArray(body.targets) ? body.targets : [];
+      const result = await codial.revertClassificationDecisions(targets as never);
+      return json(200, result);
+    }
+
     case '/api/scan': {
       const body = req.method === 'POST' ? await readBody(req) : {};
       const facts = await codial.scan({

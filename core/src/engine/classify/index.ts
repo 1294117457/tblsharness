@@ -1,6 +1,7 @@
 /**
  * Layer ② engine/classify —— 纯计算静态分类引擎与规则包入口。
  */
+export * from './decisions.js';
 export * from '../../kernel/taxonomy/structure.js';
 export * from '../../kernel/taxonomy/touches.js';
 export * from '../../kernel/taxonomy/roles.js';

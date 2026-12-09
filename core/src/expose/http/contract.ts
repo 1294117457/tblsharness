@@ -1563,6 +1563,14 @@ export interface DiscoveredInstance extends DaemonInstance {
 // 通用响应包络
 // ══════════════════════════════════════════════════════════
 
+export type {
+  ClassificationEvidence,
+  ClassificationTarget,
+  ClassificationDecision,
+  ClassificationTrace,
+  ClassificationQueueItem,
+} from '../../engine/classify/index.js';
+
 /** 内核统一错误响应 —— 客户端据此抛错。 */
 export interface ErrorResponse {
   error: string;

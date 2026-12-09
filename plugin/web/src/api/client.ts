@@ -180,6 +180,12 @@ export const api = {
    */
   taxonomy: (dimension?: TaxonomyDimension) => client.taxonomy(dimension),
   taxonomyAll: () => client.taxonomyAll(),
+  classifyQueue: () => client.classifyQueue(),
+  explainClassification: (unitId: string) => client.explainClassification(unitId),
+  classifyUnits: (decisions: Parameters<typeof client.classifyUnits>[0]) =>
+    client.classifyUnits(decisions),
+  revertClassification: (targets: Parameters<typeof client.revertClassification>[0]) =>
+    client.revertClassification(targets),
 
   // ── 领域层 ──
   domains: () => client.domains(),

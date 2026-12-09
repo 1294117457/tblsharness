@@ -11,7 +11,9 @@ import type {
   WorkspaceConfig,
 } from '../ir/index.js';
 import { listFiles } from '../util/glob.js';
-import { isFrontendStack } from '../ir/index.js';
+import { isFrontendStack, roleSourcePriority } from '../ir/index.js';
+import type { ClassificationDecision } from '../../engine/classify/index.js';
+import { resolveDecisions } from '../../engine/classify/index.js';
 import { FACTS_VERSION } from '../store/factsStore.js';
 import { defaultWorkspace } from '../store/config.js';
 import { projectAbsPath } from '../store/paths.js';
@@ -71,6 +73,8 @@ export interface WorkspaceScanOptions {
   stacks?: string[];
   /** 上一次事实（用于保留语义字段和 Agent 绑定） */
   previous?: Facts;
+  /** 人工 / Agent 分类覆写裁决 */
+  overrides?: ClassificationDecision[];
 }
 
 /** ★ 全部适配器。 */
@@ -525,6 +529,39 @@ export async function scanWorkspace(
 
   // ── Step 7：未分类结算（宁缺毋滥，留待 Agent 二次强化）──
   settleUnclassified(allUnits);
+
+  // ── Step 7.5：应用人工 / Agent 分类覆写（高优先级裁决不可被静态规则覆盖）──
+  if (options.overrides?.length) {
+    const unitById = new Map(allUnits.map((u) => [u.id, u]));
+    const unitDecisions = new Map<string, ClassificationDecision[]>();
+    for (const d of options.overrides) {
+      const unit = unitById.get(d.target.unitId);
+      if (!unit) continue;
+      if (d.target.method) {
+        unit.methodRoles = unit.methodRoles ?? {};
+        unit.methodRoles[d.target.method] = {
+          layer: d.role.layer,
+          foundationKind: d.role.foundationKind,
+          supportKind: d.role.supportKind,
+          roleSource: d.source,
+          state: 'resolved',
+          evidence: d.reason ? [d.reason] : d.evidence.map((e) => e.value),
+        };
+      } else {
+        const list = unitDecisions.get(unit.id) ?? [];
+        list.push(d);
+        unitDecisions.set(unit.id, list);
+      }
+    }
+    for (const [unitId, list] of unitDecisions) {
+      const unit = unitById.get(unitId);
+      const best = resolveDecisions(list);
+      if (!unit || !best) continue;
+      if (roleSourcePriority(best.roleSource) >= roleSourcePriority(unit.role.roleSource)) {
+        unit.role = best;
+      }
+    }
+  }
 
   const globalMethodEdges = buildMethodEdges({
     units: allUnits,

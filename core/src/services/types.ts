@@ -2,6 +2,7 @@ import type { WorkspaceConfig } from '../model/index.js';
 import type { FactsStore } from '../kernel/store/factsStore.js';
 import type { LinkStore } from '../kernel/store/linkStore.js';
 import type { DomainStore } from '../kernel/store/domainStore.js';
+import type { OverrideStore } from '../kernel/store/overrideStore.js';
 import type { RequirementStore } from '../kernel/store/requirementStore.js';
 import type { ConnectionStore } from '../kernel/connection/store.js';
 import type { WorkspacePaths } from '../kernel/store/paths.js';
@@ -76,6 +77,7 @@ export interface ServiceContext {
   readonly factsStore: FactsStore;
   readonly linkStore: LinkStore;
   readonly domainStore: DomainStore;
+  readonly overrideStore: OverrideStore;
   readonly requirementStore: RequirementStore;
   readonly connectionStore: ConnectionStore;
   readonly host: HostCapabilities;

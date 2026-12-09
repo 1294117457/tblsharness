@@ -15,7 +15,8 @@ export class ScanService {
   async scan(options: ScanOptions = {}): Promise<Facts> {
     const config = await this.ctx.getWorkspace();
     const previous = (await this.ctx.factsStore.readTolerant()) ?? undefined;
-    const facts = await scanWorkspace(this.ctx.root, config, { ...options, previous });
+    const overrides = await this.ctx.overrideStore.read();
+    const facts = await scanWorkspace(this.ctx.root, config, { ...options, previous, overrides });
     facts.tables = await this.databases.collectTables(config);
     await this.ctx.factsStore.write(facts);
 

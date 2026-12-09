@@ -1,6 +1,7 @@
 import type { CodeUnit, Facts, Link, ModuleBinding, ModuleFact } from '../model/index.js';
 import { scanWorkspace } from '../kernel/scan/index.js';
 import { buildLinks } from '../engine/graph/index.js';
+import { projectPlanToModules } from '../engine/planning/index.js';
 import type { ScanOptions, SearchHit, ServiceContext, StatusSummary } from './types.js';
 import type { WorkspaceService } from './workspaceService.js';
 import type { DatabaseService } from './databaseService.js';
@@ -18,6 +19,15 @@ export class ScanService {
     const overrides = await this.ctx.overrideStore.read();
     const facts = await scanWorkspace(this.ctx.root, config, { ...options, previous, overrides });
     facts.tables = await this.databases.collectTables(config);
+
+    const plan = await this.ctx.planStore.readOrMigrate(this.ctx.domainStore, this.ctx.factsStore);
+    if (plan.bindings?.length) {
+      facts.bindings = plan.bindings;
+    }
+    if (plan.modules.length) {
+      facts.modules = projectPlanToModules(plan, facts.modules, facts.units ?? []);
+    }
+
     await this.ctx.factsStore.write(facts);
 
     const links = buildLinks(facts.units ?? [], {

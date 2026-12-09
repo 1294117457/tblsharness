@@ -643,7 +643,78 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
     },
   );
 
+  server.registerTool(
+    'codial_plan_get',
+    {
+      title: '读取统一模块规划',
+      description: '读取 codial/plan.json 中的模块规划（含已确认模块、提案与绑定关系，自动迁移旧版 domains.json）。',
+      inputSchema: {},
+    },
+    async () => {
+      const plan = await codial.getPlan();
+      return { content: [{ type: 'text' as const, text: JSON.stringify(plan, null, 2) }] };
+    },
+  );
+
   if (includeWrite) {
+    server.registerTool(
+      'codial_plan_propose',
+      {
+        title: '提交模块规划提案',
+        description: '结合开发者意图提交模块规划草稿提案（写入 codial/plan.json 的 proposals，不直接覆盖已确认模块）。',
+        inputSchema: {
+          modules: z
+            .array(
+              z.object({
+                id: z.string(),
+                name: z.string().optional(),
+                summary: z.string().optional(),
+                purpose: z.string().optional(),
+                next: z.string().optional(),
+                owner: z.string().optional(),
+                notes: z.string().optional(),
+                paths: z.array(z.string()).optional(),
+                tables: z.array(z.string()).optional(),
+                dependsOn: z.array(z.string()).optional(),
+                rationale: z.string().optional(),
+                evidence: z.array(z.string()).optional(),
+                members: z
+                  .array(
+                    z.object({
+                      unitId: z.string(),
+                      file: z.string(),
+                      stack: z.string().optional(),
+                      projectId: z.string().optional(),
+                      belong: z.enum(['primary', 'secondary']).optional(),
+                    }),
+                  )
+                  .default([]),
+              }),
+            )
+            .describe('模块规划提案列表'),
+        },
+      },
+      async ({ modules }) => {
+        const plan = await codial.proposePlan(modules as never);
+        return { content: [{ type: 'text' as const, text: JSON.stringify(plan, null, 2) }] };
+      },
+    );
+
+    server.registerTool(
+      'codial_plan_apply',
+      {
+        title: '确认模块规划提案',
+        description: '将 codial/plan.json 中的 proposals 确认生效，并投影至只读的 facts.modules。',
+        inputSchema: {
+          confirmedBy: z.enum(['agent', 'human']).optional(),
+        },
+      },
+      async ({ confirmedBy }) => {
+        const plan = await codial.applyPlan(confirmedBy ?? 'agent');
+        return { content: [{ type: 'text' as const, text: JSON.stringify(plan, null, 2) }] };
+      },
+    );
+
     server.registerTool(
       'codial_classify_units',
       {

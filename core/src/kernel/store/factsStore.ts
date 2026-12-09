@@ -26,10 +26,14 @@ import { resolvePaths, toRelative, type WorkspacePaths } from './paths.js';
  *   ③ 基础层 `role.category` 从 'support' 改为 'component'
  *      —— 消除「基础层 vs 横切层」的双重否定判断
  *
+ * ★★★ v4（2026-12）：
+ *   规划层统一收敛到 `codial/plan.json`（合并原 domains.json 与语义模块），
+ *   `facts.modules` 降级为只读投影，不再承担规划真相写入职责。
+ *
  *   版本号必须跟着结构走，否则老文件会被当成新文件读，
  *   读出一堆错位的数据（比报错更糟）。
  */
-export const FACTS_VERSION = 3;
+export const FACTS_VERSION = 4;
 
 /**
  * ★ 事实层版本过期 —— 磁盘上的 facts.json 是旧版结构。

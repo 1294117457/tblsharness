@@ -21,6 +21,8 @@ import type {
   ModuleFact,
   PickAnchor,
   PickResult,
+  PlanFile,
+  PlanModule,
   RelationDensity,
   RelationDetail,
   DetailFlags,
@@ -584,6 +586,22 @@ export class CodialClient {
 
   async revertClassification(targets: ClassificationTarget[]): Promise<{ remaining: number }> {
     return this.post('/api/classify/revert', { targets });
+  }
+
+  // ══════════════════════════════════════════════════════════
+  // 统一模块规划（plan.json）
+  // ══════════════════════════════════════════════════════════
+
+  async plan(): Promise<PlanFile> {
+    return this.get('/api/plan');
+  }
+
+  async proposePlan(modules: PlanModule[]): Promise<PlanFile> {
+    return this.post('/api/plan/propose', { modules });
+  }
+
+  async applyPlan(confirmedBy: 'agent' | 'human' = 'agent'): Promise<PlanFile> {
+    return this.post('/api/plan/apply', { confirmedBy });
   }
 
   // ══════════════════════════════════════════════════════════

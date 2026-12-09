@@ -24,6 +24,7 @@ import { resolvePaths } from './store/paths.js';
 import { LinkStore } from './store/linkStore.js';
 import { DomainStore } from './store/domainStore.js';
 import { OverrideStore } from './store/overrideStore.js';
+import { PlanStore } from './store/planStore.js';
 import { RequirementStore } from './store/requirementStore.js';
 import { ConnectionStore } from './connection/store.js';
 import type { ConnectionDriver, ConnectionProfile } from './connection/profile.js';
@@ -33,6 +34,7 @@ import type {
   ClassificationTarget,
   ClassificationTrace,
 } from '../engine/classify/index.js';
+import type { PlanFile, PlanModule } from '../engine/planning/index.js';
 import type { WorkspaceIndex } from './store/workspaceRegistry.js';
 import type {
   DetailFlags,
@@ -79,6 +81,7 @@ export class Codial {
     const linkStore = new LinkStore(this.paths);
     const domainStore = new DomainStore(this.paths);
     const overrideStore = new OverrideStore(this.paths);
+    const planStore = new PlanStore(this.paths);
 
     this.services = createServices({
       root: this.root,
@@ -89,6 +92,7 @@ export class Codial {
       linkStore,
       domainStore,
       overrideStore,
+      planStore,
       host: this.host,
       getWorkspace: async () => {
         if (this.configCache) return this.configCache;
@@ -273,6 +277,15 @@ export class Codial {
   }
 
   // ── 规划、领域与需求 ──
+  getPlan(): Promise<PlanFile> {
+    return this.services.planning.getPlan();
+  }
+  proposePlan(modules: PlanModule[]): Promise<PlanFile> {
+    return this.services.planning.proposePlan(modules);
+  }
+  applyPlan(confirmedBy: 'agent' | 'human' = 'agent'): Promise<PlanFile> {
+    return this.services.planning.applyPlan(confirmedBy);
+  }
   listDomains(): Promise<Domain[]> {
     return this.services.planning.listDomains();
   }

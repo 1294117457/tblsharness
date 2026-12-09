@@ -1571,6 +1571,8 @@ export type {
   ClassificationQueueItem,
 } from '../../engine/classify/index.js';
 
+export type { PlanFile, PlanModule } from '../../engine/planning/index.js';
+
 /** 内核统一错误响应 —— 客户端据此抛错。 */
 export interface ErrorResponse {
   error: string;

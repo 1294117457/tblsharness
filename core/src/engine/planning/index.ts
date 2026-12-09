@@ -5,3 +5,4 @@ export * from '../../kernel/taxonomy/index.js';
 export * from '../../kernel/taxonomy/domains.js';
 export * from '../../kernel/taxonomy/architecture.js';
 export * from '../../kernel/domain/view.js';
+export * from './plan.js';

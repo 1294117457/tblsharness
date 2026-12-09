@@ -638,7 +638,29 @@ async function dispatchApi(
       return json(200, tables);
     }
 
-    // ── 领域层（Agent 语义划分）──
+    // ── 统一规划层（codial/plan.json）──
+    case '/api/plan': {
+      const plan = await codial.getPlan();
+      return json(200, plan);
+    }
+
+    case '/api/plan/propose': {
+      if (req.method !== 'POST') return json(405, { error: 'method not allowed' });
+      const body = await readBody(req);
+      const modules = Array.isArray(body.modules) ? body.modules : [];
+      const plan = await codial.proposePlan(modules as never);
+      return json(200, plan);
+    }
+
+    case '/api/plan/apply': {
+      if (req.method !== 'POST') return json(405, { error: 'method not allowed' });
+      const body = await readBody(req);
+      const confirmedBy = body.confirmedBy === 'human' ? 'human' : 'agent';
+      const plan = await codial.applyPlan(confirmedBy);
+      return json(200, plan);
+    }
+
+    // ── 领域层（Agent 语义划分，兼容路由，底层已统一至 plan.json）──
     case '/api/domains': {
       if (req.method === 'POST') {
         const body = await readBody(req);

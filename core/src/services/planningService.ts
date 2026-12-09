@@ -8,22 +8,60 @@ import type {
   Requirement,
   RequirementStatus,
 } from '../model/index.js';
-import { buildDomainView } from '../engine/planning/index.js';
+import {
+  buildDomainView,
+  domainToPlanModule,
+  planModuleToDomain,
+  planToDomainIndex,
+  projectPlanToModules,
+  type PlanFile,
+  type PlanModule,
+} from '../engine/planning/index.js';
 import type { ServiceContext } from './types.js';
 
 export class PlanningService {
   constructor(private readonly ctx: ServiceContext) {}
 
+  private async syncFactsProjection(plan: PlanFile): Promise<void> {
+    const facts = await this.ctx.factsStore.readTolerant();
+    if (!facts) return;
+    facts.modules = projectPlanToModules(plan, facts.modules, facts.units ?? []);
+    if (plan.bindings?.length) {
+      facts.bindings = plan.bindings;
+    }
+    await this.ctx.factsStore.write(facts);
+  }
+
+  async getPlan(): Promise<PlanFile> {
+    return this.ctx.planStore.readOrMigrate(this.ctx.domainStore, this.ctx.factsStore);
+  }
+
+  async proposePlan(modules: PlanModule[]): Promise<PlanFile> {
+    return this.ctx.planStore.saveProposals(modules, this.ctx.domainStore, this.ctx.factsStore);
+  }
+
+  async applyPlan(confirmedBy: 'agent' | 'human' = 'agent'): Promise<PlanFile> {
+    const plan = await this.ctx.planStore.applyProposals(
+      confirmedBy,
+      this.ctx.domainStore,
+      this.ctx.factsStore,
+    );
+    await this.syncFactsProjection(plan);
+    return plan;
+  }
+
   async listDomains(): Promise<Domain[]> {
-    return this.ctx.domainStore.read();
+    const plan = await this.getPlan();
+    return plan.modules.map(planModuleToDomain);
   }
 
   async domainIndex(): Promise<DomainIndex> {
-    return this.ctx.domainStore.readIndex();
+    const plan = await this.getPlan();
+    return planToDomainIndex(plan);
   }
 
   async domainView(domainId: string): Promise<DomainView | undefined> {
-    const domains = await this.ctx.domainStore.read();
+    const domains = await this.listDomains();
     const domain = domains.find((d) => d.id === domainId);
     if (!domain) return undefined;
     const facts = await this.ctx.factsStore.read();
@@ -32,36 +70,60 @@ export class PlanningService {
   }
 
   async proposeDomains(domains: Domain[]): Promise<DomainIndex> {
-    const proposals = domains.map((d) => ({
-      ...d,
-      status: 'proposed' as const,
-      updatedAt: new Date().toISOString(),
-    }));
-    return this.ctx.domainStore.saveProposals(proposals);
+    const plan = await this.proposePlan(domains.map(domainToPlanModule));
+    return planToDomainIndex(plan);
   }
 
   async applyDomains(confirmedBy: 'agent' | 'human' = 'agent'): Promise<Domain[]> {
-    return this.ctx.domainStore.applyProposals(confirmedBy);
+    const plan = await this.applyPlan(confirmedBy);
+    return plan.modules.map(planModuleToDomain);
   }
 
   async updateDomain(domainId: string, patch: Partial<Domain>): Promise<Domain | undefined> {
-    return this.ctx.domainStore.update(domainId, patch);
+    const updated = await this.ctx.planStore.updateModule(
+      domainId,
+      patch,
+      this.ctx.domainStore,
+      this.ctx.factsStore,
+    );
+    if (!updated) return undefined;
+    await this.syncFactsProjection(await this.getPlan());
+    return planModuleToDomain(updated);
   }
 
   async removeDomain(domainId: string): Promise<boolean> {
-    return this.ctx.domainStore.remove(domainId);
+    return this.ctx.planStore.removeModule(domainId, this.ctx.domainStore, this.ctx.factsStore);
   }
 
   async updateSemantics(moduleId: string, patch: ModuleSemanticsPatch): Promise<ModuleFact> {
-    return this.ctx.factsStore.updateSemantics(moduleId, patch);
+    const updatedPlanMod = await this.ctx.planStore.updateSemantics(
+      moduleId,
+      patch,
+      this.ctx.domainStore,
+      this.ctx.factsStore,
+    );
+    await this.syncFactsProjection(await this.getPlan());
+    const facts = await this.ctx.factsStore.readTolerant();
+    const projected = facts?.modules.find((m) => m.id === moduleId);
+    if (projected) return projected;
+    return {
+      id: updatedPlanMod.id,
+      name: updatedPlanMod.name,
+      summary: updatedPlanMod.summary,
+      purpose: updatedPlanMod.purpose,
+      next: updatedPlanMod.next,
+      owner: updatedPlanMod.owner,
+      notes: updatedPlanMod.notes,
+    };
   }
 
   async confirmModule(binding: ModuleBinding): Promise<void> {
-    const facts = await this.ctx.factsStore.read();
-    const key = (b: ModuleBinding) => `${b.moduleId}:${b.unitId ?? b.tableKey ?? b.paths?.join(',') ?? ''}`;
-    facts.bindings = (facts.bindings ?? []).filter((b) => key(b) !== key(binding));
-    facts.bindings.push({ ...binding, confirmedAt: binding.confirmedAt ?? new Date().toISOString() });
-    await this.ctx.factsStore.write(facts);
+    const plan = await this.ctx.planStore.addBinding(
+      binding,
+      this.ctx.domainStore,
+      this.ctx.factsStore,
+    );
+    await this.syncFactsProjection(plan);
   }
 
   async mergeModules(from: string, into: string): Promise<void> {

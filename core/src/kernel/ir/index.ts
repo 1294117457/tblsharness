@@ -2073,7 +2073,7 @@ export interface Facts {
    *     ② 让读取方能识别旧版本（FactsStore.readTolerant）
    *   否则老 facts.json 会被当成新结构读 —— 静默错位比报错更糟。
    */
-  version: 3;
+  version: 4;
   /** 最后扫描时间 */
   generatedAt?: string;
   /** 工作区级项目信息 */

@@ -1,0 +1,453 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`P0 Golden Snapshot —— 多技术栈扫描与分类回归基线 > Java / Python / Vue / React 混合工作区扫描产物与黄金快照一致 1`] = `
+{
+  "chains": [
+    {
+      "data": [
+        "java-backend:java:OrderPO",
+        "java-backend:java:OrderVO",
+      ],
+      "entryId": "java-backend:http:GET /api/orders/{id}",
+      "id": "java-backend:http:GET /api/orders/{id}",
+      "layers": [
+        "entry:java-backend:java:OrderController",
+        "function:java-backend:java:OrderService",
+        "foundation:java-backend:java:OrderMapper",
+      ],
+    },
+    {
+      "data": [
+        "java-backend:java:OrderPO",
+        "java-backend:java:OrderVO",
+      ],
+      "entryId": "java-backend:http:POST /api/orders",
+      "id": "java-backend:http:POST /api/orders",
+      "layers": [
+        "entry:java-backend:java:OrderController",
+        "function:java-backend:java:OrderService",
+        "foundation:java-backend:java:OrderMapper",
+      ],
+    },
+  ],
+  "entries": [
+    {
+      "handler": "getOrder",
+      "id": "java-backend:http:GET /api/orders/{id}",
+      "kind": "http",
+      "method": "GET",
+      "ownerUnitId": "java-backend:java:OrderController",
+      "path": "/api/orders/{id}",
+    },
+    {
+      "handler": "createOrder",
+      "id": "java-backend:http:POST /api/orders",
+      "kind": "http",
+      "method": "POST",
+      "ownerUnitId": "java-backend:java:OrderController",
+      "path": "/api/orders",
+    },
+  ],
+  "implSources": {
+    "java-backend:java:OrderServiceImpl": "java-backend:java:OrderService",
+  },
+  "links": [
+    {
+      "from": "java-backend:java:OrderController",
+      "kind": "code",
+      "note": "字段注入",
+      "tableKey": undefined,
+      "to": "java-backend:java:OrderService",
+    },
+    {
+      "from": "java-backend:java:OrderController",
+      "kind": "code",
+      "note": "参数注入",
+      "tableKey": undefined,
+      "to": "java-backend:java:OrderVO",
+    },
+    {
+      "from": "java-backend:java:OrderMapper",
+      "kind": "code",
+      "note": "泛型实参",
+      "tableKey": undefined,
+      "to": "java-backend:java:OrderPO",
+    },
+    {
+      "from": "java-backend:java:OrderService",
+      "kind": "code",
+      "note": "import",
+      "tableKey": undefined,
+      "to": "java-backend:java:DateUtil",
+    },
+    {
+      "from": "java-backend:java:OrderService",
+      "kind": "code",
+      "note": "字段注入",
+      "tableKey": undefined,
+      "to": "java-backend:java:OrderMapper",
+    },
+    {
+      "from": "java-backend:java:OrderService",
+      "kind": "code",
+      "note": "参数注入",
+      "tableKey": undefined,
+      "to": "java-backend:java:OrderPO",
+    },
+    {
+      "from": "java-backend:java:OrderService",
+      "kind": "code",
+      "note": "参数注入",
+      "tableKey": undefined,
+      "to": "java-backend:java:OrderVO",
+    },
+    {
+      "from": "py-service:python:app.api.routes",
+      "kind": "code",
+      "note": "import",
+      "tableKey": undefined,
+      "to": "py-service:python:app.service.task_service",
+    },
+    {
+      "from": "py-service:python:app.service.task_service",
+      "kind": "code",
+      "note": "import",
+      "tableKey": undefined,
+      "to": "py-service:python:app.models.task",
+    },
+    {
+      "from": "py-service:python:app.service.task_service",
+      "kind": "code",
+      "note": "调用",
+      "tableKey": undefined,
+      "to": "py-service:python:app.repo.task_repo",
+    },
+  ],
+  "units": [
+    {
+      "file": "src/main/java/com/demo/misc/AmbiguousWorker.java",
+      "id": "java-backend:java:AmbiguousWorker",
+      "methodRoles": [
+        {
+          "helper": undefined,
+          "methodId": "compute",
+          "role": undefined,
+          "status": undefined,
+        },
+      ],
+      "methods": [
+        "compute",
+      ],
+      "role": {
+        "category": "unclassified",
+        "roleSource": "guess",
+      },
+      "routes": [],
+      "stack": "java",
+      "tables": [],
+    },
+    {
+      "file": "src/main/java/com/demo/common/DateUtil.java",
+      "id": "java-backend:java:DateUtil",
+      "methodRoles": [
+        {
+          "helper": undefined,
+          "methodId": "formatToday",
+          "role": undefined,
+          "status": undefined,
+        },
+      ],
+      "methods": [
+        "formatToday",
+      ],
+      "role": {
+        "category": "support",
+        "roleSource": "structure",
+        "supportKind": "util",
+      },
+      "routes": [],
+      "stack": "java",
+      "tables": [],
+    },
+    {
+      "file": "src/main/java/com/demo/order/OrderController.java",
+      "id": "java-backend:java:OrderController",
+      "methodRoles": [
+        {
+          "helper": undefined,
+          "methodId": "createOrder",
+          "role": undefined,
+          "status": undefined,
+        },
+        {
+          "helper": undefined,
+          "methodId": "getOrder",
+          "role": undefined,
+          "status": undefined,
+        },
+      ],
+      "methods": [
+        "createOrder",
+        "getOrder",
+      ],
+      "role": {
+        "category": "component",
+        "layer": "entry",
+        "roleSource": "fact",
+      },
+      "routes": [
+        "GET /api/orders/{id} -> getOrder",
+        "POST /api/orders -> createOrder",
+      ],
+      "stack": "java",
+      "tables": [],
+    },
+    {
+      "file": "src/main/java/com/demo/order/OrderMapper.java",
+      "id": "java-backend:java:OrderMapper",
+      "methodRoles": [
+        {
+          "helper": undefined,
+          "methodId": "selectByOrderId",
+          "role": undefined,
+          "status": undefined,
+        },
+      ],
+      "methods": [
+        "selectByOrderId",
+      ],
+      "role": {
+        "category": "component",
+        "foundationKind": "storage",
+        "layer": "foundation",
+        "roleSource": "fact",
+      },
+      "routes": [],
+      "stack": "java",
+      "tables": [],
+    },
+    {
+      "file": "src/main/java/com/demo/order/OrderPO.java",
+      "id": "java-backend:java:OrderPO",
+      "methodRoles": [
+        {
+          "helper": undefined,
+          "methodId": "getId",
+          "role": undefined,
+          "status": undefined,
+        },
+        {
+          "helper": undefined,
+          "methodId": "getOrderNo",
+          "role": undefined,
+          "status": undefined,
+        },
+        {
+          "helper": undefined,
+          "methodId": "setId",
+          "role": undefined,
+          "status": undefined,
+        },
+        {
+          "helper": undefined,
+          "methodId": "setOrderNo",
+          "role": undefined,
+          "status": undefined,
+        },
+      ],
+      "methods": [
+        "getId",
+        "getOrderNo",
+        "setId",
+        "setOrderNo",
+      ],
+      "role": {
+        "category": "data",
+        "roleSource": "structure",
+      },
+      "routes": [],
+      "stack": "java",
+      "tables": [],
+    },
+    {
+      "file": "src/main/java/com/demo/order/OrderService.java",
+      "id": "java-backend:java:OrderService",
+      "methodRoles": [
+        {
+          "helper": undefined,
+          "methodId": "createOrder",
+          "role": undefined,
+          "status": undefined,
+        },
+        {
+          "helper": undefined,
+          "methodId": "findOrder",
+          "role": undefined,
+          "status": undefined,
+        },
+        {
+          "helper": true,
+          "methodId": "toVo",
+          "role": undefined,
+          "status": undefined,
+        },
+      ],
+      "methods": [
+        "createOrder",
+        "findOrder",
+        "toVo",
+      ],
+      "role": {
+        "category": "component",
+        "layer": "function",
+        "roleSource": "structure",
+      },
+      "routes": [],
+      "stack": "java",
+      "tables": [],
+    },
+    {
+      "file": "src/main/java/com/demo/order/OrderVO.java",
+      "id": "java-backend:java:OrderVO",
+      "methodRoles": [
+        {
+          "helper": undefined,
+          "methodId": "getId",
+          "role": undefined,
+          "status": undefined,
+        },
+        {
+          "helper": undefined,
+          "methodId": "getOrderNo",
+          "role": undefined,
+          "status": undefined,
+        },
+        {
+          "helper": undefined,
+          "methodId": "setId",
+          "role": undefined,
+          "status": undefined,
+        },
+        {
+          "helper": undefined,
+          "methodId": "setOrderNo",
+          "role": undefined,
+          "status": undefined,
+        },
+      ],
+      "methods": [
+        "getId",
+        "getOrderNo",
+        "setId",
+        "setOrderNo",
+      ],
+      "role": {
+        "category": "data",
+        "roleSource": "structure",
+      },
+      "routes": [],
+      "stack": "java",
+      "tables": [],
+    },
+    {
+      "file": "app/api/routes.py",
+      "id": "py-service:python:app.api.routes",
+      "methodRoles": [],
+      "methods": [],
+      "role": {
+        "category": "component",
+        "layer": "function",
+        "roleSource": "graph",
+      },
+      "routes": [],
+      "stack": "python",
+      "tables": [],
+    },
+    {
+      "file": "app/models/task.py",
+      "id": "py-service:python:app.models.task",
+      "methodRoles": [],
+      "methods": [],
+      "role": {
+        "category": "data",
+        "roleSource": "fact",
+      },
+      "routes": [],
+      "stack": "python",
+      "tables": [],
+    },
+    {
+      "file": "app/repo/task_repo.py",
+      "id": "py-service:python:app.repo.task_repo",
+      "methodRoles": [
+        {
+          "helper": undefined,
+          "methodId": "fetch_all",
+          "role": undefined,
+          "status": undefined,
+        },
+      ],
+      "methods": [
+        "fetch_all",
+      ],
+      "role": {
+        "category": "unclassified",
+        "roleSource": "guess",
+      },
+      "routes": [],
+      "stack": "python",
+      "tables": [],
+    },
+    {
+      "file": "app/service/task_service.py",
+      "id": "py-service:python:app.service.task_service",
+      "methodRoles": [
+        {
+          "helper": true,
+          "methodId": "__init__",
+          "role": undefined,
+          "status": undefined,
+        },
+        {
+          "helper": undefined,
+          "methodId": "get_task_service",
+          "role": undefined,
+          "status": undefined,
+        },
+        {
+          "helper": undefined,
+          "methodId": "list_all",
+          "role": undefined,
+          "status": undefined,
+        },
+      ],
+      "methods": [
+        "__init__",
+        "get_task_service",
+        "list_all",
+      ],
+      "role": {
+        "category": "unclassified",
+        "roleSource": "guess",
+      },
+      "routes": [],
+      "stack": "python",
+      "tables": [],
+    },
+    {
+      "file": "src/pages/TaskPage.tsx",
+      "id": "react-frontend:react:src/pages/TaskPage",
+      "methodRoles": [],
+      "methods": [],
+      "role": {
+        "category": "component",
+        "layer": "function",
+        "roleSource": "graph",
+      },
+      "routes": [],
+      "stack": "react",
+      "tables": [],
+    },
+  ],
+}
+`;

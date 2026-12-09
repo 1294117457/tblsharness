@@ -108,13 +108,13 @@ export function synthesizeMapperMethods(args: {
   /** ★ v25：继承方法集 —— 来自规则包（`ctx.inheritedMethods`） */
   inheritedMethods?: string[];
 }): MethodSig[] {
-  const { kind, className, source, methods, inheritedMethods } = args;
+  const { kind, source, methods, inheritedMethods } = args;
 
-  // ① 是 Mapper 吗？
+  // ① 是 Mapper 吗？（仅依据注解与存储契约继承，不靠类名后缀）
   const isMapper =
     kind === 'repository' ||
     /@(?:Mapper|Repository)\b/.test(source) ||
-    /(Mapper|Dao)$/.test(className);
+    /extends\s+[\w.]*\b(BaseMapper|BaseMapperPlus)\b/.test(source);
   if (!isMapper) return [];
 
   // ② 自己声明了方法吗？—— 有就别合成（源码里的更准确）

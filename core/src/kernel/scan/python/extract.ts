@@ -2,8 +2,10 @@ import type {
   CodeUnit,
   HttpMethod,
   MethodCall,
+  MethodSignals,
   MethodVisibility,
   Route,
+  StructuralSignals,
 } from '../../ir/index.js';
 import { indexOfTopLevel, splitTopLevel } from '../split.js';
 import { stripPythonCommentsAndStrings } from './utils.js';
@@ -161,26 +163,30 @@ export function normalizePath(path: string): string {
   return normalized.startsWith('/') ? normalized : `/${normalized}`;
 }
 
-/** 抽方法签名。 */
+/** 抽方法签名（含装饰器注解与方法级结构信号）。 */
 export function extractMethods(source: string): {
   name: string;
   params: { name: string; type: string }[];
   returns?: string;
   async?: boolean;
+  annotations?: string[];
   /** ★★★ v26：可见性 —— `_` 前缀 = 私有 */
   visibility?: MethodVisibility;
   /** ★ 方法体（缩进块）—— 用于抽方法级调用 */
   body: string;
   calls?: MethodCall[];
+  signals?: MethodSignals;
 }[] {
   const methods: {
     name: string;
     params: { name: string; type: string }[];
     returns?: string;
     async?: boolean;
+    annotations?: string[];
     visibility?: MethodVisibility;
     body: string;
     calls?: MethodCall[];
+    signals?: MethodSignals;
   }[] = [];
   const re = /^\s*(async\s+)?def\s+(\w+)\s*\(([^)]*)\)\s*(?:->\s*([^:\s]+))?\s*:/gm;
   // ★★★ v5：接收者类型表 —— 全文件共享（类属性 + 局部变量）
@@ -189,6 +195,7 @@ export function extractMethods(source: string): {
   while ((m = re.exec(source))) {
     const isAsync = Boolean(m[1]);
     const name = m[2] ?? '';
+    const annotations = extractPythonLeadingDecorators(source, m.index);
     const rawParams = splitTopLevel(m[3] ?? '').filter(
       (p) => p && !p.startsWith('self') && !p.startsWith('cls'),
     );
@@ -209,11 +216,13 @@ export function extractMethods(source: string): {
       if (!perMethodTypes.has(pName)) perMethodTypes.set(pName, pType);
     }
     const calls = extractPythonCalls(body, perMethodTypes);
+    const signals = computePythonMethodSignals(body, calls, annotations);
     methods.push({
       name,
       params,
       returns: m[4],
       async: isAsync,
+      annotations: annotations.length ? annotations : undefined,
       // ★★★ v26：**可见性** —— Python 的私有约定是 `_` 前缀
       //
       //   `def _helper()`      → 私有（模块内可见）
@@ -225,9 +234,136 @@ export function extractMethods(source: string): {
       visibility: name.startsWith('_') ? 'private' : 'public',
       body,
       calls: calls.length ? calls : undefined,
+      signals,
     });
   }
   return methods;
+}
+
+/** 抽取紧贴函数/类定义上方的 Python 装饰器列表（去参数）。 */
+function extractPythonLeadingDecorators(source: string, defStart: number): string[] {
+  const before = source.slice(0, defStart);
+  const lines = before.split('\n');
+  const decorators: string[] = [];
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const trimmed = lines[i]!.trim();
+    if (!trimmed) {
+      if (i === lines.length - 1) continue;
+      break;
+    }
+    if (trimmed.startsWith('#')) continue;
+    const dm = /^@([\w.]+)/.exec(trimmed);
+    if (!dm) break;
+    decorators.unshift(dm[1]!);
+  }
+  return decorators;
+}
+
+function computePythonMethodSignals(
+  body: string,
+  calls: MethodCall[],
+  annotations: string[],
+): MethodSignals | undefined {
+  const stripped = stripPythonCommentsAndStrings(body);
+  const branchMatches = stripped.match(/\b(?:if|elif|for|while|except)\b/g);
+  const branchCount = 1 + (branchMatches?.length ?? 0);
+  const hasLocalTransaction =
+    /\b(?:transaction\.atomic|begin_nested)\s*\(|\basync\s+with\s+\w+\.begin\s*\(/.test(stripped);
+  const isTrivialAccessor =
+    annotations.includes('property') &&
+    calls.length === 0 &&
+    /^\s*return\s+self\.\w+\s*$/m.test(stripped.trim());
+
+  const out: MethodSignals = {};
+  if (isTrivialAccessor) out.isTrivialAccessor = true;
+  if (hasLocalTransaction) out.hasLocalTransaction = true;
+  if (branchCount > 1) out.branchCount = branchCount;
+  return Object.keys(out).length ? out : undefined;
+}
+
+/**
+ * 抽取 Python 单元级客观结构信号（零命名/目录猜测）。
+ */
+export function extractPythonSignals(source: string): StructuralSignals {
+  const stripped = stripPythonCommentsAndStrings(source);
+  const annotations: string[] = [];
+  const annSeen = new Set<string>();
+  const pushAnn = (a: string) => {
+    if (!a || annSeen.has(a)) return;
+    annSeen.add(a);
+    annotations.push(a);
+  };
+
+  for (const m of stripped.matchAll(/^\s*@([\w.]+)/gm)) {
+    const raw = m[1]!;
+    pushAnn(raw);
+    const tail = raw.split('.').pop();
+    if (tail && tail !== raw) pushAnn(tail);
+  }
+
+  const superTypes: string[] = [];
+  const supSeen = new Set<string>();
+  for (const cm of stripped.matchAll(/^\s*class\s+\w+\s*\(([^)]*)\)\s*:/gm)) {
+    for (const part of splitTopLevel(cm[1] ?? '')) {
+      const bare = part.replace(/\[[^\]]*\]/g, '').trim();
+      const simple = bare.split('.').pop()?.trim() ?? '';
+      if (!simple || simple.includes('=') || supSeen.has(simple)) continue;
+      supSeen.add(simple);
+      superTypes.push(simple);
+    }
+  }
+
+  const imports: string[] = [];
+  const impSeen = new Set<string>();
+  const pushImp = (mod: string) => {
+    const clean = mod.trim();
+    if (!clean || impSeen.has(clean)) return;
+    impSeen.add(clean);
+    imports.push(clean);
+  };
+  for (const m of stripped.matchAll(/^\s*from\s+([\w.]+)\s+import\b/gm)) {
+    pushImp(m[1]!);
+  }
+  for (const m of stripped.matchAll(/^\s*import\s+([\w.]+)/gm)) {
+    pushImp(m[1]!);
+  }
+
+  const isConstantOrEnum = superTypes.some((t) => /^(?:Enum|IntEnum|StrEnum|Flag|IntFlag)$/.test(t));
+  const isException = superTypes.some((t) => /(?:Exception|BaseException|Error|Warning)$/.test(t));
+  const hasProcessEntry = /if\s+__name__\s*==\s*['"]__main__['"]\s*:/.test(source);
+
+  const fields = extractFields(source);
+  const hasClasses = /^\s*class\s+\w+/m.test(stripped);
+  const hasDefs = /^\s*(?:async\s+)?def\s+\w+/m.test(stripped);
+  const hasOnlyFieldsAndAccessors =
+    hasClasses &&
+    !isConstantOrEnum &&
+    !isException &&
+    (fields.length > 0 || superTypes.includes('BaseModel') || superTypes.includes('TypedDict') || annotations.includes('dataclass')) &&
+    !hasDefs;
+
+  const isStatelessUtility =
+    hasClasses &&
+    !isConstantOrEnum &&
+    !isException &&
+    !hasProcessEntry &&
+    annotations.includes('staticmethod') &&
+    !/self\.\w+\s*=/.test(stripped);
+
+  const modifiers: string[] = [];
+  if (annotations.includes('dataclass')) modifiers.push('dataclass');
+
+  return {
+    annotations: annotations.length ? annotations : undefined,
+    superTypes: superTypes.length ? superTypes : undefined,
+    imports: imports.length ? imports : undefined,
+    modifiers: modifiers.length ? modifiers : undefined,
+    isConstantOrEnum: isConstantOrEnum || undefined,
+    isException: isException || undefined,
+    hasOnlyFieldsAndAccessors: hasOnlyFieldsAndAccessors || undefined,
+    isStatelessUtility: isStatelessUtility || undefined,
+    hasProcessEntry: hasProcessEntry || undefined,
+  };
 }
 
 /**

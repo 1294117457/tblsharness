@@ -9,7 +9,13 @@ import type {
   Role,
   SupportKind,
 } from '../ir/index.js';
-import { METHOD_ROLE_WEIGHT, foundationRole, role, supportRole } from '../ir/index.js';
+import {
+  METHOD_ROLE_WEIGHT,
+  canReplaceRole,
+  foundationRole,
+  role,
+  supportRole,
+} from '../ir/index.js';
 import type { ProfileContext } from './profiles/types.js';
 import { buildTypeIndex, type TypeIndex } from './methodEdges.js';
 import { computeMethodTouches } from './methodTouches.js';
@@ -319,7 +325,8 @@ function classifyMethod(
   //       · `stocks`（public）  → 功能层 ✅
   //       · `toVO`（private）   → 支撑层·util ✅
   if (
-    unit.role.roleSource === 'fact' &&
+    (unit.role.roleSource === 'fact' ||
+      (unit.role.roleSource === 'structure' && unit.role.layer === 'function')) &&
     unit.role.layer &&
     unit.role.layer !== 'entry' &&
     // ★ 辅助方法（语法级 private）走下面的规则自己判
@@ -357,7 +364,7 @@ function classifyMethod(
   //   ★ 实证：
   //     `NoticeMapper.selectById()`      → 基础层·存储 ✅（kind='repository'）
   //     `CollectorClient.services()`     → 基础层·远程 ✅（应同上）
-  const contract = architecturalContractKind(unit);
+  const contract = architecturalContractKind(unit, ctx);
   if (contract) {
     return {
       layer: 'foundation',
@@ -505,29 +512,34 @@ function classifyMethod(
  *
  * @returns 基础层子类；不是架构契约返回 undefined
  */
-function architecturalContractKind(unit: CodeUnit): FoundationKind | undefined {
-  // ★ ① 存储契约
+function architecturalContractKind(
+  unit: CodeUnit,
+  ctx: ProfileContext,
+): FoundationKind | undefined {
+  // ★ ① 存储契约 —— 来自注解/结构 kind 或规则包 storageContract（禁止看名字后缀）
   if (unit.kind === 'repository') return 'storage';
-  const simple = unit.fqn.split('.').pop() ?? unit.fqn;
-  if (/(Repository|Mapper|Dao|DAO)$/.test(simple)) return 'storage';
-  for (const ref of unit.refs ?? []) {
-    if (ref.note !== '继承') continue;
-    if (/BaseMapper|BaseRepository|BaseDao|CrudRepository|JpaRepository/i.test(ref.target ?? '')) {
-      return 'storage';
-    }
+  if (
+    unit.role.category === 'component' &&
+    unit.role.layer === 'foundation' &&
+    unit.role.foundationKind === 'storage' &&
+    unit.role.roleSource === 'fact'
+  ) {
+    return 'storage';
+  }
+  const superTypes = [
+    ...(unit.signals?.superTypes ?? []),
+    ...(unit.refs ?? [])
+      .filter((r) => r.note === '继承')
+      .map((r) => r.target.split('.').pop() ?? r.target),
+  ];
+  if (superTypes.length && ctx.storageContract(superTypes)) {
+    return 'storage';
   }
 
-  // ★★★ v27：② **出站客户端** —— 基础层·远程 ★★★
-  //
-  //   ★ 判据用**类级 role**（`@FeignClient` 是注解事实 → roleSource='fact'）：
-  //     `category === 'component' && layer === 'foundation' && foundationKind === 'remote'`
-  //
-  //   ★ 为什么用 role 而不是名字：
-  //     `CollectorClient` / `FooApi` / `RemoteGateway` —— 名字形态太多，
-  //     而 `@FeignClient` 是**硬事实**：它的职责就是对外发 HTTP。
-  //
-  //   ★ 只认 fact —— `roleSource === 'name'` 的「猜出来的远程」不可靠，
-  //     那种情况让方法级规则自己去判。
+  // ★ ② 出站客户端 —— 来自规则包出站契约或强事实 remote 角色
+  if (ctx.isOutboundContract(unit)) {
+    return 'remote';
+  }
   if (
     unit.role.category === 'component' &&
     unit.role.layer === 'foundation' &&
@@ -798,44 +810,34 @@ export function applyMethodClassification(
     //
     //   ★ 与 `roles.ts` 的 `isPureDataCarrier` 一致 ——
     //     同一个语义在两处判定，必须一致。
-    if (isDataCarrierKind(unit.kind)) {
-      continue;
-    }
-
-    // ══════════════════════════════════════════════════════════
-    // ★★★ v25：**纯支撑层的汇总，不能给「本来没结论」的类下结论** ★★★
-    // ══════════════════════════════════════════════════════════
-    //
-    //   ★ 问题：
-    //     一个什么线索都没有的类（没注解、没调用者、没资源），
-    //     它的方法全是「零外部依赖」→ 汇总判成 `support/util`
-    //     → 类被「扶正」成支撑层。
-    //
-    //   ★ 为什么这是错的：
-    //     「这个方法不依赖任何人」只能说明**这个方法**是纯计算，
-    //     说明不了**这个类**是工具类。
-    //
-    //     真正判它为工具类的证据是**类级**的：
-    //       · 名字像工具（`*Util` / `*Converter`）
-    //       · 注解声明了它（`@Component` + 无业务）
-    //       · 方法是 static 的（Java 工具类的典型形态）
-    //
-    //   ★ 「宁缺毋滥」：
-    //     没有类级证据 → 保持没结论 → 后面 `settleUnclassified` 归入未分类，
-    //     等 Agent 二次规划。而不是塞进支撑层冒充确定。
-    //
-    //   ★ 只挡「纯支撑层」——
-    //     入口 / 功能 / 基础的汇总**是**有意义的（方法真的在那一层干活的）。
     if (
-      classRole.category === 'support' &&
-      !classRole.layer &&
-      unit.role.category === 'support' &&
-      unit.role.supportKind === 'unknown'
+      isDataCarrierKind(unit.kind) ||
+      unit.role.category === 'data' ||
+      unit.signals?.hasOnlyFieldsAndAccessors
     ) {
       continue;
     }
 
-    if (unit.role.roleSource !== 'fact' && classRole.roleSource !== 'guess') {
+    if (
+      classRole.category === 'support' &&
+      !classRole.layer &&
+      unit.role.category === 'support' &&
+      unit.role.supportKind === 'unknown' &&
+      unit.role.roleSource !== 'framework-hint'
+    ) {
+      continue;
+    }
+
+    const blockedSource =
+      unit.role.roleSource === 'human' ||
+      unit.role.roleSource === 'agent' ||
+      unit.role.roleSource === 'fact' ||
+      unit.role.roleSource === 'structure';
+    if (
+      !blockedSource &&
+      classRole.roleSource !== 'guess' &&
+      canReplaceRole(unit.role, classRole.roleSource ?? 'guess')
+    ) {
       if (!sameRole(unit.role, classRole)) {
         unit.role = classRole;
         changed++;

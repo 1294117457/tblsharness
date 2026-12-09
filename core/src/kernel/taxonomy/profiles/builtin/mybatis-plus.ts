@@ -81,13 +81,19 @@ export const mybatisPlusProfile: FrameworkProfile = {
   label: 'MyBatis-Plus',
   stacks: ['java'],
   priority: 10,
+  detector: {
+    annotations: ['Mapper'],
+    importPrefixes: ['com.baomidou.mybatisplus', 'org.apache.ibatis'],
+  },
   annotations: [
     {
       name: 'Mapper',
       role: foundationRole('storage', 'fact'),
       kind: 'repository',
+      strength: 'fact',
     },
   ],
+  dataMarkers: ['TableName'],
   storageContracts: [
     {
       superType: 'BaseMapper',
@@ -98,9 +104,4 @@ export const mybatisPlusProfile: FrameworkProfile = {
       inheritedMethods: { BaseMapperPlus: BASE_MAPPER_PLUS_METHODS },
     },
   ],
-  naming: {
-    repository: [
-      { pattern: 'Mapper$|Dao$|DAO$', role: foundationRole('storage', 'name') },
-    ],
-  },
 };

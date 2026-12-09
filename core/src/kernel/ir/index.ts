@@ -243,14 +243,39 @@ export interface Role {
  * ★ 角色来源 —— 可靠度从高到低。
  */
 export type RoleSource =
-  /** 语法级事实 —— 注解 / 装饰器 / 直接资源操作。不可改。 */
+  /** 语法/框架硬事实 —— 路由注解 / 存储契约 / 出站契约 / 直接资源操作。不可自动推翻。 */
   | 'fact'
-  /** 图结构推导 —— 入口拓扑 / 引用关系。可被事实纠正。 */
+  /** 代码结构事实 —— 纯字段数据体 / 无状态工具类 / 常量枚举 / 异常 / 进程入口。 */
+  | 'structure'
+  /** 图结构与依赖传导 —— 依赖拓扑 / 继承传递 / 拓扑形状 / held 推导。可被更强证据推翻。 */
   | 'graph'
-  /** 命名约定 —— `*Service` / `*Mapper`。可被任何强证据纠正。 */
+  /** 框架弱提示 —— @Service / @Component（容器托管提示），可被强结构或拓扑推翻。 */
+  | 'framework-hint'
+  /** Agent 二次分类覆盖 —— 静态管道不得覆盖。 */
+  | 'agent'
+  /** 开发者人工标注 —— 最高优先级，不可自动覆盖。 */
+  | 'human'
+  /** 兼容保留：已废弃命名约定。 */
   | 'name'
-  /** 目录约定 / 兜底猜测。最弱。 */
+  /** 兜底 / 未解决猜测。最弱。 */
   | 'guess';
+
+/** RoleSource 证据优先级 —— 数值越大权威性越高。 */
+export const ROLE_SOURCE_PRIORITY: Record<RoleSource, number> = {
+  human: 60,
+  agent: 50,
+  fact: 40,
+  structure: 35,
+  graph: 25,
+  'framework-hint': 15,
+  name: 5,
+  guess: 0,
+};
+
+/** 取角色来源的优先级分数（未设置按 guess=0 处理）。 */
+export function roleSourcePriority(source?: RoleSource): number {
+  return source ? (ROLE_SOURCE_PRIORITY[source] ?? 0) : 0;
+}
 
 /** 横切细分 —— 横切单元的具体种类。 */
 export type SupportKind =
@@ -418,9 +443,28 @@ export function isCorrectable(r: Role): boolean {
   if (r.category === 'support' && r.supportKind && r.supportKind !== 'unknown') {
     return false;
   }
-  // ★ 语法级事实 —— 不可改
-  if (r.roleSource === 'fact') return false;
+  // ★ 语法/框架硬事实、代码结构事实、Agent/人工覆盖 —— 不可被图规则自动推翻
+  if (
+    r.roleSource === 'fact' ||
+    r.roleSource === 'structure' ||
+    r.roleSource === 'agent' ||
+    r.roleSource === 'human'
+  ) {
+    return false;
+  }
   return true;
+}
+
+/**
+ * 判断候选角色来源能否替换当前角色。
+ *   - human / agent 永不被静态分类规则覆盖
+ *   - unresolved / unclassified 可被任何有效判定填入
+ *   - 否则仅允许严格更高优先级的来源替换
+ */
+export function canReplaceRole(current: Role, nextSource: RoleSource): boolean {
+  if (current.roleSource === 'human' || current.roleSource === 'agent') return false;
+  if (isUnresolved(current) || current.category === 'unclassified') return true;
+  return roleSourcePriority(nextSource) > roleSourcePriority(current.roleSource);
 }
 
 /**
@@ -737,6 +781,16 @@ export interface ParamSig {
  */
 export type MethodVisibility = 'public' | 'protected' | 'private';
 
+/** 方法级客观结构信号（扫描期抽取）。 */
+export interface MethodSignals {
+  /** 是否纯读写访问器（getter / setter / equals / hashCode / toString） */
+  isTrivialAccessor?: boolean;
+  /** 方法体内部是否有显式事务控制 / 连接管理语句 */
+  hasLocalTransaction?: boolean;
+  /** 控制流分支圈复杂度粗估 */
+  branchCount?: number;
+}
+
 /** 方法签名。 */
 export interface MethodSig {
   name: string;
@@ -793,6 +847,8 @@ export interface MethodSig {
    *   `xxx` 到底是哪个类型，要靠 refs 一起看。
    */
   calls?: MethodCall[];
+  /** ★ 方法级客观结构信号（扫描期抽取） */
+  signals?: MethodSignals;
 }
 
 /**
@@ -1366,6 +1422,30 @@ export interface CodeUnit {
    *   `file` 保留 .java（能定位源码），XML 路径记在这里。
    */
   extraFiles?: string[];
+  /** ★ 结构级客观信号（扫描期抽取，不含分层语义判断） */
+  signals?: StructuralSignals;
+}
+
+/** 单元级客观结构信号（扫描期抽取，供分类管线消费）。 */
+export interface StructuralSignals {
+  /** 类级注解 / 装饰器简单名（不含 @ 与参数） */
+  annotations?: string[];
+  /** 直接继承的父类与实现的接口名 */
+  superTypes?: string[];
+  /** 代码导入目标（包名 / 模块路径） */
+  imports?: string[];
+  /** 语义修饰符（abstract / final / static / interface / enum / record / dataclass 等） */
+  modifiers?: string[];
+  /** 纯常量类或枚举（无行为逻辑） */
+  isConstantOrEnum?: boolean;
+  /** 异常类（继承 Exception / Error / Throwable / BaseException 等） */
+  isException?: boolean;
+  /** 纯数据形态：仅含字段与/或纯读写访问器，无外部协作调用 */
+  hasOnlyFieldsAndAccessors?: boolean;
+  /** 无状态纯工具：成员全 static / 无实例可变字段 / 顶层无类函数簇 */
+  isStatelessUtility?: boolean;
+  /** 进程级入口标志（如 Java public static void main / Python __main__） */
+  hasProcessEntry?: boolean;
 }
 
 /**

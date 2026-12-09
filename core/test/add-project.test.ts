@@ -106,4 +106,18 @@ describe('addProject —— id 自动推导', () => {
     const after = await removeProject(file, id);
     expect(after.projects).toHaveLength(0);
   });
+
+  it('添加工作区根目录自身时存为 "." 且可正常列出', async () => {
+    const cfg = await addProject(wsRoot, file, { path: wsRoot });
+    expect(cfg.projects[0]!.path).toBe('.');
+
+    const projects = await listProjects(wsRoot, file);
+    expect(projects[0]!.path).toBe('.');
+    expect(projects[0]!.absolutePath).toBe(path.resolve(wsRoot));
+    expect(projects[0]!.exists).toBe(true);
+  });
+
+  it('空路径会明确报错拒绝', async () => {
+    await expect(addProject(wsRoot, file, { path: '   ' })).rejects.toThrow('工程目录路径不能为空');
+  });
 });

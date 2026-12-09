@@ -1,4 +1,10 @@
 ﻿import type { CodeUnit, HttpMethod, ResourceUse } from '../ir/index.js';
+import { role, unknownRole } from '../ir/index.js';
+import { createProfileContext } from '../taxonomy/profiles/index.js';
+import {
+  classifyUnitByResourceSignals,
+  classifyUnitStructure,
+} from '../taxonomy/structure.js';
 import {
   inferModuleCandidates,
   unitId,
@@ -9,15 +15,17 @@ import { extractProviders } from '../taxonomy/providers.js';
 import { detectDirectResourceUsage, detectHeldResource } from '../taxonomy/resources.js';
 import { detectIoImports } from '../taxonomy/architecture.js';
 import {
+  declaresTablename,
   extractFields,
   extractMethods,
+  extractPythonSignals,
   extractRoutes,
   extractTables,
   findNextDef,
   normalizePath,
   splitParams,
 } from './python/extract.js';
-import { extractPythonSymbol, roleOfPython } from './python/roles.js';
+import { extractPythonSymbol, hasResourceReceiverCommand } from './python/roles.js';
 import { extractPythonRefs } from './python/refs.js';
 
 /**
@@ -54,40 +62,22 @@ import { extractPythonRefs } from './python/refs.js';
  */
 
 /**
- * ★ 推 kind —— **语法事实优先，目录兜底**。
- *
- * ★★★ 「ORM 基类」判定 —— 只认**真正**的 SQLAlchemy DeclarativeBase ★★★
- *
- *   原来的正则 `/class\s+\w+\s*\([^)]*Base[^)]*\)/` 太宽：
- *   只要基类名里带 "Base" 就判成 po。
- *
- *   实证（collector）：`class FinBalancesheetService(FinStatementServiceBase)`
- *     → 基类名含 "Base" → 误判成 po（数据结构）→ 判成 data 层 ❌
- *     但它明明是采集服务（功能层）。
- *
- *   ★ 真实的 ORM 基类（实测）：
- *     RawBase / AttribBase / QuantBase / CapBase      ← 以 Base 结尾
- *     class AttribBase(DeclarativeBase):               ← 继承 DeclarativeBase
- *
- *   ★ 业务基类（要排除）：
- *     FinStatementServiceBase / ServiceBase / TaskBase
- *     → 它们以 "ServiceBase" / "TaskBase" 结尾，不是 ORM 基类
+ * ★ 客观语法形态推导 kind（零目录/命名猜层）。
  */
-function inferKind(source: string, file: string): CodeUnit['kind'] {
-  if (/class\s+\w+\s*\(\s*BaseModel\s*\)/.test(source)) return 'request';
+function inferKind(source: string, hasRoutes: boolean): CodeUnit['kind'] {
+  if (hasRoutes || /@(?:app|router)\.(?:get|post|put|delete|patch|websocket|api_route)/.test(source) || /\bAPIRouter\s*\(/.test(source)) {
+    return 'router';
+  }
+  if (/class\s+\w+\s*\(\s*(?:[\w.]*\.)?(?:BaseModel|TypedDict)\b/.test(source) || /^\s*@dataclass\b/m.test(source)) {
+    return 'request';
+  }
   if (
-    /class\s+\w+\s*\([^)]*\b(?:\w+Base|DeclarativeBase)\b[^)]*\)/.test(source) &&
-    !/class\s+\w+\s*\([^)]*(?:Service|Task|Collector|Manager|Handler)Base\b[^)]*\)/.test(source)
+    declaresTablename(source) ||
+    (/class\s+\w+\s*\([^)]*\b(?:DeclarativeBase|\w+Base)\b[^)]*\)/.test(source) &&
+      !/class\s+\w+\s*\([^)]*(?:Service|Task|Collector|Manager|Handler)Base\b/.test(source))
   ) {
     return 'po';
   }
-  if (/@(?:app|router)\.(get|post|put|delete|patch)/.test(source)) return 'router';
-  if (/APIRouter\s*\(/.test(source)) return 'router';
-  if (/\/service[s]?\//.test(file) || /_service\.py$/.test(file)) return 'service';
-  if (/\/repository\//.test(file) || /\/persistence\//.test(file)) return 'repository';
-  if (/\/api\//.test(file)) return 'router';
-  if (file.includes('/common/')) return 'support';
-  if (/^(async\s+)?def\s+/.test(source)) return 'support';
   return 'support';
 }
 
@@ -132,29 +122,21 @@ export const pythonAdapter: StackAdapter = {
       [...(m[1] ?? '').matchAll(/["']([\w-]+)["']/g)].map((x) => x[1] ?? ''),
     );
 
-    const kind = inferKind(source, file);
-
-    // ★★★ 符号名 —— 模块里定义的**主要类名**。
-    //
-    //   ★ Python 的 fqn 是**模块路径**（`src.context.bar.service.bar_config_service`），
-    //     但代码里写的是**类名**（`BarConfigService()`）——
-    //     两者对不上，方法级边就接不到。
-    //
-    //   ★ 取「最像服务类的那一个」：
-    //     · 有 `class XxxService` → 取它
-    //     · 否则取第一个 class
+    const routes = extractRoutes(source, unitId(ctx.projectId, 'python', fqn));
+    const kind = inferKind(source, routes.length > 0);
     const symbol = extractPythonSymbol(source);
-
-    // ★★★ 资源使用画像 —— 分层的**核心判据**
-    //   直接操作资源 → 基础层；只持有资源 → 功能层（编排者）
-    //   ★ 全靠语法事实，不依赖任何命名约定
     const resourceUse = detectResourceUse(source);
+    const signals = extractPythonSignals(source);
+    const tables = extractTables(source);
+    const methods = extractMethods(source);
+    const refs = extractPythonRefs(source);
+    const providers = extractProviders(source, unitId(ctx.projectId, 'python', fqn));
 
     const unit: CodeUnit = {
       id: unitId(ctx.projectId, 'python', fqn),
       projectId: ctx.projectId,
       stack: 'python',
-      role: roleOfPython(source, file, kind, resourceUse),
+      role: unknownRole(),
       fqn,
       symbol,
       file,
@@ -163,42 +145,53 @@ export const pythonAdapter: StackAdapter = {
       moduleCandidates: inferModuleCandidates(file, ctx),
       domain,
       domains: secondary.length ? secondary : undefined,
+      signals,
     };
-    if (resourceUse.direct || resourceUse.held) {
+    if (resourceUse.direct || resourceUse.held || resourceUse.ioImports?.length) {
       unit.resourceUse = resourceUse;
     }
 
-    // 路由
-    const routes = extractRoutes(source, unit.id);
     if (routes.length) unit.routes = routes;
-
-    // 表
-    const tables = extractTables(source);
     if (tables.length) unit.tables = tables;
-
-    // 方法签名
-    const methods = extractMethods(source);
     if (methods.length) {
-      // ★ 只留签名 + 调用边 —— 方法体不进事实层（太大，也没用）
       unit.methods = methods.map(({ body, ...rest }) => rest);
     }
-
-    // Pydantic 字段
-    if (kind === 'request' || kind === 'response' || kind === 'dto' || kind === 'po') {
-      const fields = extractFields(source);
-      if (fields.length) unit.fields = fields;
-    }
-
-    // ★ 跨文件引用 —— import 的模块 + 调用的函数
-    const refs = extractPythonRefs(source);
     if (refs.length) unit.refs = refs;
-
-    // ★★★ Provider —— 「我提供了什么依赖」
-    //   `def get_redis_dep() -> aioredis.Redis` → provider
-    //   有了它，扫描后才能顺着 `Depends(get_x)` 跨文件追到层。
-    const providers = extractProviders(source, unit.id);
     if (providers.length) {
       unit.providers = providers.map(({ unitId: _unitId, ...rest }) => rest);
+    }
+
+    // 委托 taxonomy/ 进行无命名初判
+    const profileCtx = createProfileContext(['python'], [], [unit]);
+    const sRole = classifyUnitStructure(unit, profileCtx);
+    if (sRole) unit.role = sRole;
+
+    // Python 直接资源命令需确认对资源接收者主导，避免把协调调用误当底层资源封装
+    if (unit.resourceUse?.direct) {
+      if (hasResourceReceiverCommand(source)) {
+        const rRole = classifyUnitByResourceSignals(unit, profileCtx);
+        if (rRole) unit.role = rRole;
+      } else if (unit.role.supportKind === 'unknown') {
+        unit.role = role('function', 'graph');
+      }
+    } else if (unit.resourceUse?.held && !unit.resourceUse?.direct && unit.role.supportKind === 'unknown') {
+      unit.role = role('function', 'graph');
+    } else if (/=\s*Depends\s*\(|:\s*\w+\s*=\s*Depends\s*\(/m.test(source) && unit.role.supportKind === 'unknown') {
+      unit.role = role('function', 'graph');
+    }
+
+    if (
+      unit.kind === 'request' ||
+      unit.kind === 'response' ||
+      unit.kind === 'dto' ||
+      unit.kind === 'po' ||
+      unit.role.category === 'data'
+    ) {
+      const fields = extractFields(source);
+      if (fields.length) unit.fields = fields;
+      if (unit.kind === 'support' && unit.role.category === 'data') {
+        unit.kind = tables.length ? 'po' : 'dto';
+      }
     }
 
     return [unit];
@@ -235,13 +228,14 @@ export const pythonAdapter: StackAdapter = {
   },
 
   /**
-   * ★ 旁挂识别 —— Redis client / 工具函数 / 配置。
+   * ★ 旁挂识别 —— 依据结构特征（不再靠目录/命名后缀猜）。
    */
-  classifySatellite(file, source): 'cache' | 'util' | 'config' | 'mq' | 'other' | undefined {
-    if (/redis|Redis|aioredis/.test(source) && /client|Client/.test(source)) return 'cache';
-    if (/kafka|rabbit|rocketmq|pika/i.test(source)) return 'mq';
-    if (/settings|Settings|config|Config/.test(file)) return 'config';
-    if (/(utils?|helpers?|common)\//.test(file) || /^(utils?|helpers?)_/.test(file)) return 'util';
+  classifySatellite(_file, source): 'cache' | 'util' | 'config' | 'mq' | 'other' | undefined {
+    const imports = extractPythonSignals(source).imports ?? [];
+    if (imports.some((i) => /^(?:redis|aioredis)$/.test(i))) return 'cache';
+    if (imports.some((i) => /^(?:kafka|aiokafka|confluent_kafka|pika|aio_pika)$/.test(i))) {
+      return 'mq';
+    }
     return undefined;
   },
 

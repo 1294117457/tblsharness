@@ -1,5 +1,10 @@
-import type { CodeUnit, Role, Route } from '../ir/index.js';
-import { foundationRole, role, supportRole, unknownRole } from '../ir/index.js';
+import type { CodeUnit, Route, StructuralSignals } from '../ir/index.js';
+import { unknownRole } from '../ir/index.js';
+import { createProfileContext } from '../taxonomy/profiles/index.js';
+import {
+  classifyUnitByResourceSignals,
+  classifyUnitStructure,
+} from '../taxonomy/structure.js';
 import { detectIoImports } from '../taxonomy/architecture.js';
 import {
   inferModuleCandidates,
@@ -41,32 +46,49 @@ export const reactAdapter: StackAdapter = {
     (file.endsWith('.ts') && isReactSource(file)),
   scan(file, source, ctx): CodeUnit[] {
     const fqn = file.replace(/\.(tsx|jsx|ts)$/, '');
-    const kind = kindFromPath(file);
-    if (!kind) return [];
-
-    // ★★★ 真的解析出了 route 定义？—— 这才是「入口」的可靠判据
-    //   ★ 旧版靠文件名（`/router/` 目录）猜 → 误判/漏判都很多
-    //
-    //   ★ 两种形态都要认：
-    //     ① 路由表 —— `createBrowserRouter([{ path, element }])` / `<Route path=…>`
-    //     ② Next.js App Router —— `export async function GET()`（文件即路由）
     const parsedRoutes = parseReactRoutes(source);
     const nextHandler = isNextRouteHandler(source);
     const hasRoutes = parsedRoutes.length > 0 || nextHandler;
+    const httpCall = hasHttpCall(source);
+    const sdkImport = hasExternalSdkImport(source);
+    const typeOnly = isTypeOnlyModule(source);
+
+    const kind = kindFromPath(file, source, { hasRoutes, httpCall, typeOnly });
+    if (!kind) return [];
+
+    const ioImports = detectIoImports(source, 'react');
+    const modifiers: string[] = [];
+    if (hasRoutes) modifiers.push('route-entry');
+    if (typeOnly) modifiers.push('type-only');
+    const imports = [
+      ...new Set([
+        ...ioImports,
+        ...[...source.matchAll(/^\s*import\s+(?:[\w*{}\s,]+\s+from\s+)?['"]([^'"]+)['"]/gm)].map(
+          (m) => m[1]!,
+        ),
+      ]),
+    ];
+
+    const signals: StructuralSignals = {
+      imports: imports.length ? imports : undefined,
+      modifiers: modifiers.length ? modifiers : undefined,
+      hasOnlyFieldsAndAccessors: typeOnly || undefined,
+      hasProcessEntry: nextHandler || undefined,
+    };
 
     const unit: CodeUnit = {
       id: unitId(ctx.projectId, 'react', fqn),
       projectId: ctx.projectId,
       stack: 'react',
-      role: roleOf(kind, source, hasRoutes),
+      role: unknownRole(),
       fqn,
       file,
       kind,
       belong: 'primary',
       moduleCandidates: inferModuleCandidates(file, ctx),
+      signals,
     };
 
-    // ★ Next.js 路由处理器 → 它本身就是 HTTP 接口
     if (nextHandler) {
       const methods = nextRouteHandlerMethods(source);
       const p = nextRoutePath(file);
@@ -80,7 +102,6 @@ export const reactAdapter: StackAdapter = {
       }));
     }
 
-    // ★ 出站调用
     if (kind === 'api') {
       const baseUrl = ctx.symbolTable?.baseUrl ?? resolveBaseUrl(source);
       const calls = outboundRoutes(source);
@@ -93,33 +114,35 @@ export const reactAdapter: StackAdapter = {
       }
     }
 
-    // ★ 组件引用
     const componentRefs = extractComponentRefs(file, source);
     if (componentRefs.length) {
       unit.refs = componentRefs;
     }
 
-    // ★★★ 资源使用画像 —— 「这个前端单元往哪发请求」
-    //   ★ 直接发 HTTP 调用 → 基础设施·远程（已在 roleOf 里判过）
-    const ioImports = detectIoImports(source, 'react');
-    if (ioImports.length || hasHttpCall(source)) {
+    if (ioImports.length || httpCall || (sdkImport && kind === 'support')) {
       unit.resourceUse = {
-        direct: hasHttpCall(source) ? 'remote' : undefined,
+        direct: httpCall ? 'remote' : sdkImport && kind === 'support' ? 'sdk' : undefined,
         ioImports: ioImports.length ? ioImports : undefined,
         evidence: [
-          hasHttpCall(source) ? '直接发出 HTTP 调用' : undefined,
+          httpCall ? '直接发出 HTTP 调用' : undefined,
+          sdkImport && kind === 'support' ? '直接导入外部 SDK' : undefined,
           ioImports.length ? `外部依赖：${ioImports.join(', ')}` : undefined,
         ].filter((e): e is string => Boolean(e)),
       };
     }
 
-    // ★ 路由 → 页面组件 —— 前端链路的第二跳
-    if (isRouterPath(file)) {
+    if (isRouterPath(file) || hasRoutes) {
       const routeRefs = extractRouteComponentRefs(source);
       if (routeRefs.length) {
         unit.refs = [...(unit.refs ?? []), ...routeRefs];
       }
     }
+
+    const profileCtx = createProfileContext(['react'], [], [unit]);
+    const sRole = classifyUnitStructure(unit, profileCtx);
+    if (sRole) unit.role = sRole;
+    const rRole = classifyUnitByResourceSignals(unit, profileCtx);
+    if (rRole) unit.role = rRole;
 
     return [unit];
   },
@@ -149,57 +172,6 @@ export const reactAdapter: StackAdapter = {
     });
   },
 };
-
-/**
- * ★★★ 语义角色判定 —— **路由定义优先，资源调用其次**。
- *
- * ══════════════════════════════════════════════════════════════
- * ★ v4 判定规则（与 Vue 适配器同构）
- * ══════════════════════════════════════════════════════════════
- *
- *   1. **解析出了真实的 route 定义** → 入口层（★★ 语法级事实）
- *   2. **直接发出 HTTP 调用**        → 基础设施·远程（★★ 语法级事实）
- *   3. **纯类型文件**（只有 interface/type）→ 数据体
- *   4. **page / component / hook / store** → 功能层
- *   5. 目录约定兜底
- *
- * ★ 与 Vue 的差别只在于 kind 的名字（page/component/hook/store）。
- */
-function roleOf(
-  kind: CodeUnit['kind'],
-  source: string,
-  hasRoutes: boolean,
-): Role {
-  // 1) ★★★ 真的解析出了 route 定义 → 入口层（语法级事实）
-  if (hasRoutes) return role('entry', 'fact');
-
-  // 2) ★★★ 直接发出 HTTP 调用 → 基础设施·远程（语法级事实）
-  if (hasHttpCall(source)) return foundationRole('remote', 'fact');
-
-  // 3) ★ 纯类型文件 → 数据体（不占层）
-  if (isTypeOnlyModule(source)) return role('data', 'fact');
-
-  // 4) ★ 页面 / 组件 / hook / store → 功能层
-  //    ★ 用户决策：前端的「界面」与「状态」都归功能层，
-  //      与后端的功能层（Service）语义对齐 —— 四分类才能横向对比。
-  switch (kind) {
-    case 'view':
-    case 'component':
-    case 'store':
-    case 'composable':
-      return role('function', 'graph');
-    case 'config':
-      return supportRole('config', 'fact');
-    default:
-      break;
-  }
-
-  // 5) ★ 兜底
-  //    · 有第三方 SDK import → 基础设施·sdk
-  //    · 否则 → 待定（等 refineRoles 用「谁引用我」定层）
-  if (hasExternalSdkImport(source)) return foundationRole('sdk', 'graph');
-  return unknownRole();
-}
 
 /** ★ 是否是路由文件 —— 前端链路的入口。 */
 function isRouterPath(file: string): boolean {
@@ -241,28 +213,24 @@ function nextRoutePath(file: string): string {
 }
 
 /**
- * ★★★ 从文件路径推 kind —— **只用于「缩小候选范围」**。
- *
- * ★★ 重要：这里的判断**不再决定层**，只决定 kind（供 UI 展示 / 分组用）。
- *   层由 `roleOf` 按**语法事实**判定。
+ * ★ 基于语法与特征推 kind（分层交由 taxonomy/）。
  */
-function kindFromPath(file: string): CodeUnit['kind'] | undefined {
-  // ★★★ Next.js App Router —— 文件即路由
-  //   `app/api/notes/route.ts` → 路由处理器（对外暴露 HTTP 接口）
-  //   `app/about/page.tsx`     → 页面
-  if (/\/route\.(tsx?|jsx?)$/.test(file)) return 'router';
+function kindFromPath(
+  file: string,
+  source: string,
+  hints: { hasRoutes: boolean; httpCall: boolean; typeOnly: boolean },
+): CodeUnit['kind'] | undefined {
+  if (/\/route\.(tsx?|jsx?)$/.test(file) || hints.hasRoutes) return 'router';
+  if (hints.httpCall) return 'api';
+  if (hints.typeOnly) return 'dto';
   if (/\/page\.(tsx?|jsx?)$/.test(file)) return 'view';
   if (/\/routes?\//.test(file) || /routes?\.(tsx?|jsx?)$/.test(file)) return 'config';
   if (/\/pages?\//.test(file)) return 'view';
-  if (/\/components?\//.test(file) || /\.tsx$/.test(file)) return 'component';
-  if (/\/hooks?\//.test(file)) return 'composable';
-  if (/\/stores?\//.test(file)) return 'store';
-  // ★★★ api 判定放宽 —— 覆盖所有命名习惯
-  //   /api.ts  /agentApi.ts  /endpoints/pool.ts  /api/client.ts
-  if (/(^|\/)(api|apis)\.(tsx?|jsx?)$/.test(file) || /\/api\/.*\.(tsx?|jsx?)$/.test(file)) {
-    return 'api';
+  if (/\/components?\//.test(file) || /\.(tsx|jsx)$/.test(file)) return 'component';
+  if (/\bexport\s+(?:async\s+)?(?:function|const)\s+use[A-Z]\w*/.test(source) || /\/hooks?\//.test(file)) {
+    return 'composable';
   }
-  if (/\/utils?\//.test(file) || /\/helpers?\//.test(file)) return 'support';
+  if (/\/stores?\//.test(file)) return 'store';
   if (file.endsWith('.ts')) return 'support';
   return undefined;
 }

@@ -70,13 +70,13 @@ export interface AnnotationRule {
   /** 命中后的 `kind`（`CodeUnit['kind']`）—— 覆盖扫描器猜的 */
   kind?: CodeUnit['kind'];
   /**
-   * ★ 角色来源 —— 默认 `'fact'`（语法级事实，不可被纠正）。
-   *
-   *   只有当这个注解**只是提示**而非定义时才用 `'name'`。
-   *   例：`@Component` 只说明「是个 bean」，不说明它在哪一层 →
-   *   正确做法是**不**给 role，只给 kind，让通用引擎按拓扑判。
+   * ★ 规则强度：
+   *   - `'fact'`：硬事实（如 @RestController / @Mapper / @FeignClient），不可被弱信号覆盖
+   *   - `'hint'`：容器托管弱提示（如 @Service / @Component），可被结构/IO/图冲突推翻
    */
-  roleSource?: 'fact' | 'name';
+  strength?: 'fact' | 'hint';
+  /** @deprecated 优先使用 `strength` 与 `role.roleSource` */
+  roleSource?: 'fact' | 'name' | 'framework-hint';
 }
 
 /**
@@ -190,13 +190,26 @@ export interface NamingRule {
 /**
  * ★ 资源类型 —— 「哪些类型是外部资源」。
  *
- * ★ 用于基础层细分（cache / mq / remote / sdk）。
+ * ★ 用于基础层细分（storage / cache / mq / remote / sdk）。
  */
 export interface ResourceRule {
+  storage?: string[];
   cache?: string[];
   mq?: string[];
   remote?: string[];
   sdk?: string[];
+}
+
+/**
+ * 框架自动激活探测器 —— 决定一个工作区应该激活哪些框架规则包。
+ */
+export interface ProfileDetector {
+  /** 从导入路径前缀命中，如 'org.springframework' / 'fastapi' */
+  importPrefixes?: string[];
+  /** 从类级或方法级注解名命中 */
+  annotations?: string[];
+  /** 从技术栈命中 */
+  stacks?: Stack[];
 }
 
 /**
@@ -207,8 +220,10 @@ export interface FrameworkProfile {
   id: string;
   /** 显示名（给用户看） */
   label: string;
-  /** 适用的技术栈 */
+  /** 适用的技术栈（空数组表示跨技术栈通用） */
   stacks: Stack[];
+  /** 自动激活探测规则 */
+  detector?: ProfileDetector;
   /** 注解规则 */
   annotations?: AnnotationRule[];
   /**
@@ -221,7 +236,17 @@ export interface FrameworkProfile {
   methodAnnotations?: MethodAnnotationRule[];
   /** 存储契约 */
   storageContracts?: StorageContractRule[];
-  /** 命名约定 */
+  /** 出站客户端契约标记（优先级高于入口层 HTTP 注解，防止 Feign/HttpExchange 接口被误判为入口） */
+  outboundMarkers?: string[];
+  /** 隐式入口标记（事件监听 / 定时任务 / MQ 消费 / Filter / 启动生命周期等无显式 HTTP 入边入口） */
+  implicitEntryMarkers?: string[];
+  /** 事务与编排边界标记（命中则说明处于事务协调边界，优先支持 function 判层） */
+  transactionMarkers?: string[];
+  /** 数据实体/模型标记注解与基类（与纯字段访问器结构判据互补） */
+  dataMarkers?: string[];
+  /** 外部 IO 导入库映射（包前缀或模块名 → 基础层资源类别） */
+  ioLibraries?: Record<string, FoundationKind>;
+  /** @deprecated 命名规则已从静态分类移除，仅作兼容保留 */
   naming?: NamingRule;
   /** 资源类型 */
   resources?: ResourceRule;
@@ -229,15 +254,12 @@ export interface FrameworkProfile {
    * ★ 优先级 —— 多个规则包同时命中时谁优先。
    *
    *   ★ 数字越大越优先。
-   *   ★ 例：`mybatis-plus`（10）比 `spring`（5）优先 ——
-   *     因为 `@Mapper` 的语义比泛泛的 `@Component` 更具体。
    */
   priority?: number;
   /**
-   * ★ 纯通用规则包（不含任何框架注解）。
+   * ★ 纯通用规则包（不含具体 Web 框架耦合）。
    *
-   *   例：`generic-java` —— 只有命名约定和通用拓扑规则。
-   *   ★ 它是**兜底**，永远激活，优先级最低。
+   *   例：`generic-io` —— 跨语言外部 IO 驱动基线。永远激活，优先级最低。
    */
   generic?: boolean;
 }
@@ -246,9 +268,6 @@ export interface FrameworkProfile {
  * ★★★ 规则上下文 —— 通用引擎消费规则包的**唯一入口**。
  *
  * ★ 通用引擎不 import 任何规则包，只接收这个对象。
- *   这样 `roles.ts` / `methodEdges.ts` 源码里就**不会出现**
- *   `BaseMapper` / `@Service` 这类框架字面量 ——
- *   可以用**架构级测试**（扫源码正则）来保证解耦不腐化。
  */
 export interface ProfileContext {
   /** 激活的规则包（按优先级降序） */
@@ -256,48 +275,43 @@ export interface ProfileContext {
   /** 本次涉及的技术栈 */
   readonly stacks: readonly Stack[];
 
-  /**
-   * ★ 查注解规则 —— 「这个注解名有没有被定义？」
-   */
+  /** 查注解规则 —— 「这个注解名有没有被定义？」 */
   annotationRule(name: string): AnnotationRule | undefined;
 
-  /**
-   * ★★★ v17：查**方法级**注解规则 —— 「这个方法上的注解意味着什么层？」
-   *
-   * @param name 注解简单名
-   */
+  /** 查方法级注解规则 —— 「这个方法上的注解意味着什么层？」 */
   methodAnnotationRule(name: string): MethodAnnotationRule | undefined;
 
-  /**
-   * ★ 查存储契约 —— 「继承/实现了这些父类型中的哪个？」
-   *
-   * @param superTypes 父类型简单名列表
-   * @returns 命中的契约；没命中返回 undefined
-   */
+  /** 查存储契约 —— 「继承/实现了这些父类型中的哪个？」 */
   storageContract(superTypes: readonly string[]): StorageContractRule | undefined;
 
-  /**
-   * ★ 查继承方法集 —— 「这个父类型上有哪些继承来的方法？」
-   */
+  /** 查继承方法集 —— 「这个父类型上有哪些继承来的方法？」 */
   inheritedMethods(superType: string): string[] | undefined;
 
-  /**
-   * ★ 查命名规则 —— 按类别取。
-   */
+  /** 单元是否命中出站客户端契约（如 @FeignClient / @HttpExchange） */
+  isOutboundContract(unit: CodeUnit): boolean;
+
+  /** 单元是否命中隐式框架入口契约（事件 / 定时 / MQ / Filter / Runner） */
+  isImplicitEntry(unit: CodeUnit): boolean;
+
+  /** 单元是否带有事务或本地连接管理边界标记 */
+  hasTransactionMarker(unit: CodeUnit): boolean;
+
+  /** 单元是否带有数据模型注解或基类契约 */
+  isDataMarker(unit: CodeUnit): boolean;
+
+  /** 查导入包/模块属于哪种外部 IO 资源类别 */
+  ioLibraryKind(importTarget: string): FoundationKind | undefined;
+
+  /** 返回当前激活的规则包 */
+  activeProfiles(): readonly FrameworkProfile[];
+
+  /** @deprecated 命名规则已废除，始终返回空数组 */
   namingRules(kind: keyof NamingRule): { pattern: string; role: Role }[];
 
-  /**
-   * ★ 查资源类型 —— 「这个类型是缓存/队列/远程/SDK 吗？」
-   */
+  /** 查资源类型 —— 「这个类型是存储/缓存/队列/远程/SDK 吗？」 */
   resourceKind(typeName: string): FoundationKind | undefined;
 
-  /**
-   * ★ 通用（无框架）约定 —— 内置的兜底命名约定。
-   *
-   *   ★ 它不属于任何规则包，是**跨语言通用**的部分：
-   *     `*Service` / `*Repository` / `*Mapper` / `*Dao` / `*Client` / `*Util`。
-   *   ★ 所以即使没有激活任何规则包，分类也能work —— 只是精度低。
-   */
+  /** @deprecated 命名规则已废除，空对象 */
   readonly genericNaming: NamingRule;
 }
 

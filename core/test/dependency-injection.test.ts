@@ -490,10 +490,15 @@ describe('v5 回归 · Mapper 不该被降级成功能层', () => {
     expect(units[1]!.role.foundationKind).toBe('storage');
   });
 
-  it('★ 名字以 Mapper/Repository/Dao 结尾的单元 → 基础层（名字兜底）', () => {
+  it('★ 禁止靠 *Dao 后缀猜存储层；需由存储契约/注解或存储命令事实决定', () => {
     const units = [
       unit({ id: 'b:java:OrderServiceImpl', file: 'OrderServiceImpl.java', role: role('function') }),
       unit({ id: 'b:java:StockDao', file: 'StockDao.java' }),
+      unit({
+        id: 'b:java:WeirdGateway',
+        file: 'WeirdGateway.java',
+        signals: { superTypes: ['BaseMapper'] },
+      }),
     ];
     const links: Link[] = [
       {
@@ -503,9 +508,20 @@ describe('v5 回归 · Mapper 不该被降级成功能层', () => {
         note: '字段注入',
         confidence: 0.9,
       },
+      {
+        from: 'b:java:OrderServiceImpl',
+        to: 'b:java:WeirdGateway',
+        kind: 'code',
+        note: '字段注入',
+        confidence: 0.9,
+      },
     ];
     applyRoleRefinement(units, links);
-    expect(units[1]!.role.layer).toBe('foundation');
+    // 无契约无存储事实的空类即使叫 *Dao 也不凭名字归基础层
+    expect(units[1]!.role.layer).not.toBe('foundation');
+    // 继承 BaseMapper 存储契约即使不叫 Dao 也是基础层·存储
+    expect(units[2]!.role.layer).toBe('foundation');
+    expect(units[2]!.role.foundationKind).toBe('storage');
   });
 
   it('★ 用 Redis 做缓存加速的 Service → 仍是功能层', () => {
@@ -526,17 +542,22 @@ describe('v5 回归 · Mapper 不该被降级成功能层', () => {
     expect(units[1]!.role.layer).toBe('function');
   });
 
-  it('★ 专门封装 Redis 的客户端 → 基础层·缓存', () => {
+  it('★ 专门封装 Redis 的客户端（依据操作命令结构而非类名）→ 基础层·缓存', () => {
     const units = [
       unit({ id: 'b:java:Ctrl', file: 'Ctrl.java', role: role('entry') }),
       unit({
-        id: 'b:java:RedisClient',
-        file: 'RedisClient.java',
+        id: 'b:java:CacheHelper',
+        file: 'CacheHelper.java',
         resourceUse: { direct: 'cache' },
+        touches: { cache: true },
+        methods: [
+          { name: 'get', params: [] },
+          { name: 'set', params: [] },
+        ],
       }),
     ];
     const links: Link[] = [
-      { from: 'b:java:Ctrl', to: 'b:java:RedisClient', kind: 'code', note: '字段注入', confidence: 0.9 },
+      { from: 'b:java:Ctrl', to: 'b:java:CacheHelper', kind: 'code', note: '字段注入', confidence: 0.9 },
     ];
     applyRoleRefinement(units, links);
     expect(units[1]!.role.layer).toBe('foundation');

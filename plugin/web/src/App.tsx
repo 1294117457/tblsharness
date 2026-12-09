@@ -115,7 +115,19 @@ export function App(): React.ReactElement {
           </div>
         </header>
 
-        {state.error && <div className="error-bar">{state.error}</div>}
+        {state.error && (
+          <div className="error-bar">
+            <span>{state.error}</span>
+            <button
+              type="button"
+              className="btn-icon sm"
+              title="关闭错误提示"
+              onClick={() => actions.reportError(null)}
+            >
+              ×
+            </button>
+          </div>
+        )}
 
         <div className="content">
           {state.view === 'combined' && <CombinedView />}

@@ -7,8 +7,10 @@
 export type {
   AnnotationRule,
   FrameworkProfile,
+  MethodAnnotationRule,
   NamingRule,
   ProfileContext,
+  ProfileDetector,
   ResourceRule,
   StorageContractRule,
 } from './types.js';
@@ -18,4 +20,5 @@ export {
   BUILTIN_PROFILES,
   createProfileContext,
   DEFAULT_PROFILE_CONTEXT,
+  detectProjectProfiles,
 } from './registry.js';

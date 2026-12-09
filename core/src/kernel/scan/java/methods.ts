@@ -1,4 +1,4 @@
-import type { MethodCall, MethodSig, MethodVisibility } from '../../ir/index.js';
+import type { MethodCall, MethodSig, MethodSignals, MethodVisibility } from '../../ir/index.js';
 import { parseParams } from './params.js';
 import {
   CONTROL_KEYWORDS,
@@ -76,7 +76,20 @@ export function extractMethods(source: string): RawJavaMethod[] {
       returnType === 'record' ||
       !modifier;
 
-    results.push({ raw, returnType, name, params, modifier, annotations, body, isDeclaration });
+    const sigPrefix = m[0]!.slice(0, Math.max(0, m[0]!.indexOf('(')));
+    const isStatic = /\bstatic\b/.test(sigPrefix);
+
+    results.push({
+      raw,
+      returnType,
+      name,
+      params,
+      modifier,
+      isStatic,
+      annotations,
+      body,
+      isDeclaration,
+    });
   }
 
   // ══════════════════════════════════════════════════════════
@@ -515,6 +528,7 @@ export function buildMethodSigs(
       if (!receiverTypes.has(name)) receiverTypes.set(name, type);
     }
     const calls = extractMethodCalls(m.body, receiverTypes, className, selfMethodNames);
+    const signals = computeMethodSignals(m, calls);
     return {
       name: m.name,
       params: parseParams(m.params),
@@ -531,8 +545,59 @@ export function buildMethodSigs(
       //     下游根本分不出谁是核心、谁是辅助。
       visibility: visibilityOf(m.modifier),
       calls: calls.length ? calls : undefined,
+      signals,
     };
   });
+}
+
+/**
+ * ★ 计算单个 Java 方法的客观结构信号。
+ */
+function computeMethodSignals(
+  m: RawJavaMethod,
+  calls: MethodCall[],
+): MethodSignals | undefined {
+  const stripped = m.body
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\n]*/g, '')
+    .trim();
+
+  const branchMatches = stripped.match(/\b(?:if|for|while|case|catch)\b|\?\s*[^:]|\&\&|\|\|/g);
+  const branchCount = 1 + (branchMatches?.length ?? 0);
+
+  const hasLocalTransaction =
+    /\.(?:setAutoCommit|commit|rollback|beginTransaction|getTransaction)\s*\(|\b(?:TransactionStatus|UserTransaction)\b/.test(
+      stripped,
+    );
+
+  const paramList = parseParams(m.params);
+  const isGetter =
+    !m.isStatic &&
+    paramList.length === 0 &&
+    m.returnType.trim() !== 'void' &&
+    /^return\s+(?:this\.)?[a-zA-Z_$][\w$]*\s*;?$/.test(stripped) &&
+    calls.length === 0;
+
+  const isSetter =
+    !m.isStatic &&
+    paramList.length === 1 &&
+    /^(?:this\.)?[a-zA-Z_$][\w$]*\s*=\s*[a-zA-Z_$][\w$]*\s*;(?:\s*return\s+this\s*;)?$/.test(
+      stripped,
+    ) &&
+    calls.length === 0;
+
+  const isValueMethod =
+    !m.isStatic &&
+    (m.name === 'equals' || m.name === 'hashCode' || m.name === 'toString' || m.name === 'canEqual') &&
+    calls.every((c) => c.self || c.receiver === 'Objects' || c.receiver === 'StringBuilder');
+
+  const isTrivialAccessor = isGetter || isSetter || isValueMethod;
+
+  const out: MethodSignals = {};
+  if (isTrivialAccessor) out.isTrivialAccessor = true;
+  if (hasLocalTransaction) out.hasLocalTransaction = true;
+  if (branchCount > 1) out.branchCount = branchCount;
+  return Object.keys(out).length ? out : undefined;
 }
 
 /**

@@ -156,6 +156,18 @@ describe('② HTTP', () => {
       expect(body.error).toContain('table:pools');
     }
   });
+
+  it('directories 返回当前目录子文件夹与系统根目录', async () => {
+    const client = new CodialClient({ url: `http://127.0.0.1:${port}` });
+    const listing = await client.directories(workspaceDir);
+    expect(listing.cwd).toBe(path.resolve(workspaceDir));
+    expect(listing.entries.some((e) => e.name === 'codial')).toBe(true);
+    expect(Array.isArray(listing.roots)).toBe(true);
+    expect(listing.roots!.length).toBeGreaterThan(0);
+
+    const homeListing = await client.directories('~');
+    expect(homeListing.cwd).toBe(path.resolve(os.homedir()));
+  });
 });
 
 describe('③ MCP', () => {

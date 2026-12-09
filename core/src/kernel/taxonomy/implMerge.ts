@@ -1,4 +1,5 @@
 import type { CodeUnit, MethodSig, Ref, UnitDep } from '../ir/index.js';
+import { canReplaceRole } from '../ir/index.js';
 import type { Link } from '../ir/link.js';
 
 /**
@@ -160,7 +161,24 @@ export function mergeInterfaceImpls(units: CodeUnit[], links: Link[]): MergeResu
     //     接口是**契约** —— Controller 注入的是它。
     //     如果接口自己标了 `@Service`，那它就是权威判定；
     //     实现类的注解只是在描述实现。
-    if (impl.role.roleSource === 'fact' && iface.role.roleSource !== 'fact') {
+    // 合并类级注解信号（如实现类上的 @Service / @Transactional）
+    if (impl.signals?.annotations?.length) {
+      const mergedAnns = new Set([
+        ...(iface.signals?.annotations ?? []),
+        ...impl.signals.annotations,
+      ]);
+      iface.signals = {
+        ...iface.signals,
+        annotations: [...mergedAnns],
+      };
+    }
+
+    if (
+      canReplaceRole(iface.role, impl.role.roleSource ?? 'guess') &&
+      (impl.role.roleSource === 'fact' ||
+        impl.role.roleSource === 'structure' ||
+        impl.role.roleSource === 'framework-hint')
+    ) {
       iface.role = { ...impl.role };
     }
 

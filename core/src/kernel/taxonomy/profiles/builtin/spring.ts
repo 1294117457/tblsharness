@@ -39,57 +39,107 @@ export const springProfile: FrameworkProfile = {
   label: 'Spring',
   stacks: ['java'],
   priority: 5,
+  detector: {
+    importPrefixes: ['org.springframework'],
+    annotations: [
+      'SpringBootApplication',
+      'RestController',
+      'Controller',
+      'Service',
+      'Repository',
+      'FeignClient',
+      'Configuration',
+      'RestControllerAdvice',
+    ],
+  },
   annotations: [
-    // ── 入口层 ──
-    { name: 'RestController', role: role('entry', 'fact'), kind: 'controller' },
-    { name: 'Controller', role: role('entry', 'fact'), kind: 'controller' },
-    { name: 'RestControllerAdvice', role: role('entry', 'fact'), kind: 'controller' },
-    // ★★★ v17：`@RequestMapping`（类级）→ 入口层
-    //   它和 `@RestController` 等价 —— Spring 允许只写它。
-    { name: 'RequestMapping', role: role('entry', 'fact'), kind: 'controller' },
+    // ── 入口层（强事实）──
+    { name: 'RestController', role: role('entry', 'fact'), kind: 'controller', strength: 'fact' },
+    { name: 'Controller', role: role('entry', 'fact'), kind: 'controller', strength: 'fact' },
+    { name: 'RestControllerAdvice', role: role('entry', 'fact'), kind: 'controller', strength: 'fact' },
+    { name: 'RequestMapping', role: role('entry', 'fact'), kind: 'controller', strength: 'fact' },
 
-    // ── 功能层 ──
-    { name: 'Service', role: role('function', 'fact'), kind: 'service' },
+    // ── 功能层（框架托管弱提示：允许被纯缓存封装 / 纯工具等强结构覆盖）──
+    {
+      name: 'Service',
+      role: role('function', 'framework-hint'),
+      kind: 'service',
+      strength: 'hint',
+    },
 
-    // ── 基础层 ──
-    { name: 'Repository', role: foundationRole('storage', 'fact'), kind: 'repository' },
-    // ★★★ v17：`@Mapper`（MyBatis）→ 基础层·存储
-    //   ★ 它现在在 `mybatis-plus` 规则包里也有 —— 那边优先级更高（10）。
-    { name: 'Mapper', role: foundationRole('storage', 'fact'), kind: 'repository' },
-    // ★★★ v17：`@FeignClient` → 基础层·远程
-    //   ★ 这是**架构契约**：它的职责就是「对外发 HTTP」。
-    { name: 'FeignClient', role: foundationRole('remote', 'fact') },
+    // ── 基础层（强事实）──
+    { name: 'Repository', role: foundationRole('storage', 'fact'), kind: 'repository', strength: 'fact' },
+    { name: 'Mapper', role: foundationRole('storage', 'fact'), kind: 'repository', strength: 'fact' },
+    { name: 'FeignClient', role: foundationRole('remote', 'fact'), kind: 'support', strength: 'fact' },
+    { name: 'HttpExchange', role: foundationRole('remote', 'fact'), kind: 'support', strength: 'fact' },
 
-    // ── 支撑层·配置 ──
-    { name: 'Configuration', role: supportRole('config', 'fact'), kind: 'config' },
-    { name: 'ConfigurationProperties', role: supportRole('config', 'fact'), kind: 'config' },
+    // ── 支撑层·配置 / AOP 横切（强事实）──
+    { name: 'Configuration', role: supportRole('config', 'fact'), kind: 'config', strength: 'fact' },
+    { name: 'ConfigurationProperties', role: supportRole('config', 'fact'), kind: 'config', strength: 'fact' },
+    { name: 'SpringBootApplication', role: supportRole('config', 'fact'), kind: 'config', strength: 'fact' },
+    { name: 'Aspect', role: supportRole('util', 'fact'), kind: 'support', strength: 'fact' },
+    { name: 'ControllerAdvice', role: supportRole('util', 'fact'), kind: 'support', strength: 'fact' },
 
-    // ── 横切（AOP / 全局异常处理）──
-    // ★★★ v17：新增
-    //   `@Aspect` —— 切面，横切关注点 → 支撑层
-    //   `@ControllerAdvice` —— 全局异常处理 → 支撑层
-    { name: 'Aspect', role: supportRole('util', 'fact') },
-    { name: 'ControllerAdvice', role: supportRole('util', 'fact') },
+    // ── 数据实体契约（强事实）──
+    { name: 'Entity', role: role('data', 'fact'), kind: 'po', strength: 'fact' },
+    { name: 'Table', role: role('data', 'fact'), kind: 'po', strength: 'fact' },
+    { name: 'Document', role: role('data', 'fact'), kind: 'po', strength: 'fact' },
 
-    // ── 只给 kind，不给层 ──
-    // ★ `@Component` 是「我是个 bean」，不说明它在哪一层。
-    //   给了 role 反而会锁死层位，让通用引擎无法纠正。
-    { name: 'Component', role: role('component', 'name'), kind: 'support' },
+    // ── 容器托管弱提示：不锁定具体层，交给结构 / IO / 拓扑管线裁决 ──
+    {
+      name: 'Component',
+      role: { category: 'support', supportKind: 'unknown', roleSource: 'framework-hint' },
+      kind: 'support',
+      strength: 'hint',
+    },
   ],
 
-  // ══════════════════════════════════════════════════════════
-  // ★★★ v17：方法级注解 —— 入口层判定的**最强证据**
-  // ══════════════════════════════════════════════════════════
-  //
-  //   ★ 为什么必须做方法级：
-  //     `@RestController` 只说明「这个**类**是入口」。
-  //     但它里面的方法五花八门：
-  //
-  //       @GetMapping("/list")  public List<X> list() {...}   ← 入口
-  //       private boolean validate(X x) {...}                  ← 纯计算
-  //
-  //     只做类级判定 → 整个类的所有方法都是入口层 ❌
-  //     有了方法级注解 → 「哪些方法是入口」是**事实**，不是推断 ✅
+  outboundMarkers: ['FeignClient', 'HttpExchange'],
+
+  storageContracts: [
+    { superType: 'CrudRepository' },
+    { superType: 'JpaRepository' },
+    { superType: 'PagingAndSortingRepository' },
+    { superType: 'ListCrudRepository' },
+    { superType: 'ReactiveCrudRepository' },
+    { superType: 'BaseRepository' },
+    { superType: 'BaseDao' },
+  ],
+
+  implicitEntryMarkers: [
+    'EventListener',
+    'TransactionalEventListener',
+    'Scheduled',
+    'KafkaListener',
+    'RabbitListener',
+    'RocketMQMessageListener',
+    'JmsListener',
+    'StreamListener',
+    'SqsListener',
+    'PostConstruct',
+    'WebFilter',
+    'OncePerRequestFilter',
+    'Filter',
+    'CommandLineRunner',
+    'ApplicationRunner',
+  ],
+
+  transactionMarkers: ['Transactional', 'TransactionTemplate', 'PlatformTransactionManager'],
+
+  dataMarkers: ['Entity', 'Table', 'Document', 'Embeddable', 'Data', 'Value'],
+
+  ioLibraries: {
+    'org.springframework.data.jpa': 'storage',
+    'org.springframework.data.mongodb': 'storage',
+    'org.springframework.data.redis': 'cache',
+    'org.springframework.kafka': 'mq',
+    'org.springframework.amqp': 'mq',
+    'org.springframework.web.client': 'remote',
+    'org.springframework.web.reactive.function.client': 'remote',
+    'org.springframework.cloud.openfeign': 'remote',
+    'org.springframework.web.service': 'remote',
+  },
+
   methodAnnotations: [
     // ── HTTP 路由 ──
     { name: 'GetMapping', layer: 'entry' },
@@ -100,32 +150,28 @@ export const springProfile: FrameworkProfile = {
     { name: 'RequestMapping', layer: 'entry' },
 
     // ── 消息驱动 ──
-    // ★ MQ 消费者也是入口 —— 它是「消息触发的入口」。
     { name: 'KafkaListener', layer: 'entry' },
     { name: 'RabbitListener', layer: 'entry' },
     { name: 'JmsListener', layer: 'entry' },
     { name: 'RocketMQMessageListener', layer: 'entry' },
     { name: 'StreamListener', layer: 'entry' },
+    { name: 'SqsListener', layer: 'entry' },
 
-    // ── 定时任务 ──
-    // ★ 定时任务也是入口 —— 它是「时间触发的入口」。
+    // ── 定时任务 / 生命周期 / 事件监听 ──
     { name: 'Scheduled', layer: 'entry' },
-
-    // ── 事件监听 ──
     { name: 'EventListener', layer: 'entry' },
+    { name: 'TransactionalEventListener', layer: 'entry' },
+    { name: 'PostConstruct', layer: 'entry' },
   ],
 
-  // ══════════════════════════════════════════════════════════
-  // ★★★ v17：资源类型表 —— 方法级触达判定的依据
-  // ══════════════════════════════════════════════════════════
-  //
-  //   ★ 这张表决定「方法体直接操作的资源」怎么分类：
-  //     `redis.set(...)` → cache  → 基础层·缓存
-  //     `kafka.send(...)` → mq    → 基础层·消息
-  //     `restTemplate.getForObject(...)` → remote → 基础层·远程
-  //
-  //   ★ 没有这张表，方法级触达画像就无从判断。
   resources: {
+    storage: [
+      'EntityManager',
+      'JdbcTemplate',
+      'NamedParameterJdbcTemplate',
+      'DataSource',
+      'SqlSession',
+    ],
     cache: [
       'StringRedisTemplate',
       'RedisTemplate',

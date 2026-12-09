@@ -146,7 +146,7 @@ export function AppProvider({ children }: { children: ReactNode }): React.ReactE
 
       addProject: (path, name) =>
         withError(async () => {
-          await api.addProject({ path, name });
+          await api.addProject({ path, name: name || undefined });
           await refresh();
         }),
       removeProject: (id) =>

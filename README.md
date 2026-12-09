@@ -349,10 +349,16 @@ npm test                                   # vitest
 
 | 文档 | 内容 |
 | :-- | :-- |
-| [MVP.md](./MVP.md) | IR v2 数据模型、角色分类规则、接入方式的设计说明 |
-| [方向.md](./方向.md) | 方向判断与演进记录 |
-| [结合DDD.md](./结合DDD.md) | 与 DDD 的结合思路 |
-| [uml.md](./uml.md) | UML 建模说明 |
+| [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) | 当前工程架构、模块职责与实现总结 |
+| [docs/01-静态分类体系与规则分层.md](./docs/01-静态分类体系与规则分层.md) | 第 1～2 层：基础通用规则与框架增强规则演进方案 |
+| [docs/dev/静态分类模块开发文档.md](./docs/dev/静态分类模块开发文档.md) | 静态分类模块开发指南（通用引擎 + 插件化多框架扩展） |
+| [docs/02-Agent二次强化分类方案.md](./docs/02-Agent二次强化分类方案.md) | 第 3 层：Agent 二次强化分类与持久化覆盖闭环 |
+| [docs/03-意图规划与链路聚合模块化.md](./docs/03-意图规划与链路聚合模块化.md) | 第 4 层：开发者意图规划与链路聚合模块化方案 |
+| [docs/04-四级单元知识绑定与研发追踪.md](./docs/04-四级单元知识绑定与研发追踪.md) | 方法 / 类 / 链路 / 模块绑定文档、Skill、进度与目标方案 |
+| [docs/MVP.md](./docs/MVP.md) | IR v2 数据模型、角色分类规则、接入方式的设计说明 |
+| [docs/方向.md](./docs/方向.md) | 方向判断与演进记录 |
+| [docs/uml.md](./docs/uml.md) | UML 建模说明 |
+| [docs/publishing.md](./docs/publishing.md) | `@dustporridge/codial` 发布指南 |
 | `core/src/` 各模块头注释 | 详细的模块级设计说明 |
 
 ---

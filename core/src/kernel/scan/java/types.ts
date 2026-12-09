@@ -37,6 +37,8 @@ export interface RawJavaMethod {
   params: string;
   /** 访问修饰符（public/protected/private） */
   modifier?: string;
+  /** 是否声明了 static 修饰符 */
+  isStatic?: boolean;
   /** 方法上的注解名（不含 @） */
   annotations?: string[];
   /** 方法体（含大括号） */

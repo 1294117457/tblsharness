@@ -370,24 +370,24 @@ const findBy = (units: CodeUnit[], suffix: string): CodeUnit =>
 // ① 修法 A：implMerge 继承实现的 role —— fact 不能丢
 // ══════════════════════════════════════════════════════════
 
-describe('★ v24 修法 A：implMerge 继承实现的 role（@Service 的 fact 不丢）', () => {
-  it('合并后接口的 roleSource 仍是 fact（来自 @Service）', () => {
+describe('★ v24 修法 A：implMerge 继承实现的 role（@Service 弱提示传递）', () => {
+  it('合并后接口继承实现的 @Service roleSource', () => {
     const units = scanAll();
     const links = buildLinks(units, { dbIds: [] });
 
     const impl = findBy(units, ':AttributionBoardServiceImpl');
     const iface = findBy(units, ':AttributionBoardService');
 
-    // ★ 合并前：实现类是 fact（@Service），接口是 name（Service$ 命名）
-    expect(impl.role.roleSource).toBe('fact');
+    // ★ 合并前：实现类来自 @Service（framework-hint），接口不再凭 *Service 后缀猜层
+    expect(impl.role.roleSource).toBe('framework-hint');
     expect(impl.role.layer).toBe('function');
-    expect(iface.role.roleSource).toBe('name');
+    expect(iface.role.supportKind).toBe('unknown');
 
     mergeInterfaceImpls(units, links);
 
-    // ★★★ 合并后：接口继承实现的 fact ★★★
+    // ★★★ 合并后：未决接口继承实现的 @Service 判定 ★★★
     expect(iface.role.layer).toBe('function');
-    expect(iface.role.roleSource).toBe('fact');
+    expect(iface.role.roleSource).toBe('framework-hint');
   });
 
   it('接口本身有更强注解时 —— 不被实现覆盖', () => {

@@ -1,7 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
-import { useAppActions, useAppState } from '../state/context';
+import type { PickAnchor } from '@dustporridge/codial-core/http/contract';
 import { api } from '../api/client';
+import { useAppActions, useAppState } from '../state/context';
+
+/** 计算触发按钮在屏幕上的锚点坐标，让系统弹窗尽量贴在按钮下方打开。 */
+export function computeButtonAnchor(btn: Pick<HTMLButtonElement, 'getBoundingClientRect'> | null): PickAnchor | undefined {
+  if (!btn || typeof window === 'undefined') return undefined;
+  const rect = btn.getBoundingClientRect();
+  if (!rect.width && !rect.height) return undefined;
+  if (!Number.isFinite(window.screenX) || !Number.isFinite(window.screenY)) return undefined;
+  // Windows 桌面浏览器顶部包含标题栏与地址栏，减去约 8px 底部窗口边框估算视口顶部 Y。
+  const chromeTop =
+    window.outerHeight > window.innerHeight
+      ? Math.max(0, window.outerHeight - window.innerHeight - 8)
+      : 0;
+  return {
+    x: Math.round(window.screenX + rect.left),
+    y: Math.round(window.screenY + chromeTop + rect.bottom + 6),
+  };
+}
 
 /**
  * ★★★ 资源选择器 —— 顶栏下拉框（工程 + 数据库）。
@@ -39,19 +57,30 @@ export function ResourcePicker(): React.ReactElement {
 
   /** 哪个下拉展开着 —— 'project' | 'database' | null */
   const [open, setOpen] = useState<'project' | 'database' | null>(null);
-  /** 正在选目录。 */
+  /** 正在打开系统目录选择器或提交添加。 */
   const [picking, setPicking] = useState(false);
+  /** 仅当系统选择框不可用（如隔离桌面/无头环境）时才展开的单行路径输入兜底。 */
+  const [manualOpen, setManualOpen] = useState(false);
+  const [manualPath, setManualPath] = useState('');
 
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const addProjectBtnRef = useRef<HTMLButtonElement | null>(null);
+  const manualInputRef = useRef<HTMLInputElement | null>(null);
 
   // ── 点外面关闭 ──
   useEffect(() => {
-    if (!open) return;
+    if (!open && !manualOpen) return;
     const onDown = (e: MouseEvent): void => {
-      if (!rootRef.current?.contains(e.target as Node)) setOpen(null);
+      if (!rootRef.current?.contains(e.target as Node)) {
+        setOpen(null);
+        setManualOpen(false);
+      }
     };
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setOpen(null);
+      if (e.key === 'Escape') {
+        setOpen(null);
+        setManualOpen(false);
+      }
     };
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
@@ -59,22 +88,53 @@ export function ResourcePicker(): React.ReactElement {
       document.removeEventListener('mousedown', onDown);
       document.removeEventListener('keydown', onKey);
     };
-  }, [open]);
+  }, [open, manualOpen]);
 
-  // ── 添加工程 ──
+  useEffect(() => {
+    if (!manualOpen) return;
+    manualInputRef.current?.focus();
+  }, [manualOpen]);
+
+  // ── 添加工程（直接调起系统原生目录选择器，并定位到按钮下方）──
   const addProject = useCallback(async (): Promise<void> => {
     setPicking(true);
+    setOpen(null);
+    actions.reportError(null);
     try {
-      const result = await api.pickDirectory('选择工程目录');
+      const anchor = computeButtonAnchor(addProjectBtnRef.current);
+      const result = await api.pickDirectory('选择工程目录', undefined, anchor);
+      if (result.error) {
+        actions.reportError(result.error);
+        setManualOpen(true);
+        return;
+      }
       if (result.cancelled || !result.path) return;
+      setManualOpen(false);
       await actions.addProject(result.path);
-      setOpen(null);
+    } catch (e) {
+      actions.reportError((e as Error).message);
+      setManualOpen(true);
+    } finally {
+      setPicking(false);
+    }
+  }, [actions]);
+
+  const submitManualPath = useCallback(async (): Promise<void> => {
+    const target = manualPath.trim();
+    if (!target || picking) return;
+    setPicking(true);
+    try {
+      await api.addProject({ path: target });
+      await actions.refresh();
+      actions.reportError(null);
+      setManualPath('');
+      setManualOpen(false);
     } catch (e) {
       actions.reportError((e as Error).message);
     } finally {
       setPicking(false);
     }
-  }, [actions]);
+  }, [manualPath, picking, actions]);
 
   const removeProject = useCallback(
     async (id: string, name: string): Promise<void> => {
@@ -107,13 +167,18 @@ export function ResourcePicker(): React.ReactElement {
         <button
           className={`rs-picker-btn ${open === 'project' ? 'open' : ''}`}
           title="工程目录 —— 添加 / 移除"
-          onClick={() => setOpen((v) => (v === 'project' ? null : 'project'))}
+          onClick={() => {
+            setManualOpen(false);
+            setOpen((v) => (v === 'project' ? null : 'project'));
+          }}
         >
           <span className="rs-picker-icon">▤</span>
           <span className="rs-picker-name">工程 {state.projects.length}</span>
           <span className="rs-picker-caret">{open === 'project' ? '▴' : '▾'}</span>
         </button>
         <button
+          ref={addProjectBtnRef}
+          type="button"
           className="btn-icon rs-picker-add"
           title="添加工程目录"
           disabled={picking}
@@ -121,6 +186,38 @@ export function ResourcePicker(): React.ReactElement {
         >
           {picking ? '…' : '+'}
         </button>
+
+        {manualOpen && (
+          <div className="rs-inline-add">
+            <input
+              ref={manualInputRef}
+              value={manualPath}
+              onChange={(e) => setManualPath(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void submitManualPath();
+                if (e.key === 'Escape') setManualOpen(false);
+              }}
+              placeholder="输入或粘贴工程目录路径，如 D:\work\app"
+              disabled={picking}
+            />
+            <button
+              type="button"
+              className="btn primary"
+              disabled={picking || !manualPath.trim()}
+              onClick={() => void submitManualPath()}
+            >
+              添加
+            </button>
+            <button
+              type="button"
+              className="btn-icon sm"
+              title="关闭"
+              onClick={() => setManualOpen(false)}
+            >
+              ×
+            </button>
+          </div>
+        )}
 
         {open === 'project' && (
           <ul className="rs-menu">

@@ -25,7 +25,10 @@ import { buildLinks } from './links.js';
 import { buildEntries } from '../taxonomy/entries.js';
 import { buildChains } from '../taxonomy/chains.js';
 import { buildMethodEdges } from '../taxonomy/methodEdges.js';
+import { applyInheritanceRoles } from '../taxonomy/inheritance.js';
 import { applyRoleRefinement } from '../taxonomy/roles.js';
+import { applyStructuralClassification } from '../taxonomy/structure.js';
+import { applyTopologyShapeRules } from '../taxonomy/topologyShape.js';
 import { classifyMethods, applyMethodClassification } from '../taxonomy/methodRoles.js';
 import { settleUnclassified } from '../taxonomy/unclassified.js';
 import { createProfileContext } from '../taxonomy/profiles/index.js';
@@ -420,28 +423,31 @@ export async function scanWorkspace(
   refineByProviders(allUnits);
   resolveDependsChains(allUnits, providerIndex);
 
-  // ══════════════════════════════════════════════════════════
-  // ★★★ v10：触达画像 —— 分层的**唯一结构判据**
-  // ══════════════════════════════════════════════════════════
-  //
-  //   ★ 为什么在接口合并**之后**：
-  //     Spring 的 `FooService`（接口）本身没有方法也没有字段注入，
-  //     依赖全在 `FooServiceImpl` 里。
-  //     合并后接口拿到了实现的依赖 → `touches` 才算得准。
-  //
-  //   ★ 为什么在角色修正**之前**：
-  //     角色修正要用 `touches` 来纠正「注解与结构矛盾」的判定。
+  // ── 规则上下文（基于实际单元注解、导入、技术栈自动激活框架增强规则包）──
+  const profileCtx = createProfileContext(
+    allUnits.map((u) => u.stack),
+    [],
+    allUnits,
+  );
+
+  // ── Step 2：代码结构与框架注解分类（无命名猜测）──
+  applyStructuralClassification(allUnits, profileCtx);
+
+  // ── Step 3：触达画像（外部 IO + 领域依赖）──
   const typeIndex = buildTypeIndex(allUnits);
   for (const unit of allUnits) {
-    const t = computeTouches(unit, typeIndex);
+    const t = computeTouches(unit, typeIndex, profileCtx);
     if (t) unit.touches = t;
   }
 
-  // ── ★★★ 角色修正（看关系定层）──
-  //   扫描时只能看单元自己的形态（注解 / 类名 / 目录名），
-  //   但很多单元自己什么都不说（FastAPI 的 task/service.py 就是）。
-  //   这一步用**谁在引用它**来补上角色 —— 必须在 links 之后、entries 之前。
-  applyRoleRefinement(allUnits, links);
+  // ── Step 4：强依赖图角色修正（不动点迭代）──
+  applyRoleRefinement(allUnits, links, profileCtx);
+
+  // ── Step 5：同工程继承与契约层级传播 ──
+  applyInheritanceRoles(allUnits, links, profileCtx);
+
+  // ── Step 6：全局图拓扑形状约束（高扇入工具 / 隐式入口 / 伪入口复核）──
+  applyTopologyShapeRules(allUnits, links, profileCtx);
 
   // ── 跨工程引用匹配：把 HTTP 证据加到后端单元的候选 ──
   for (const edge of matchHttpRoutes(allUnits)) {
@@ -509,7 +515,6 @@ export async function scanWorkspace(
   //   ★ 这一步做两件事：
   //     ① 给每个方法写 `methodRoles`（方法自己的层判定）
   //     ② 汇总成类级的 `roleSummary`，并**校正**类级 `role`
-  const profileCtx = createProfileContext(allUnits.map((u) => u.stack));
   const methodRoles = classifyMethods({
     units: allUnits,
     entries,
@@ -518,28 +523,9 @@ export async function scanWorkspace(
   });
   applyMethodClassification(allUnits, methodRoles);
 
-  // ══════════════════════════════════════════════════════════
-  // ★★★ v25：**未分类结算** —— 判不出的进「未分类」目录
-  // ══════════════════════════════════════════════════════════
-  //
-  //   ★ 必须在**所有判定路径之后**：
-  //     ① 扫描期（注解 / 名称）
-  //     ② 修正期（拓扑：`refineRoles`）
-  //     ③ 汇总期（方法投票：`applyMethodClassification`）
-  //
-  //   ★ 三条路径都没结论的，才是真的判不出来 ——
-  //     「宁缺毋滥」：不猜。
+  // ── Step 7：未分类结算（宁缺毋滥，留待 Agent 二次强化）──
   settleUnclassified(allUnits);
 
-  // ── 链路（Chain）──
-  //
-  // ★ v9：传入 `ifaceByImpl` —— 方法级边要归一化到接口上，
-  //   否则实现类被折叠后，边指向了不存在的节点。
-  //
-  // ★★★ v2：方法级边**提前算一次**，既喂给链路，又写进事实层顶层。
-  //   ★ 为什么提到事实层顶层：
-  //     之前方法边只藏在每条 chain 里面，想回答「这个方法到底被谁调用过」
-  //     只能遍历所有链路再拼；v2 把它独立成一层，可以直接查、可以直接画全局调用图。
   const globalMethodEdges = buildMethodEdges({
     units: allUnits,
     links,
@@ -552,6 +538,7 @@ export async function scanWorkspace(
     units: allUnits,
     methodEdges: globalMethodEdges,
     ifaceByImpl: mergeResult.ifaceByImpl,
+    ctx: profileCtx,
   });
 
   // ══════════════════════════════════════════════════════════

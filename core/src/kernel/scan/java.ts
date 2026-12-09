@@ -1,7 +1,12 @@
-﻿import type { CodeUnit, RoleSource, Route, TableRef } from '../ir/index.js';
+﻿import type { CodeUnit, Route, StructuralSignals, TableRef } from '../ir/index.js';
+import { unknownRole } from '../ir/index.js';
 import type { RawEntry, StackAdapter } from './adapter.js';
-import { inferModuleCandidates, kindFromName, unitId } from './adapter.js';
+import { inferModuleCandidates, unitId } from './adapter.js';
 import { createProfileContext } from '../taxonomy/profiles/index.js';
+import {
+  classifyUnitByResourceSignals,
+  classifyUnitStructure,
+} from '../taxonomy/structure.js';
 import { CLASS_RE } from './java/types.js';
 import {
   collectAnnotations,
@@ -10,10 +15,9 @@ import {
   parseStringList,
   ruleFromAnnotations,
 } from './java/annotations.js';
-import { roleOfClass, roleOfInterface } from './java/roles.js';
 import { buildMethodSigs, extractFieldTypes, extractMethods } from './java/methods.js';
 import { extractFields, splitTopLevel, unwrapType } from './java/params.js';
-import { extractDeps, extractJavaRefs } from './java/refs.js';
+import { extractAllImports, extractDeps, extractJavaRefs, extractSuperTypes } from './java/refs.js';
 import { extractRoutes, httpMethodOf, isOutboundClient, joinPath } from './java/routes.js';
 import { detectJavaResourceUse } from './java/resources.js';
 import {
@@ -107,43 +111,26 @@ export const javaAdapter: StackAdapter = {
     //   ★ 名字判出来的只能享受「可纠正」的待遇：
     //     `LoginRateLimiter`（@Service，真注解）→ 功能层（对）
     //     `SomeHelper`（靠 *Helper 名字）      → 也被当硬事实（错）
+    const imports = extractAllImports(source);
+    const superTypes = extractSuperTypes(source);
+    const modifiers = extractJavaModifiers(classMatch[0] ?? '');
+
     const rule = ruleFromAnnotations(annotations, profileCtx);
     const kindFromAnn = rule?.kind as CodeUnit['kind'] | undefined;
-    const kind: CodeUnit['kind'] = kindFromAnn ?? kindFromName(className) ?? 'support';
-    // ★ 来源标记 —— 注解 = 事实，名字 = 约定
-    const kindSource: RoleSource = kindFromAnn ? 'fact' : 'name';
+    const isInterface = modifiers.includes('interface') || /^\s*(?:public\s+)?interface\s+\w+/m.test(source);
+    const hasStorageContract = Boolean(superTypes.length && profileCtx.storageContract(superTypes));
+    const kind: CodeUnit['kind'] = kindFromAnn ?? (hasStorageContract ? 'repository' : 'support');
 
-    // ★ interface 声明 —— Spring 的接口/实现分离
-    //   接口本身也是链路的一环（Controller 注入的就是它）
-    //   MyBatis Mapper 是 interface + @Mapper 注解 → 持久层
-    const isInterface = /^\s*(?:public\s+)?interface\s+\w+/m.test(source);
     let finalKind: CodeUnit['kind'] = isInterface
       ? kind === 'repository'
         ? 'repository'
         : 'interface'
       : kind;
 
-    // ══════════════════════════════════════════════════════════
-    // ★★★ v11：**Lombok 数据载体** —— `@Data` / `@Value` / `@Builder` 的纯数据类
-    // ══════════════════════════════════════════════════════════
-    //
-    //   ★ 判据（语法级事实，不靠名字）：
-    //     ① 有 Lombok 数据注解
-    //     ② 类里**没有方法**（只有字段）
-    //     ③ 有字段
     const lombokData =
       LOMBOK_DATA_ANNOTATIONS.some((a) => annotationNames.includes(a)) &&
       !hasMethodDeclaration(source) &&
       hasFieldDeclaration(source);
-    if (lombokData && finalKind === 'support') {
-      // ★ kind 也要改成 data —— 否则树的「数据体」分类会漏掉它
-      finalKind = 'dto';
-    }
-
-    // ★ 语义角色 —— **规则包优先**
-    const baseRole = isInterface
-      ? roleOfInterface(className, annotations, profileCtx, kindSource)
-      : roleOfClass(finalKind, className, annotations, profileCtx, kindSource);
 
     // 表
     const tables: TableRef[] = [];
@@ -154,62 +141,99 @@ export const javaAdapter: StackAdapter = {
       tables.push({ key: key ?? tableName, schema, belong: 'primary', via: 'orm' });
     }
 
-    // ══════════════════════════════════════════════════════════
-    // ★★★ v25：**出站客户端短路** —— Feign 不是入口
-    // ══════════════════════════════════════════════════════════
-    //
-    //   ★ `@FeignClient` 接口上的 `@GetMapping` 是**出站契约**，
-    //     不是入站路由 —— 不能生成 entry。
-    const outboundClient = isOutboundClient(annotationNames);
-
     // 方法切分（一次，后面多处复用）
     const rawMethods = extractMethods(source);
+    const nonDeclRawMethods = rawMethods.filter((m) => m.isDeclaration !== true);
 
-    // 路由
-    const routes: Route[] = extractRoutes(rawMethods, routeBase, outboundClient);
-
-    // 方法签名（带调用边）
+    // 方法签名（带调用边与方法结构信号）
     const fieldTypes = extractFieldTypes(source);
     const methods = buildMethodSigs(
-      rawMethods.filter((m) => m.isDeclaration !== true),
+      nonDeclRawMethods,
       fieldTypes,
       className,
       unwrapType,
     );
 
-    // DTO 字段
-    const fields: { name: string; type: string; required: boolean }[] = [];
-    if (
-      kind === 'request' ||
-      kind === 'response' ||
-      kind === 'dto' ||
-      kind === 'po' ||
-      kind === 'vo' ||
-      kind === 'bo' ||
-      // ★ v11：Lombok 数据载体也要抽字段 ——
-      //   否则它的字段信息全丢，用户看不到「这个数据体装了什么」。
-      lombokData
-    ) {
-      fields.push(...extractFields(source));
-    }
+    const rawFields = extractFields(source);
+    const recordFields = extractRecordFields(source, modifiers);
+    const allFields = [...rawFields, ...recordFields];
+    const instanceFields = allFields.filter((f) => !f.modifiers?.includes('static'));
+    const nonStaticMethods = methods.filter((_, i) => !nonDeclRawMethods[i]?.isStatic);
 
-    // ★ 跨文件引用 —— 这是链路能往下走的关键。
+    const isConstantOrEnum =
+      (modifiers.includes('enum') && !methods.some((m) => (m.calls?.length ?? 0) > 0)) ||
+      (!isInterface &&
+        allFields.length > 0 &&
+        allFields.every(
+          (f) => f.modifiers?.includes('static') && f.modifiers?.includes('final'),
+        ) &&
+        nonDeclRawMethods.length === 0);
+
+    const isException = superTypes.some((t) => /(?:Exception|Error|Throwable)$/.test(t));
+    const hasProcessEntry = /\bpublic\s+static\s+void\s+main\s*\(\s*String\s*(?:\[\]|\.\.\.)\s*\w*\s*\)/.test(
+      source,
+    );
+
+    const hasOnlyFieldsAndAccessors =
+      !isInterface &&
+      !isConstantOrEnum &&
+      (lombokData ||
+        (instanceFields.length > 0 &&
+          nonStaticMethods.every((m) => m.signals?.isTrivialAccessor === true) &&
+          methods.every((m) => !(m.calls?.length))));
+
+    const isStatelessUtility =
+      !isInterface &&
+      !isConstantOrEnum &&
+      !hasProcessEntry &&
+      instanceFields.length === 0 &&
+      nonDeclRawMethods.length > 0 &&
+      nonDeclRawMethods.every((m) => m.isStatic === true);
+
+    const signals: StructuralSignals = {
+      annotations: annotationNames.length ? [...new Set(annotationNames)] : undefined,
+      superTypes: superTypes.length ? superTypes : undefined,
+      imports: imports.length ? imports : undefined,
+      modifiers: modifiers.length ? modifiers : undefined,
+      isConstantOrEnum: isConstantOrEnum || undefined,
+      isException: isException || undefined,
+      hasOnlyFieldsAndAccessors: hasOnlyFieldsAndAccessors || undefined,
+      isStatelessUtility: isStatelessUtility || undefined,
+      hasProcessEntry: hasProcessEntry || undefined,
+    };
+
+    const unitStub = {
+      id: unitId(ctx.projectId, 'java', className),
+      projectId: ctx.projectId,
+      stack: 'java' as const,
+      role: unknownRole(),
+      fqn: packageName ? `${packageName}.${className}` : className,
+      file,
+      kind: finalKind,
+      belong: 'primary' as const,
+      signals,
+      methods,
+    };
+
+    // 出站客户端契约判定走规则包，不再硬编码
+    const outboundClient =
+      profileCtx.isOutboundContract(unitStub) || isOutboundClient(annotationNames);
+
+    // 路由
+    const routes: Route[] = extractRoutes(rawMethods, routeBase, outboundClient);
+
+    // 跨文件引用与类级依赖
     const refs = extractJavaRefs(source, className);
-
-    // ★ 类级依赖 —— UML 类图的「字段」区
     const deps = extractDeps(source, className);
 
-    // ★★★ v11：**Lombok 数据载体** —— 合成 getter / setter
+    // Lombok 数据载体合成访问器
     const lombokMethods = lombokData
       ? synthesizeLombokAccessors(
-          extractFields(source).map((f) => ({ name: f.name, type: f.type })),
+          allFields.map((f) => ({ name: f.name, type: f.type })),
         )
       : [];
 
-    // ★★★ v11：**MyBatis-Plus 空 Mapper** —— 补上继承来的方法
-    //
-    //   ★ v25：方法集从**规则包**取（`ctx.inheritedMethods`），
-    //     不再在这里硬编码一份。
+    // MyBatis-Plus 空 Mapper 补全继承方法
     const mapperMethods = synthesizeMapperMethods({
       kind: finalKind,
       className,
@@ -222,31 +246,60 @@ export const javaAdapter: StackAdapter = {
         ? [...methods, ...lombokMethods, ...mapperMethods]
         : methods;
 
-    return [
-      {
-        id: unitId(ctx.projectId, 'java', className),
-        projectId: ctx.projectId,
-        stack: 'java',
-        role: baseRole,
-        fqn: packageName ? `${packageName}.${className}` : className,
-        file,
-        kind: finalKind,
-        belong: 'primary',
-        moduleCandidates: inferModuleCandidates(file, ctx),
-        domain: parseStringArg(domain ?? '') ?? undefined,
-        domains: secondary.length ? secondary : undefined,
-        tables: tables.length ? tables : undefined,
-        routes: routes.length ? routes : undefined,
-        // ★ v11：补上继承方法后的完整方法集
-        methods: allMethods.length ? allMethods : undefined,
-        fields: fields.length ? fields : undefined,
-        refs: refs.length ? refs : undefined,
-        deps: deps.length ? deps : undefined,
-        // ★★★ 资源使用画像 —— 分层的核心判据（与 Python 同构）
-        //   ★ 类型级 + 注解级（注解级走规则包）
-        resourceUse: detectJavaResourceUse(source, annotationNames, profileCtx),
-      },
-    ];
+    const unit: CodeUnit = {
+      id: unitStub.id,
+      projectId: ctx.projectId,
+      stack: 'java',
+      role: unknownRole(),
+      fqn: unitStub.fqn,
+      file,
+      kind: finalKind,
+      belong: 'primary',
+      moduleCandidates: inferModuleCandidates(file, ctx),
+      domain: parseStringArg(domain ?? '') ?? undefined,
+      domains: secondary.length ? secondary : undefined,
+      tables: tables.length ? tables : undefined,
+      routes: routes.length ? routes : undefined,
+      methods: allMethods.length ? allMethods : undefined,
+      refs: refs.length ? refs : undefined,
+      deps: deps.length ? deps : undefined,
+      resourceUse: detectJavaResourceUse(source, annotationNames, profileCtx),
+      signals,
+    };
+
+    // 结构/框架规则定初态（禁止命名猜测）
+    const structuralRole = classifyUnitStructure(unit, profileCtx);
+    if (structuralRole) unit.role = structuralRole;
+
+    const resourceRole = classifyUnitByResourceSignals(unit, profileCtx);
+    if (resourceRole) unit.role = resourceRole;
+
+    // 同步 kind 与数据字段（纯字段载体需要保留 fields 供画布/契约消费）
+    if (
+      unit.role.category === 'data' &&
+      (finalKind === 'support' || finalKind === 'interface')
+    ) {
+      unit.kind = tables.length ? 'po' : 'dto';
+    } else if (unit.role.layer === 'foundation' && unit.role.foundationKind === 'storage' && finalKind === 'interface') {
+      unit.kind = 'repository';
+    }
+
+    if (
+      unit.kind === 'request' ||
+      unit.kind === 'response' ||
+      unit.kind === 'dto' ||
+      unit.kind === 'po' ||
+      unit.kind === 'vo' ||
+      unit.kind === 'bo' ||
+      lombokData ||
+      unit.role.category === 'data'
+    ) {
+      if (allFields.length) {
+        unit.fields = allFields.map(({ name, type, required }) => ({ name, type, required }));
+      }
+    }
+
+    return [unit];
   },
 
   /**
@@ -311,17 +364,13 @@ export const javaAdapter: StackAdapter = {
   classifySatellite(_file, source): 'cache' | 'util' | 'config' | 'mq' | 'other' | undefined {
     const classMatch = CLASS_RE.exec(source);
     if (!classMatch) return undefined;
-    const className = classMatch[1]!;
     const { annotations } = parseClassAnnotations(source, classMatch.index);
     const names = annotations.map((a) => a.name);
 
-    if (names.some((n) => /Redis|Cache|Kafka|Rabbit|RocketMQ|Mq|Queue/i.test(n))) {
-      return 'cache';
-    }
-    if (names.some((n) => /Mq|Queue|Producer|Consumer|Topic/i.test(n))) return 'mq';
-    if (names.some((n) => /Configuration|Properties|Setting/i.test(n))) return 'config';
-    if (/(Util|Helper|Utils|Converter|Assembler|Factory)$/.test(className)) return 'util';
-    if (/RedisTemplate|StringRedisTemplate|Jedis/.test(source)) return 'cache';
+    if (names.some((n) => /Redis|Cache/i.test(n))) return 'cache';
+    if (names.some((n) => /Kafka|Rabbit|RocketMQ|Jms|Stream/i.test(n))) return 'mq';
+    if (names.some((n) => n === 'Configuration' || n === 'ConfigurationProperties')) return 'config';
+    if (/RedisTemplate|StringRedisTemplate|Jedis|Redisson/.test(source)) return 'cache';
     return undefined;
   },
 
@@ -370,3 +419,29 @@ export const javaAdapter: StackAdapter = {
  *   保留这个导出是为了不破坏外部引用。
  */
 export { detectJavaResourceUse } from './java/resources.js';
+
+function extractJavaModifiers(declHeader: string): string[] {
+  const mods: string[] = [];
+  for (const kw of ['abstract', 'final', 'static', 'interface', 'enum', 'record']) {
+    if (new RegExp(`\\b${kw}\\b`).test(declHeader)) mods.push(kw);
+  }
+  return mods;
+}
+
+function extractRecordFields(
+  source: string,
+  modifiers: string[],
+): { name: string; type: string; required: boolean; modifiers?: string }[] {
+  if (!modifiers.includes('record')) return [];
+  const m = /\brecord\s+\w+(?:<[^>]*>)?\s*\(([^)]*)\)/.exec(source);
+  if (!m?.[1]?.trim()) return [];
+  const out: { name: string; type: string; required: boolean; modifiers?: string }[] = [];
+  for (const part of splitTopLevel(m[1])) {
+    const cleaned = part.replace(/@[\w.]+(\([^)]*\))?/g, '').trim();
+    const bits = cleaned.split(/\s+/);
+    const name = bits.pop();
+    const type = bits.join(' ');
+    if (name && type) out.push({ name, type, required: true, modifiers: 'final' });
+  }
+  return out;
+}

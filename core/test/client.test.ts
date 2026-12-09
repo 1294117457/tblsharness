@@ -240,3 +240,60 @@ describe('CodialClient —— API 覆盖面', () => {
     }
   });
 });
+
+describe('CodialClient —— 目录选择与超时覆盖', () => {
+  it('pickDirectory / pickFile 发送正确请求并保留服务端 error', async () => {
+    const { fetchImpl, calls } = mockFetch({
+      cancelled: false,
+      error: '选择框启动失败',
+    });
+    const client = new CodialClient({ url: 'http://x', fetch: fetchImpl });
+
+    const dirRes = await client.pickDirectory('选择目录', 'D:/work', { x: 320, y: 140 });
+    expect(calls[0]?.url).toBe('http://x/api/pick/directory');
+    expect(calls[0]?.init.method).toBe('POST');
+    expect(JSON.parse(String(calls[0]?.init.body))).toEqual({
+      title: '选择目录',
+      startDir: 'D:/work',
+      anchor: { x: 320, y: 140 },
+    });
+    expect(dirRes).toEqual({ cancelled: false, error: '选择框启动失败' });
+
+    const fileRes = await client.pickFile('选择文件');
+    expect(calls[1]?.url).toBe('http://x/api/pick/file');
+    expect(JSON.parse(String(calls[1]?.init.body))).toEqual({
+      title: '选择文件',
+      startDir: undefined,
+    });
+    expect(fileRes).toEqual({ cancelled: false, error: '选择框启动失败' });
+  });
+
+  it('pickDirectory 覆盖短默认超时，不会被 20ms 默认超时误杀', async () => {
+    const fetchImpl = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, 60);
+        init?.signal?.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(timer);
+            reject(init.signal?.reason ?? new Error('aborted'));
+          },
+          { once: true },
+        );
+      });
+      return new Response(JSON.stringify({ cancelled: false, path: '/ok' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    const client = new CodialClient({
+      url: 'http://x',
+      timeout: 20,
+      fetch: fetchImpl as unknown as typeof globalThis.fetch,
+    });
+
+    await expect(client.status()).rejects.toThrow();
+    await expect(client.pickDirectory()).resolves.toEqual({ cancelled: false, path: '/ok' });
+  });
+});

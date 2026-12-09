@@ -75,8 +75,8 @@ describe('资源类型库 —— IO 类型 → 基础层细分', () => {
 // ② 纯逻辑 → 功能层（用户决策 1）
 // ════════════════════════════════════════════════════════════
 
-describe('纯逻辑归功能层', () => {
-  it('core 层的纯计算文件 → 功能层', () => {
+describe('纯逻辑与拓扑定层（零目录/命名猜测）', () => {
+  it('纯计算文件未声明 IO 与调用者时，不凭 /core/ 目录猜层，被入口调用后归功能层', () => {
     const unit = scanPython(
       'core/transform.py',
       `
@@ -88,10 +88,12 @@ def normalize(series, factor):
     return series * factor + scale
 `,
     );
-    expect(unit.role.layer).toBe('function');
+    expect(unit.role.category).not.toBe('data');
+    expect(unit.role.layer).toBeUndefined();
+    expect(unit.role.supportKind).toBe('unknown');
   });
 
-  it('core 层一旦 import 了 IO 库 → 不再是纯逻辑', () => {
+  it('core 层一旦直接执行 IO 命令 → 基础层·存储', () => {
     const unit = scanPython(
       'core/loader.py',
       `
@@ -107,7 +109,7 @@ def load(session):
     expect(unit.role.foundationKind).toBe('storage');
   });
 
-  it('指标计算模块（零 IO）→ 功能层，而不是数据体', () => {
+  it('指标计算模块（零 IO）不当作数据体（保持纯计算/待图拓扑归位）', () => {
     const unit = scanPython(
       'core/indicators/ma.py',
       `
@@ -118,7 +120,7 @@ def ma(closes, window):
 `,
     );
     expect(unit.role.category).not.toBe('data');
-    expect(unit.role.layer).toBe('function');
+    expect(unit.role.layer).not.toBe('foundation');
   });
 });
 
@@ -523,34 +525,25 @@ engine = create_async_engine(DATABASE_URL)
 //
 // ★ 这组用例把这三条都钉死。
 
-describe('v5 回归 · 仓储层锁（不再被调用者层级改写）', () => {
-  it('★ 仓储包里的文件（自己不写 SQL）→ 基础层·存储', () => {
-    // ★ 真实代码（collector/capital_repo.py 的形态）：
-    //   repo 层铁律 —— session 由 service 传入、不 commit、不开 session
-    //   → 全文没有 select() → 之前被「纯逻辑 → 功能层」判错
+describe('v5 回归 · 零目录与命名猜测边界', () => {
+  it('★ 直接在 session 上下 SQL 命令 → 基础层·存储（不依赖 *Repository 后缀或 /repo/）', () => {
     const unit = scanPython(
-      'src/context/collector/repo/repository/capital_repo.py',
+      'src/context/custom/data_store.py',
       `
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from context.collector.repo.base import replace_rows_for_date
 
 
-class CapitalRepository:
-    """★ 资金面仓储。"""
-
-    @staticmethod
-    async def replace_block_trade(session: AsyncSession, trade_date, rows: list[dict]) -> int:
-        return await replace_rows_for_date(
-            session, CapBlockTradeDB, rows, "trade_date", trade_date,
-            conflict_cols=["trade_date", "symbol", "price", "volume"],
-        )
+class ArbitraryStoreName:
+    async def fetch_rows(self, session: AsyncSession, trade_date):
+        return await session.execute(select(trade_date))
 `,
     );
     expect(unit.role.layer).toBe('foundation');
     expect(unit.role.foundationKind).toBe('storage');
   });
 
-  it('★ 仓储包的 __init__.py → 基础层·存储', () => {
+  it('★ 仓储包下的纯导出 __init__.py 不凭 /repo/ 目录强行归基础层（宁缺毋滥）', () => {
     const unit = scanPython(
       'src/context/collector/repo/repository/__init__.py',
       `
@@ -559,13 +552,11 @@ from context.collector.repo.repository.capital_repo import CapitalRepository
 __all__ = ["CapitalRepository"]
 `,
     );
-    expect(unit.role.layer).toBe('foundation');
+    expect(unit.role.layer).toBeUndefined();
+    expect(unit.role.supportKind).toBe('unknown');
   });
 
   it('★ service 里内嵌的 Repository 类不该把整个 service 拖进基础层', () => {
-    // ★ 真实踩坑（collector/adj_factor_service.py）：
-    //   文件里 class AdjFactorService: 里面又 class AdjFactorRepository:
-    //   → 「文件里有 Repository 类」判据太宽 → 整个 service 被误判
     const unit = scanPython(
       'src/context/collector/service/tech/adj_factor_service.py',
       `
@@ -573,11 +564,7 @@ from context.collector.repo.repository.tech_repo import TechRepository
 
 
 class AdjFactorService:
-    """★ 复权因子 service（增量采集）。"""
-
     class AdjFactorRepository:
-        """★ 内嵌仓储。"""
-
         pass
 
     async def collect(self, trade_date):
@@ -585,13 +572,11 @@ class AdjFactorService:
         return await self._save(rows)
 `,
     );
-    // ★ 主符号是 Service → 功能层
-    expect(unit.role.layer).toBe('function');
+    expect(unit.role.layer).not.toBe('foundation');
+    expect(unit.role.category).not.toBe('data');
   });
 
   it('★ 业务基类名里的 "Base" 不该被当成 ORM 实体', () => {
-    // ★ 真实踩坑：class FinBalancesheetService(FinStatementServiceBase)
-    //   → 基类名含 "Base" → 误判成 po（数据结构）→ data 层
     const unit = scanPython(
       'src/context/collector/service/fundamental/fin_balancesheet_service.py',
       `
@@ -604,7 +589,7 @@ class FinBalancesheetService(FinStatementServiceBase):
 `,
     );
     expect(unit.role.category).not.toBe('data');
-    expect(unit.role.layer).toBe('function');
+    expect(unit.role.layer).not.toBe('foundation');
   });
 });
 

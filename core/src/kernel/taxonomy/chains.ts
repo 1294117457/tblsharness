@@ -13,6 +13,8 @@ import type {
 } from '../ir/index.js';
 import { isCrossCut } from '../ir/index.js';
 import type { Link } from '../ir/link.js';
+import { DEFAULT_PROFILE_CONTEXT } from './profiles/index.js';
+import type { ProfileContext } from './profiles/types.js';
 import {
   buildMethodEdges,
   findEntryMethod,
@@ -128,13 +130,15 @@ export interface BuildChainsOptions {
    *     否则实现类被折叠后，边指向了不存在的节点。
    */
   ifaceByImpl?: Map<string, string>;
+  /** 框架规则上下文（用于识别存储契约继承） */
+  ctx?: ProfileContext;
 }
 
 /**
  * ★ 构建全部链路 —— 每个入口一条。
  */
 export function buildChains(options: BuildChainsOptions): Chain[] {
-  const { links, entries, units, ifaceByImpl } = options;
+  const { links, entries, units, ifaceByImpl, ctx = DEFAULT_PROFILE_CONTEXT } = options;
   const unitById = new Map(units.map((u) => [u.id, u]));
 
   // 出向边索引：unit → 它引用的 unit
@@ -359,7 +363,7 @@ export function buildChains(options: BuildChainsOptions): Chain[] {
           //   ★ 绑定一个「合成的」方法引用 ——
           //     让 UI 能显示 `selectPage()`，并保留方法级连线。
           if (!targetMethod) {
-            if (!isInheritedMethodTarget(targetUnit)) continue;
+            if (!isInheritedMethodTarget(targetUnit, ctx)) continue;
             // ★★★ v11：同样「先到先得」——
             //   一个 Mapper 上可能有多条继承方法边（insert / selectList / …），
             //   只保留**最短路径**上的那一个。
@@ -1088,15 +1092,21 @@ function indexOfMethod(unit: CodeUnit, name: string): number | undefined {
  *   · 简单名以 `Mapper` / `Dao` 结尾
  *   · 且 refs 里有 `BaseMapper` / `BaseMapperPlus` 的继承
  */
-function isInheritedMethodTarget(unit: CodeUnit): boolean {
+function isInheritedMethodTarget(
+  unit: CodeUnit,
+  ctx: ProfileContext = DEFAULT_PROFILE_CONTEXT,
+): boolean {
   if (unit.kind === 'repository') return true;
-  const simple = unit.fqn.split('.').pop() ?? unit.fqn;
-  if (!/(Mapper|Dao)$/.test(simple)) return false;
-  return (unit.refs ?? []).some((r) => {
-    if (r.note !== '继承') return false;
-    const s = r.target.split('.').pop() ?? r.target;
-    return s === 'BaseMapper' || s === 'BaseMapperPlus';
-  });
+  if (unit.role.layer === 'foundation' && unit.role.foundationKind === 'storage' && unit.role.roleSource === 'fact') {
+    return true;
+  }
+  const superTypes = [
+    ...(unit.signals?.superTypes ?? []),
+    ...(unit.refs ?? [])
+      .filter((r) => r.note === '继承')
+      .map((r) => r.target.split('.').pop() ?? r.target),
+  ];
+  return Boolean(superTypes.length && ctx.storageContract(superTypes));
 }
 
 /** 按工程分组链路。 */

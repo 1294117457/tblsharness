@@ -30,7 +30,6 @@ export type ViewMode =
 
 /** 模态框类型。 */
 export type ModalState =
-  | { kind: 'project' }
   | { kind: 'connection'; id?: string }
   | { kind: 'domain-proposal' }
   | null;
@@ -83,8 +82,8 @@ export interface AppActions {
   openModal: (modal: ModalState) => void;
   closeModal: () => void;
   toggleCollapse: (id: string) => void;
-  /** 直接上报一条错误（给行内操作用）。 */
-  reportError: (message: string) => void;
+  /** 直接上报或清空错误提示（给行内操作用）。 */
+  reportError: (message: string | null) => void;
 
   // ── 工作区 ──
   switchWorkspace: (root: string) => Promise<void>;

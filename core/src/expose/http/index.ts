@@ -6,6 +6,15 @@ import { flagsFromQuery } from '../../kernel/views/relations.js';
 import type { DetailFlags } from '../../kernel/views/relations.js';
 import { StaleFactsError } from '../../kernel/store/factsStore.js';
 import { createInstanceId, registerInstance, unregisterInstance } from './daemon.js';
+import type { PickAnchor } from './contract.js';
+
+function parsePickAnchor(raw: unknown): PickAnchor | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const x = Number((raw as { x?: unknown }).x);
+  const y = Number((raw as { y?: unknown }).y);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return undefined;
+  return { x: Math.round(x), y: Math.round(y) };
+}
 
 /**
  * ★★★ v12：信息密度参数归一化。
@@ -674,6 +683,7 @@ async function dispatchApi(
       const result = await codial.pickDirectory({
         startDir: body.startDir ? String(body.startDir) : undefined,
         title: body.title ? String(body.title) : undefined,
+        anchor: parsePickAnchor(body.anchor),
       });
       return json(200, result);
     }
@@ -684,6 +694,7 @@ async function dispatchApi(
         startDir: body.startDir ? String(body.startDir) : undefined,
         title: body.title ? String(body.title) : undefined,
         filter: body.filter ? String(body.filter) : undefined,
+        anchor: parsePickAnchor(body.anchor),
       });
       return json(200, result);
     }

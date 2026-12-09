@@ -65,10 +65,18 @@ codial/
 ├── package.json                  # npm workspaces 根配置（build / test / typecheck 脚本）
 ├── tsconfig.base.json            # 严格 TypeScript 基线配置（ES2022, strict: true）
 ├── README.md                     # 项目简介、CLI 用法与快速上手
-├── MVP.md                        # IR v2/v3 早期架构设计与核心决策沉淀
-├── 方向.md                        # 分层模型与画布去重演进笔记（截至 v27）
-├── uml.md                        # UML 类图六类关系建模设想
-├── docs/publishing.md            # @dustporridge/codial 发布指南
+├── docs/                         # ★ 工程架构、设计与演进文档目录
+│   ├── ARCHITECTURE.md           # 当前工程实现总结与架构文档（本文档）
+│   ├── 01-静态分类体系与规则分层.md   # 第 1～2 层：基础通用规则与框架增强规则方案
+│   ├── 02-Agent二次强化分类方案.md    # 第 3 层：Agent 二次强化分类与覆盖持久化方案
+│   ├── 03-意图规划与链路聚合模块化.md # 第 4 层：开发者意图规划与链路聚合模块化方案
+│   ├── 04-四级单元知识绑定与研发追踪.md # 方法/类/链路/模块绑定文档、Skill 与进度方案
+│   ├── MVP.md                    # IR v2/v3 早期架构设计与核心决策沉淀
+│   ├── 方向.md                    # 分层模型与画布去重演进笔记（截至 v27）
+│   ├── uml.md                    # UML 类图六类关系建模设想
+│   ├── publishing.md             # @dustporridge/codial 发布指南
+│   └── dev/                      # 内核各模块详细开发文档
+│       └── 静态分类模块开发文档.md # 通用引擎 + 框架规则包架构与扩展示例（Spring/FastAPI/Go）
 ├── scripts/                      # 辅助验证脚本（check-relation-ui/pruning/tree-scroll 等）
 │
 ├── core/                         # ★ 内核包 (@dustporridge/codial-core)
@@ -328,4 +336,4 @@ flowchart TD
 1. **静态扫描器处于正则/词法阶段（Phase 0）**：Java/Python/Vue/React 适配器目前基于正则表达式与词法剥离实现，尚未切换为 tree-sitter 或语言原生 AST；动态派发、反射或复杂泛型链会按设计降级为 `inferred` / `fallback` 或落入 `unclassified` 交由 Agent 处理。
 2. **客户端落地范围**：仓库内目前仅实现 `plugin/web/` 客户端；文档与注释中提到的 Cursor/VSCode 插件（如 `codial-cursor`）及 Electron 宿主属于通过 HTTP 契约对接的独立客户端形态，源码不在本仓库内。
 3. **画布布局与路由依赖现状**：节点布局继续由 `RelationCanvas.tsx` 中的 `layoutCanvas()`（六区主干+挂载网格）承担；连线路由已通过 `libavoidRouting.ts` 正式接入 `@mr_mint/elkjs-libavoid`（`libavoid` WASM）并保留 `edgeRouting.ts` 作为同步降级兜底；`plugin/web/package.json` 中同时声明的 `elkjs` 依赖用于后续自动排版扩展预留，当前尚未启用。
-4. **早期模块编码与文档引用细节**：`core/src/kernel/views/render.ts` 与 `core/src/kernel/views/check.ts` 内部部分早期字符串/注释存在字符编码占位符（`?`）残留；`README.md` 文档索引中提到的 `结合DDD.md` 在当前根目录中不存在。
+4. **早期模块编码细节**：`core/src/kernel/views/render.ts` 与 `core/src/kernel/views/check.ts` 内部部分早期字符串/注释存在字符编码占位符（`?`）残留。

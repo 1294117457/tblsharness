@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import type { WorkspaceConfig, WorkspaceProject } from '../ir/index.js';
 import { projectAbsPath, toRelative } from './paths.js';
@@ -82,9 +83,17 @@ export async function addProject(
   input: { id?: string; name?: string; path: string; stacks?: string[] },
 ): Promise<WorkspaceConfig> {
   const config = await readWorkspace(file);
-  const abs = path.isAbsolute(input.path)
-    ? path.resolve(input.path)
-    : path.resolve(process.cwd(), input.path);
+  const rawPath = input.path.trim();
+  if (!rawPath) throw new Error('工程目录路径不能为空');
+  const expanded =
+    rawPath === '~'
+      ? os.homedir()
+      : rawPath.startsWith('~/') || rawPath.startsWith('~\\')
+        ? path.join(os.homedir(), rawPath.slice(2))
+        : rawPath;
+  const abs = path.isAbsolute(expanded)
+    ? path.resolve(expanded)
+    : path.resolve(process.cwd(), expanded);
   const stat = await fs.stat(abs).catch(() => null);
   if (!stat?.isDirectory()) throw new Error(`目录不存在：${abs}`);
 
@@ -97,11 +106,11 @@ export async function addProject(
     throw new Error(`工程 id 已存在：${id}`);
   }
 
-  const relativePath = toRelative(workspaceRoot, abs);
+  const relativePath = toRelative(workspaceRoot, abs) || '.';
   const stacks = input.stacks ?? (await detectStacks(abs));
   config.projects.push({
     id,
-    name: input.name ?? path.basename(abs),
+    name: input.name?.trim() || path.basename(abs) || abs,
     path: relativePath,
     scan: {
       stacks,

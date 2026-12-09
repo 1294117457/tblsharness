@@ -1,5 +1,7 @@
 import type { CodeUnit, FoundationKind, Touches } from '../ir/index.js';
 import { classifyResourceType } from './resources.js';
+import { DEFAULT_PROFILE_CONTEXT } from './profiles/index.js';
+import type { ProfileContext } from './profiles/types.js';
 
 /**
  * ★★★ v10：触达画像 —— 「这个单元碰了哪些种类的外部资源」。
@@ -69,7 +71,11 @@ const KIND_FIELD: Record<FoundationKind, 'storage' | 'cache' | 'mq' | 'remote'> 
  * @param unit  目标单元
  * @param index 类型名 → 单元 的索引（跨工程）
  */
-export function computeTouches(unit: CodeUnit, index: TypeIndex): Touches | undefined {
+export function computeTouches(
+  unit: CodeUnit,
+  index: TypeIndex,
+  ctx: ProfileContext = DEFAULT_PROFILE_CONTEXT,
+): Touches | undefined {
   const touches: Touches = {};
   const evidence: string[] = [];
 
@@ -80,25 +86,20 @@ export function computeTouches(unit: CodeUnit, index: TypeIndex): Touches | unde
     touches.storage = true;
     evidence.push('仓储契约（@Mapper / @Repository）→ 访问存储');
   }
-  if ((unit.tables?.length ?? 0) > 0) {
+  if ((unit.tables?.length ?? 0) > 0 && unit.role.category !== 'data') {
     touches.storage = true;
     evidence.push(`声明了表 ${unit.tables!.map((t) => t.key).join(', ')} → 访问存储`);
   }
-  if (extendsStorageContract(unit)) {
+  if (extendsStorageContract(unit, ctx)) {
     touches.storage = true;
-    evidence.push('继承 BaseMapper / BaseRepository → 访问存储');
+    evidence.push('继承存储契约（ProfileContext.storageContract）→ 访问存储');
   }
 
   // ══════════════════════════════════════════════════════════
-  // ② 外部资源 —— 从**依赖类型**判定
+  // ② 外部资源 —— 从**依赖类型**与规则包判定
   // ══════════════════════════════════════════════════════════
-  //
-  //   ★ 只看 `deps`（注入 / 持有），不看 `refs`（import）。
-  //   import 一切都不能说明「碰了什么资源」——
-  //   装配点文件 import 一切。
   for (const dep of unit.deps ?? []) {
-    // ── 框架类型（RedisTemplate / KafkaTemplate …）──
-    const kind = classifyResourceType(dep.typeName);
+    const kind = ctx.resourceKind(dep.typeName) ?? classifyResourceType(dep.typeName);
     if (kind) {
       const field = KIND_FIELD[kind];
       if (touches[field] !== true) {
@@ -108,11 +109,10 @@ export function computeTouches(unit: CodeUnit, index: TypeIndex): Touches | unde
       continue;
     }
 
-    // ── 项目内类型 → 解析到单元，看它是什么 ──
     const target = resolveByType(dep.typeName, unit.projectId, index);
     if (!target) continue;
 
-    if (isStorageLike(target)) {
+    if (isStorageLike(target, ctx)) {
       if (touches.storage !== true) {
         touches.storage = true;
         evidence.push(`依赖仓储 ${dep.typeName} → 访问存储`);
@@ -120,27 +120,39 @@ export function computeTouches(unit: CodeUnit, index: TypeIndex): Touches | unde
       continue;
     }
 
-    // ── 非仓储的项目内单元 → 领域依赖 ──
-    //   ★ 排除「纯数据载体」—— deps 抽取时已经排除了 PO/DTO 等。
     if (touches.domain !== true) {
       touches.domain = true;
       evidence.push(`依赖业务单元 ${dep.typeName} → 领域依赖`);
     }
   }
 
-  // ★ 补充：`resourceUse.held` 也是类型级判据
+  // 直接外部资源操作与持有补充
+  if (unit.resourceUse?.direct && touches[KIND_FIELD[unit.resourceUse.direct]] !== true) {
+    const k = unit.resourceUse.direct;
+    touches[KIND_FIELD[k]] = true;
+    evidence.push(`直接操作 ${k} 资源`);
+  }
   if (unit.resourceUse?.held && touches[KIND_FIELD[unit.resourceUse.held]] !== true) {
     touches[KIND_FIELD[unit.resourceUse.held]] = true;
     evidence.push(`持有 ${unit.resourceUse.held} 资源`);
   }
 
+  // 非数据单元若显式导入了外部 IO 库，补入对应外部触达维度
+  if (unit.role.category !== 'data') {
+    for (const imp of unit.signals?.imports ?? []) {
+      const k = ctx.ioLibraryKind(imp);
+      if (!k) continue;
+      const field = KIND_FIELD[k];
+      if (touches[field] !== true) {
+        touches[field] = true;
+        evidence.push(`导入 IO 库 ${imp} → ${k}`);
+      }
+    }
+  }
+
   // ══════════════════════════════════════════════════════════
   // ③ 纯计算 —— 一类都不碰
   // ══════════════════════════════════════════════════════════
-  //
-  //   ★ 要**所有**外部资源类别都不碰，才算 none。
-  //   ★ 但注意：只有**有方法**的单元才谈得上「纯计算」——
-  //   一个空接口（只有方法签名）不该被判成工具。
   const hasExternal = touches.storage || touches.cache || touches.mq || touches.remote;
   if (!hasExternal && !touches.domain) {
     const methods = unit.methods ?? [];
@@ -156,34 +168,39 @@ export function computeTouches(unit: CodeUnit, index: TypeIndex): Touches | unde
 }
 
 /**
- * ★ 继承存储契约 —— `extends BaseMapper<X>` / `extends BaseRepository<X>`。
- *
- * ★ 这是**语法级事实**，比 `*Mapper` 名字可靠得多。
- *   大量项目写 `public interface UserDao extends BaseMapper<UserPO> {}`
- *   连 `@Mapper` 注解都没有 —— 只有继承能识别它。
+ * ★ 继承存储契约 —— 通过 ProfileContext.storageContract 查询框架存储基类。
  */
-function extendsStorageContract(unit: CodeUnit): boolean {
-  for (const ref of unit.refs ?? []) {
-    if (ref.note !== '继承') continue;
-    const target = ref.target ?? '';
-    if (/BaseMapper|BaseRepository|BaseDao|CrudRepository|JpaRepository/i.test(target)) {
-      return true;
-    }
-  }
-  return false;
+function extendsStorageContract(
+  unit: CodeUnit,
+  ctx: ProfileContext = DEFAULT_PROFILE_CONTEXT,
+): boolean {
+  const superTypes = [
+    ...(unit.signals?.superTypes ?? []),
+    ...(unit.refs ?? [])
+      .filter((r) => r.note === '继承')
+      .map((r) => (r.target ?? '').replace(/<.*$/, '').split('.').pop()?.trim() ?? ''),
+  ].filter(Boolean);
+  if (!superTypes.length) return false;
+  return Boolean(ctx.storageContract(superTypes));
 }
 
 /**
  * ★ 这个单元是不是「存储性的」—— 它访问数据库。
- *
- * ★ 判据全是语法事实（不依赖 role，避免循环依赖）：
- *   ① kind='repository'（@Mapper / @Repository 注解）
- *   ② 继承 BaseMapper / BaseRepository
- *   ③ 声明了表
  */
-export function isStorageLike(unit: CodeUnit): boolean {
+export function isStorageLike(
+  unit: CodeUnit,
+  ctx: ProfileContext = DEFAULT_PROFILE_CONTEXT,
+): boolean {
+  if (unit.role.category === 'data') return false;
   if (unit.kind === 'repository') return true;
-  if (extendsStorageContract(unit)) return true;
+  if (
+    unit.role.layer === 'foundation' &&
+    unit.role.foundationKind === 'storage' &&
+    unit.role.roleSource === 'fact'
+  ) {
+    return true;
+  }
+  if (extendsStorageContract(unit, ctx)) return true;
   if ((unit.tables?.length ?? 0) > 0) return true;
   return false;
 }

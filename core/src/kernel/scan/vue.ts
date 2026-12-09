@@ -1,5 +1,10 @@
-import type { CodeUnit, MethodCall, MethodSig, Role } from '../ir/index.js';
-import { foundationRole, role, supportRole, unknownRole } from '../ir/index.js';
+import type { CodeUnit, MethodCall, MethodSig, StructuralSignals } from '../ir/index.js';
+import { unknownRole } from '../ir/index.js';
+import { createProfileContext } from '../taxonomy/profiles/index.js';
+import {
+  classifyUnitByResourceSignals,
+  classifyUnitStructure,
+} from '../taxonomy/structure.js';
 import { detectIoImports } from '../taxonomy/architecture.js';
 import {
   inferModuleCandidates,
@@ -62,31 +67,67 @@ export const vueAdapter: StackAdapter = {
   },
   scan(file, source, ctx): CodeUnit[] {
     const fqn = file.replace(/\.(vue|ts)$/, '');
-    const kind = kindFromPath(file);
+    const isSfc = file.endsWith('.vue');
+    const isComp = isVueComponentSource(source, isSfc);
+    const parsedRoutes = parseVueRoutes(source);
+    const hasRoutes = parsedRoutes.length > 0;
+    const httpCall = hasHttpCall(source);
+    const sdkImport = hasExternalSdkImport(source);
+    const typeOnly = !isComp && isTypeOnlyModule(source);
+
+    const kind = kindFromPath(file, source, { hasRoutes, httpCall, typeOnly, isComp });
     if (!kind) return [];
 
     const domain = /@domain\s+([\w-]+)/.exec(source.slice(0, 400))?.[1];
+    const ioImports = detectIoImports(source, 'vue');
 
-    // ★★★ 真的解析出了 route 定义？—— 这才是「入口」的可靠判据
-    //   ★ 旧版靠文件名（`/router/` 目录）猜 → 误判/漏判都很多
-    const parsedRoutes = parseVueRoutes(source);
-    const hasRoutes = parsedRoutes.length > 0;
+    const modifiers: string[] = [];
+    if (hasRoutes) modifiers.push('route-entry');
+    if (isComp) modifiers.push('vue-component');
+    if (typeOnly) modifiers.push('type-only');
 
-    const role = roleOf(kind, source, hasRoutes, file.endsWith('.vue'));
+    const imports = [
+      ...new Set([
+        ...ioImports,
+        ...[...source.matchAll(/^\s*import\s+(?:[\w*{}\s,]+\s+from\s+)?['"]([^'"]+)['"]/gm)].map(
+          (m) => m[1]!,
+        ),
+      ]),
+    ];
+
+    const signals: StructuralSignals = {
+      imports: imports.length ? imports : undefined,
+      modifiers: modifiers.length ? modifiers : undefined,
+      hasOnlyFieldsAndAccessors: typeOnly || undefined,
+    };
+
     const unit: CodeUnit = {
       id: unitId(ctx.projectId, 'vue', fqn),
       projectId: ctx.projectId,
       stack: 'vue',
-      role,
+      role: unknownRole(),
       fqn,
       file,
       kind,
       belong: 'primary',
       moduleCandidates: inferModuleCandidates(file, ctx),
       domain,
+      signals,
     };
 
-    // ★ 出站调用（api.ts）—— 现在只作为「链路的出边」，不再当路由
+    if (ioImports.length || httpCall || (sdkImport && kind === 'support')) {
+      unit.resourceUse = {
+        direct: httpCall ? 'remote' : sdkImport && kind === 'support' ? 'sdk' : undefined,
+        ioImports: ioImports.length ? ioImports : undefined,
+        evidence: [
+          httpCall ? '直接发出 HTTP 调用' : undefined,
+          sdkImport && kind === 'support' ? '直接导入外部 SDK' : undefined,
+          ioImports.length ? `外部依赖：${ioImports.join(', ')}` : undefined,
+        ].filter((e): e is string => Boolean(e)),
+      };
+    }
+
+    // 出站调用（api 客户端）保留出边 routes 供跨端匹配
     if (kind === 'api') {
       const baseUrl = ctx.symbolTable?.baseUrl ?? resolveBaseUrl(source);
       const calls = outboundRoutes(source);
@@ -99,9 +140,6 @@ export const vueAdapter: StackAdapter = {
       }
     }
 
-    // ★★ 方法级调用（TS / Vue 的 setup 函数）
-    //   `export function listPools() { return api.getPools() }`
-    //   前端链路要能精确到「哪个函数调的」，不然跨栈对齐只能停在文件级。
     const tsMethods = extractTsMethods(source);
     if (tsMethods.length) unit.methods = tsMethods;
 
@@ -118,36 +156,23 @@ export const vueAdapter: StackAdapter = {
       }
     }
 
-    // ★ 组件引用 —— 组件树的第一层
     const componentRefs = extractComponentRefs(file, source);
     if (componentRefs.length) {
       unit.refs = [...(unit.refs ?? []), ...componentRefs];
     }
 
-    // ★★★ 资源使用画像 —— 「这个前端单元往哪发请求」
-    //   ★ 直接发 HTTP 调用 → 基础设施·远程（已在 roleOf 里判过）
-    const ioImports = detectIoImports(source, 'vue');
-    if (ioImports.length || hasHttpCall(source)) {
-      unit.resourceUse = {
-        direct: hasHttpCall(source) ? 'remote' : undefined,
-        ioImports: ioImports.length ? ioImports : undefined,
-        evidence: [
-          hasHttpCall(source) ? '直接发出 HTTP 调用' : undefined,
-          ioImports.length ? `外部依赖：${ioImports.join(', ')}` : undefined,
-        ].filter((e): e is string => Boolean(e)),
-      };
-    }
-
-    // ★ 路由 → 页面组件 —— 前端链路的第二跳
-    //   `{ path: '/stock-panel', component: () => import('@/features/.../List.vue') }`
-    //   不建这条边，前端每条路由的链路都只剩「路由器文件 + 布局」，
-    //   看不到这个路由真正对应哪个页面。
-    if (isRouterPath(file)) {
+    if (isRouterPath(file) || hasRoutes) {
       const routeRefs = extractRouteComponentRefs(source);
       if (routeRefs.length) {
         unit.refs = [...(unit.refs ?? []), ...routeRefs];
       }
     }
+
+    const profileCtx = createProfileContext(['vue'], [], [unit]);
+    const sRole = classifyUnitStructure(unit, profileCtx);
+    if (sRole) unit.role = sRole;
+    const rRole = classifyUnitByResourceSignals(unit, profileCtx);
+    if (rRole) unit.role = rRole;
 
     return [unit];
   },
@@ -298,97 +323,6 @@ function extractRouteComponentRefs(
  * ★ 同理，「api 层」也不再靠 `/api.ts$` 猜文件名，
  *   而是靠「**真的调了 http.get/post**」这个语法事实。
  */
-function roleOf(
-  kind: CodeUnit['kind'],
-  source: string,
-  hasRoutes: boolean,
-  isSfc: boolean = false,
-): Role {
-  // 1) ★★★ 真的解析出了 route 定义 → 入口层（语法级事实）
-  if (hasRoutes) return role('entry', 'fact');
-
-  // 2) ★★★ 直接发出 HTTP 调用 → 基础设施·远程（语法级事实）
-  //    ★ 这一条覆盖了所有 api 形态：
-  //      api.ts / agentApi.ts / httpClient.ts / endpoints/pool.ts
-  if (hasHttpCall(source)) return foundationRole('remote', 'fact');
-
-  // 3) ★ 纯类型文件 → 数据体（不占层）
-  //
-  //   ★★★ v23：**组件 / 页面优先于类型判定** ★★★
-  //
-  //   ★ 问题（用户原话）：
-  //     Vue SFC（`<script setup>`）里经常只有 interface 和编译宏：
-  //
-  //       <script setup lang="ts">
-  //         export interface ScheduleFilters { q: string }
-  //         const filters = defineModel<ScheduleFilters>('filters', { required: true })
-  //         defineProps<{ showAdvanced: boolean }>()
-  //         defineEmits<{ 'search-input': [] }>()
-  //       </script>
-  //
-  //   ★ `isTypeOnlyModule` 只看「有没有 interface/type」，
-  //     于是这个**组件**被判成数据体 ❌ ——
-  //     而它其实是功能层（界面），不是数据载体。
-  //
-  //   ★ 判据（更硬的语法事实）：
-  //     · 文件是 `.vue` → 它**一定是个组件**，不是数据体
-  //     · 编译宏（defineProps / defineEmits / defineModel / defineExpose）
-  //       → 它一定是个组件
-  //
-  //   ★ 真正的数据体是**独立的 .ts 模块**（`types.ts` / `interfaces.ts`）。
-  if (isVueComponentSource(source, isSfc)) {
-    // ★ 组件 → 落到下面的 kind 分支（view / component → 功能层）
-  } else if (isTypeOnlyModule(source)) {
-    return role('data', 'fact');
-  }
-
-  // 4) ★ 页面 / 组件 / store / composable → 功能层
-  //    ★ 用户决策：前端的「界面」与「状态」都归功能层，
-  //      与后端的功能层（Service）语义对齐 —— 四分类才能横向对比。
-  switch (kind) {
-    case 'view':
-    case 'component':
-    case 'store':
-    case 'composable':
-      return role('function', 'graph');
-    case 'config':
-      return supportRole('config', 'fact');
-    default:
-      break;
-  }
-
-  // 5) ★ 兜底
-  //    · 有第三方 SDK import → 基础设施·sdk
-  //    · 否则 → 待定（等 refineRoles 用「谁引用我」定层）
-  if (hasExternalSdkImport(source)) return foundationRole('sdk', 'graph');
-  return unknownRole();
-}
-
-/**
- * ★★★ v23：这个源文件**是不是一个 Vue 组件**（而不是数据体）。
- *
- * ★ 判据（两条，任一即可）：
- *
- *   ① 文件是 `.vue` —— SFC **永远**是组件
- *   ② 用了 Vue 编译宏 —— `defineProps` / `defineEmits` /
- *      `defineModel` / `defineExpose` / `defineOptions` / `defineSlots`
- *
- * ★ 为什么要有这条
- *
- *   组件里常只有 interface 和编译宏：
- *
- *     <script setup lang="ts">
- *       export interface ScheduleFilters { q: string }
- *       const filters = defineModel<ScheduleFilters>('filters', { required: true })
- *       defineProps<{ showAdvanced: boolean }>()
- *       defineEmits<{ 'search-input': [] }>()
- *     </script>
- *
- *   只看「有没有 interface」的话，它会被判成**数据体** ——
- *   但它其实是功能层（界面），不是数据载体。
- *
- *   ★ 真正的数据体是**独立的 .ts 模块**（`types.ts` / `interfaces.ts`）。
- */
 function isVueComponentSource(source: string, isSfc: boolean): boolean {
   if (isSfc) return true;
   return /\bdefine(?:Props|Emits|Model|Expose|Options|Slots)\b/.test(source);
@@ -400,26 +334,25 @@ function isRouterPath(file: string): boolean {
 }
 
 /**
- * ★★★ 从文件路径推 kind —— **只用于「缩小候选范围」**。
- *
- * ★★ 重要：这里的判断**不再决定层**，只决定 kind（供 UI 展示 / 分组用）。
- *   层由 `roleOf` 按**语法事实**判定。
- *
- * ★ v4 修复：旧版只认 `/api.ts$` → `agentApi.ts` / `endpoints/pool.ts` 全漏判。
+ * ★★★ 基于语法与特征定位 Vue unit 的 `kind`（分层完全由 `taxonomy/` 计算）。
  */
-function kindFromPath(file: string): CodeUnit['kind'] | undefined {
+function kindFromPath(
+  file: string,
+  source: string,
+  hints: { hasRoutes: boolean; httpCall: boolean; typeOnly: boolean; isComp: boolean },
+): CodeUnit['kind'] | undefined {
   if (!file.includes('features/') && !file.includes('/app/') && !file.includes('/shared/')) {
     return undefined;
   }
-  if (/\/router\//.test(file) || file.endsWith('/routes.ts')) return 'config';
-  if (/\/stores?\//.test(file)) return 'store';
-  if (/\/composables?\//.test(file)) return 'composable';
-  // ★★★ api 判定放宽 —— 覆盖所有命名习惯
-  //   /api.ts  /agentApi.ts  /endpoints/pool.ts  /api/client.ts
-  if (/(^|\/)(api|apis)\.ts$/.test(file) || /\/api\/.*\.ts$/.test(file)) return 'api';
-  if (/\/components?\//.test(file) || /\.vue$/.test(file)) {
-    return /View\.vue$/.test(file) ? 'view' : 'component';
+  if (hints.hasRoutes) return 'router';
+  if (hints.httpCall) return 'api';
+  if (hints.typeOnly) return 'dto';
+  if (hints.isComp) return /View\.vue$/.test(file) ? 'view' : 'component';
+  if (/\bdefineStore\s*\(/.test(source) || /\/stores?\//.test(file)) return 'store';
+  if (/\bexport\s+(?:async\s+)?(?:function|const)\s+use[A-Z]\w*/.test(source) || /\/composables?\//.test(file)) {
+    return 'composable';
   }
+  if (/\/router\//.test(file) || file.endsWith('/routes.ts')) return 'config';
   if (/\/shared\//.test(file)) return 'support';
   if (file.endsWith('.ts')) return 'support';
   return undefined;

@@ -45,4 +45,16 @@ describe('reducer —— 形状不匹配也不崩', () => {
     const s3 = reducer(initialState, { type: 'modules', items: 'x' as never });
     expect(s3.modules).toEqual([]);
   });
+
+  it('modal 可切换到 connection 并安全关闭，error 可设置与清空', () => {
+    const opened = reducer(initialState, { type: 'modal', modal: { kind: 'connection' } });
+    expect(opened.modal).toEqual({ kind: 'connection' });
+    const closed = reducer(opened, { type: 'modal', modal: null });
+    expect(closed.modal).toBeNull();
+
+    const withErr = reducer(closed, { type: 'error', message: '目录不存在' });
+    expect(withErr.error).toBe('目录不存在');
+    const cleared = reducer(withErr, { type: 'error', message: null });
+    expect(cleared.error).toBeNull();
+  });
 });

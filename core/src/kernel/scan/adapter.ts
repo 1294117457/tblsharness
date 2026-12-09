@@ -1,5 +1,4 @@
-import type { CodeUnit, EntryKind, Ref, Role, Stack } from '../ir/index.js';
-import { foundationRole, role, supportRole } from '../ir/index.js';
+import type { CodeUnit, EntryKind, Ref, Stack } from '../ir/index.js';
 
 /**
  * ★ 技术栈适配器 —— 「加一个技术栈 = 写一个 adapter」。
@@ -312,84 +311,6 @@ export type UnitKind =
   | 'support'
   /** 接口声明（Java interface / 抽象契约） */
   | 'interface';
-
-/** kind 推导的辅助：按类名后缀。 */
-export function kindFromName(name: string): UnitKind | undefined {
-  const rules: [RegExp, UnitKind][] = [
-    [/Controller$/, 'controller'],
-    [/Service$/, 'service'],
-    [/(Repository|Mapper|Dao)$/, 'repository'],
-    [/(Entity|PO|DO)$/, 'po'],
-    [/(Req|Request|Query|Param|Command)$/, 'request'],
-    [/(Resp|Response|VO)$/, 'response'],
-    [/(DTO|Dto)$/, 'dto'],
-    [/(Util|Helper|Config|Constant|Converter)$/, 'support'],
-  ];
-  for (const [pattern, kind] of rules) {
-    if (pattern.test(name)) return kind;
-  }
-  return undefined;
-}
-
-/**
- * ★★★ 角色推导的辅助 —— 按类名后缀（Spring / 通用后端）。
- *
- * ══════════════════════════════════════════════════════════════
- * 为什么需要这一层
- * ══════════════════════════════════════════════════════════════
- *
- *   `kindFromName` 只能认出 7 种 kind，其余全落 'support'。
- *   但后端生态里有一大批**语义明确**的命名，落进 support 就等于
- *   把整条链路的信息抹掉了 ——
- *
- *     AgentServiceClient      → 基础层·外部服务
- *     AgentSseFilter          → 入口层（过滤器，在入口层参与请求）
- *     PoolMemberCountRow      → 数据结构
- *     AgentModelRuntime       → 功能层（运行时编排）
- *     AgentHistoryTruncator   → 横切（纯函数工具）
- *
- *   这些名字的**后缀本身就是语义**，比任何目录约定都可靠。
- *
- * ══════════════════════════════════════════════════════════════
- */
-export function roleFromName(name: string): Role | undefined {
-  // ★★★ 所有规则都标记为 'name' 源 ★★★
-  //
-  // ★ 这意味着它们**可以被 refineRoles 纠正** ——
-  //   一个叫 `OrderService` 的工具类，如果它直接操作了 Redis，
-  //   就会被改判成基础层·缓存。
-  //
-  // ★ 旧实现没有这个标记 → 名字猜出来的层**永远无法被纠正**。
-  const rules: [RegExp, Role][] = [
-    // ── 入口层：过滤器 / 拦截器 / 切面 —— 它们参与请求处理，在入口层 ──
-    [/(Filter|Interceptor|Aspect|Guard|Middleware)$/, role('entry', 'name')],
-    // ── 基础层·外部服务：对外调用的客户端 ──
-    [/(Client|Gateway|Proxy|Feign|RpcClient)$/, foundationRole('remote', 'name')],
-    // ── 功能层：编排 / 运行时 / 管理器 ──
-    [
-      /(Service|ServiceImpl|Manager|ManagerImpl|Runtime|Engine|Handler|Processor|Facade|Orchestrator)$/,
-      role('function', 'name'),
-    ],
-    // ── 基础层·自有存储：仓储 / Mapper ──
-    [/(Repository|RepositoryImpl|Mapper|Dao|Store|DAO)$/, foundationRole('storage', 'name')],
-    // ── 数据结构：实体 / PO / 投影行 ──
-    [/(Entity|PO|DO|Row|Record|Model)$/, role('data', 'name')],
-    // ── 横切：纯函数工具 ──
-    [
-      /(Util|Utils|Helper|Converter|Assembler|Mapping|Truncator|Normalizer|Formatter|Parser|Builder|Factory)$/,
-      supportRole('util', 'name'),
-    ],
-    // ── 基础层·缓存 / 消息 ──
-    [/(Cache|RedisClient|CacheClient)$/, foundationRole('cache', 'name')],
-    [/(Producer|Consumer|Listener|Publisher|Subscriber)$/, foundationRole('mq', 'name')],
-    // ── 横切：配置 ──
-    [/(Config|Configuration|Settings|Properties)$/, supportRole('config', 'name')],
-  ];
-  for (const [pattern, r] of rules) {
-    if (pattern.test(name)) return r;
-  }
-  return undefined;
-}
 
 /**
  * ★ 实现类名候选 —— 处理 Spring 的「接口 + Impl」分离。

@@ -168,6 +168,16 @@ export interface MethodCall {
 /** 方法可见性 —— 「这个方法对外暴露吗」。 */
 export type MethodVisibility = 'public' | 'protected' | 'private';
 
+/** 方法级结构信号（扫描期抽取）。 */
+export interface MethodSignals {
+  /** 是否纯读写访问器（getter / setter / equals / hashCode / toString） */
+  isTrivialAccessor?: boolean;
+  /** 方法体内部是否有显式事务控制 / 连接管理语句 */
+  hasLocalTransaction?: boolean;
+  /** 控制流分支圈复杂度粗估（用于区分编排与简单透传） */
+  branchCount?: number;
+}
+
 /** 方法签名。 */
 export interface MethodSig {
   name: string;
@@ -195,6 +205,8 @@ export interface MethodSig {
   internal?: boolean;
   /** ★★ 方法级出向调用 —— 「这个方法调了谁」 */
   calls?: MethodCall[];
+  /** 方法级结构信号（扫描期抽取） */
+  signals?: MethodSignals;
 }
 
 /** 字段签名。 */
@@ -325,6 +337,30 @@ export interface CodeUnit {
   note?: string;
   /** ★★★ 这个单元的其它物理文件（如 MyBatis 的 XML） */
   extraFiles?: string[];
+  /** ★ 结构级客观信号（扫描期抽取，不含分层语义判断） */
+  signals?: StructuralSignals;
+}
+
+/** 单元级客观结构信号（扫描期抽取，供分类管线消费）。 */
+export interface StructuralSignals {
+  /** 类级注解 / 装饰器简单名（不含 @ 与参数） */
+  annotations?: string[];
+  /** 直接继承的父类与实现的接口名 */
+  superTypes?: string[];
+  /** 代码导入目标（包名 / 模块路径） */
+  imports?: string[];
+  /** 语义修饰符（abstract / final / static / interface / enum / record / dataclass 等） */
+  modifiers?: string[];
+  /** 纯常量类或枚举（无行为逻辑） */
+  isConstantOrEnum?: boolean;
+  /** 异常类（继承 Exception / Error / Throwable / BaseException 等） */
+  isException?: boolean;
+  /** 纯数据形态：仅含字段与/或纯读写访问器，无外部协作调用 */
+  hasOnlyFieldsAndAccessors?: boolean;
+  /** 无状态纯工具：成员全 static / 无实例可变字段 / 顶层无类函数簇 */
+  isStatelessUtility?: boolean;
+  /** 进程级入口标志（如 Java public static void main / Python __main__） */
+  hasProcessEntry?: boolean;
 }
 
 /**
@@ -1488,7 +1524,15 @@ export interface Snapshot {
 export interface DirListing {
   cwd: string;
   parent?: string;
+  roots?: string[];
   entries: { name: string; path: string; hasChildren: boolean }[];
+}
+
+export interface PickAnchor {
+  /** 触发按钮在屏幕上的左上/左下角参考 X（CSS/逻辑像素） */
+  x: number;
+  /** 触发按钮在屏幕上的底部参考 Y（CSS/逻辑像素） */
+  y: number;
 }
 
 export interface PickResult {

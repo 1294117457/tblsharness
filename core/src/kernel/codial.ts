@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import type {
   Drift,
@@ -72,7 +73,7 @@ import {
   type ConnectionProfile,
 } from './connection/profile.js';
 import { probeTblsVersion, resolveTblsPath } from './connection/resolver.js';
-import { pickDirectory, pickFile } from './util/picker.js';
+import { pickDirectory, pickFile, type PickAnchor, type PickResult } from './util/picker.js';
 
 /**
  * ★★ 内核的唯一对外门面。
@@ -547,15 +548,27 @@ export class Codial {
     }
   }
 
-  /** 浏览目录（给工程目录选择器用）。 */
+  /** 浏览目录（给工程目录选择器用，支持 ~ 主目录与 Windows 盘符根切换）。 */
   async listDirectories(cwd?: string): Promise<{
     cwd: string;
     parent?: string;
+    roots?: string[];
     entries: { name: string; path: string; hasChildren: boolean }[];
   }> {
-    const base = path.resolve(cwd ?? this.root);
+    const raw = cwd?.trim();
+    const expanded =
+      !raw
+        ? this.root
+        : raw === '~'
+          ? os.homedir()
+          : raw.startsWith('~/') || raw.startsWith('~\\')
+            ? path.join(os.homedir(), raw.slice(2))
+            : raw;
+    const base = path.resolve(expanded);
     const stat = await fs.stat(base).catch(() => null);
     if (!stat?.isDirectory()) throw new Error(`目录不存在：${base}`);
+
+    const roots = await listFilesystemRoots();
     const items = await fs.readdir(base, { withFileTypes: true });
     const entries: { name: string; path: string; hasChildren: boolean }[] = [];
     for (const item of items) {
@@ -572,18 +585,32 @@ export class Codial {
     return {
       cwd: base,
       parent: path.dirname(base) === base ? undefined : path.dirname(base),
+      roots,
       entries,
     };
   }
 
   /** 打开系统原生的目录选择对话框。 */
-  async pickDirectory(options: { startDir?: string; title?: string } = {}): Promise<{ path?: string; cancelled: boolean; error?: string }> {
-    return pickDirectory({ startDir: options.startDir ?? this.root, title: options.title });
+  async pickDirectory(
+    options: { startDir?: string; title?: string; anchor?: PickAnchor } = {},
+  ): Promise<PickResult> {
+    return pickDirectory({
+      startDir: options.startDir ?? this.root,
+      title: options.title,
+      anchor: options.anchor,
+    });
   }
 
   /** 打开系统原生的文件选择对话框。 */
-  async pickFile(options: { startDir?: string; title?: string; filter?: string } = {}): Promise<{ path?: string; cancelled: boolean; error?: string }> {
-    return pickFile({ startDir: options.startDir ?? this.root, title: options.title, filter: options.filter });
+  async pickFile(
+    options: { startDir?: string; title?: string; filter?: string; anchor?: PickAnchor } = {},
+  ): Promise<PickResult> {
+    return pickFile({
+      startDir: options.startDir ?? this.root,
+      title: options.title,
+      filter: options.filter,
+      anchor: options.anchor,
+    });
   }
 
   private dbSnapshotFile(id: string): string {
@@ -1138,4 +1165,20 @@ export class Codial {
 /** 所有外部入口都走这个函数。 */
 export function createCodial(workspaceDir: string = process.cwd()): Codial {
   return new Codial(workspaceDir);
+}
+
+async function listFilesystemRoots(): Promise<string[]> {
+  if (process.platform !== 'win32') return ['/'];
+  const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
+  const checks = await Promise.all(
+    letters.map(async (letter) => {
+      const root = `${letter}:\\`;
+      const ok = await fs
+        .stat(root)
+        .then((s) => s.isDirectory())
+        .catch(() => false);
+      return ok ? root : null;
+    }),
+  );
+  return checks.filter((r): r is string => Boolean(r));
 }

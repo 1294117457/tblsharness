@@ -226,8 +226,16 @@ export const api = {
 
   // ── 目录浏览 ──
   listDirectories: (cwd?: string) => client.directories(cwd),
-  pickDirectory: (title?: string) => client.pickDirectory(title),
-  pickFile: (title?: string, filter?: string) => client.pickFile(title, undefined, filter),
+  pickDirectory: (
+    title?: string,
+    startDir?: string,
+    anchor?: { x: number; y: number },
+  ) => client.pickDirectory(title, startDir, anchor),
+  pickFile: (
+    title?: string,
+    filter?: string,
+    anchor?: { x: number; y: number },
+  ) => client.pickFile(title, undefined, filter, anchor),
 };
 
 // ══════════════════════════════════════════════════════════

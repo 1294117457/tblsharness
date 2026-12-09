@@ -15,6 +15,7 @@ import type {
   Facts,
   Link,
   ModuleFact,
+  PickAnchor,
   PickResult,
   RelationDensity,
   RelationDetail,
@@ -110,6 +111,7 @@ export interface CodialClientRequestOptions {
   method?: 'GET' | 'POST';
   body?: unknown;
   signal?: AbortSignal;
+  timeout?: number;
 }
 
 /** 客户端 —— 所有客户端（Web / Cursor / VSCode / Electron / CLI）都用这一个门面。 */
@@ -488,33 +490,42 @@ export class CodialClient {
   }
 
   /** 弹出原生目录选择框（只有桌面宿主有 UI 时可用）。 */
-  async pickDirectory(title?: string, startDir?: string): Promise<PickResult> {
-    return this.post('/api/pick/directory', { title, startDir });
+  async pickDirectory(title?: string, startDir?: string, anchor?: PickAnchor): Promise<PickResult> {
+    return this.post('/api/pick/directory', { title, startDir, anchor }, { timeout: 190_000 });
   }
 
   /** 弹出原生文件选择框。 */
-  async pickFile(title?: string, startDir?: string, filter?: string): Promise<PickResult> {
-    return this.post('/api/pick/file', { title, startDir, filter });
+  async pickFile(
+    title?: string,
+    startDir?: string,
+    filter?: string,
+    anchor?: PickAnchor,
+  ): Promise<PickResult> {
+    return this.post('/api/pick/file', { title, startDir, filter, anchor }, { timeout: 190_000 });
   }
 
   // ══════════════════════════════════════════════════════════
   // 内部
   // ══════════════════════════════════════════════════════════
 
-  private async get<T>(path: string): Promise<T> {
-    const res = await this.request(path, { method: 'GET' });
+  private async get<T>(path: string, options: { timeout?: number } = {}): Promise<T> {
+    const res = await this.request(path, { method: 'GET', ...options });
     return this.unwrap<T>(res);
   }
 
-  private async post<T>(path: string, body: unknown): Promise<T> {
-    const res = await this.request(path, { method: 'POST', body });
+  private async post<T>(
+    path: string,
+    body: unknown,
+    options: { timeout?: number } = {},
+  ): Promise<T> {
+    const res = await this.request(path, { method: 'POST', body, ...options });
     return this.unwrap<T>(res);
   }
 
   /** 发起请求，返回原始 Response（调用方决定怎么解析）。 */
   private async request(path: string, options: CodialClientRequestOptions): Promise<Response> {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const timer = setTimeout(() => controller.abort(), options.timeout ?? this.timeoutMs);
     // 调用方自己传了 signal → 合并两者
     const signal = options.signal
       ? AbortSignal.any([options.signal, controller.signal])

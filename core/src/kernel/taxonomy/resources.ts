@@ -328,9 +328,12 @@ export function detectDirectResourceUsage(source: string): FoundationKind | unde
   if (/\b(?:create_async_engine|create_engine|async_sessionmaker|sessionmaker)\s*\(/.test(source)) {
     return 'storage';
   }
-  // ── 缓存：redis 命令 ──
-  //   `await redis.set(...)` / `redis.get(...)` / `client.setex(...)`
-  if (/\b(?:redis|cache|client|_redis)\w*\s*\.\s*(get|set|setnx|setex|delete|exists|expire|ttl|mget|hget|hset|hgetall|sadd|srem|zadd|zrange|incr|decr|pipeline|eval)\s*\(/.test(source)) {
+  // ── 缓存：redis 命令（含 RedisTemplate 链式 opsForValue/opsForHash 等调用）──
+  if (
+    /\b(?:redis|cache|client|_redis)\w*(?:\s*\.\s*(?:opsFor(?:Value|Hash|List|Set|ZSet|Stream|Geo)|bound\w+Ops)\s*\([^)]*\))?\s*\.\s*(get|set|setIfAbsent|setIfPresent|setnx|setex|delete|hasKey|exists|expire|ttl|increment|decrement|mget|hget|hset|hgetall|sadd|srem|zadd|zrange|incr|decr|pipeline|eval)\s*\(/.test(
+      source,
+    )
+  ) {
     return 'cache';
   }
   // ── 缓存：**创建**客户端 ──

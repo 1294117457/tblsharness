@@ -101,6 +101,52 @@ export function extractJavaRefs(
   return refs;
 }
 
+/**
+ * 抽取类/接口头部声明的直接父类与实现接口（简单类名，去泛型）。
+ */
+export function extractSuperTypes(source: string): string[] {
+  const headerEnd = source.indexOf('{');
+  const header = headerEnd >= 0 ? source.slice(0, headerEnd) : source;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const clauseRe = /\b(?:extends|implements)\s+([^{]+)/g;
+  // 注意 extends X implements Y 可能连续出现：先逐段切出 extends 与 implements 后的列表
+  const cleanHeader = header.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  let m: RegExpExecArray | null;
+  while ((m = clauseRe.exec(cleanHeader))) {
+    const rest = m[1] ?? '';
+    // 截断到下一个关键字 implements / extends（如果有）
+    const parts = rest.split(/\b(?:extends|implements)\b/);
+    for (const part of parts) {
+      for (const item of splitTopLevel(part)) {
+        const bare = item.replace(/<[\s\S]*>/g, '').trim();
+        const simple = bare.split('.').pop()?.trim() ?? '';
+        if (!simple || seen.has(simple)) continue;
+        seen.add(simple);
+        out.push(simple);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * 抽取文件级 import 全限定名列表（保留 JDK 与框架包名，供 IO 探测与框架探测消费）。
+ */
+export function extractAllImports(source: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  IMPORT_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = IMPORT_RE.exec(source))) {
+    const fqn = m[1]?.trim();
+    if (!fqn || seen.has(fqn)) continue;
+    seen.add(fqn);
+    out.push(fqn);
+  }
+  return out;
+}
+
 // ════════════════════════════════════════════════════════════
 // ② 类级依赖
 // ════════════════════════════════════════════════════════════

@@ -17,8 +17,7 @@ import { DETAIL_RULES, detailFromLegacy } from './relations/detail.js';
 import type { DetailFlags } from './relations/detail.js';
 import type { RelationGranularity } from './relations/granularity.js';
 import { buildMethodView } from './relations/methodView.js';
-import { isAccessorMethod } from './relations/common.js';
-import { isRedundantEntryNode } from './relations/common.js';
+import { isAccessorMethod, isRedundantEntryNode, optionalFieldsOf, unitFieldsOf } from './relations/common.js';
 
 export type { RelationDetail } from './relations/detail.js';
 export {
@@ -718,6 +717,7 @@ export function buildRelations(
         chainIds: chainsOfUnit.get(supportUnit.id),
         // ★ 副标题 = 文件路径
         sub: supportUnit.file,
+        fields: shows.fields ? optionalFieldsOf(supportUnit) : undefined,
         // ★ 选中方法 = 高亮的那个
         method: activeMethod ? methodRefOf(supportUnit, activeMethod) : undefined,
         // ★ 同类的其它方法 —— 灰显占位
@@ -965,10 +965,10 @@ export function buildRelations(
       ...center,
       // ★ 副标题 = 文件路径
       sub: centerUnit.file,
-      // ★ 字段 —— 数据体的框显示的是它（支撑层一般没有字段）
+      // ★ 字段 —— 数据体的框显示的是它（支撑层支持从 deps 投影）
       //
       // ★★★ v29：受「字段」开关控制 —— 关掉就不下发字段。
-      fields: shows.fields ? (centerUnit.fields ?? []) : undefined,
+      fields: shows.fields ? unitFieldsOf(centerUnit) : undefined,
       // ★ 方法只留「有业务含义的」
       method: businessMethods.length
         ? methodRefOf(centerUnit, businessMethods[0]!)
@@ -1861,6 +1861,17 @@ export function buildRelations(
         depth: center.depth + 1,
         chainIds: chainsOfUnit.get(unit.id),
       });
+    }
+  }
+
+  // ★ 补齐单元节点的属性字段（数据体优先取 unit.fields，主干/支撑层回落 unit.deps）
+  if (shows.fields) {
+    for (const node of nodes.values()) {
+      if (node.kind !== 'unit' || node.fields !== undefined) continue;
+      const unit = unitById.get(node.id);
+      if (!unit) continue;
+      const fields = optionalFieldsOf(unit);
+      if (fields) node.fields = fields;
     }
   }
 

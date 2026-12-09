@@ -107,11 +107,11 @@ codial/
         │   ├── App.tsx           # 顶栏选择器（含日/夜主题切换）+ 6 视图导航 + 状态栏
         │   ├── api/              # client.ts（封装 CodialClient）& types.ts（re-export contract）
         │   ├── state/            # context.ts / provider.tsx / reducer.ts / types.ts
-        │   ├── components/       # CombinedView、projectTree、RelationPanel、RelationCanvas、
+        │   ├── components/       # CombinedView、projectTree、RelationPanel、canvasDisplay、RelationCanvas、
         │   │                     # libavoidRouting、edgeRouting、UnitDetailPanel、CanvasView、
         │   │                     # DomainPanel、LinksPanel、Panels、WorkspacePicker、ResourcePicker、modals/*
         │   └── styles/index.css  # 全局样式（[data-theme="light"|"dark"] 变量体系与画布交互样式）
-        └── test/                 # 22 个 Vitest 单元测试文件
+        └── test/                 # 23 个 Vitest 单元测试文件
 ```
 
 ---
@@ -248,7 +248,7 @@ flowchart TD
   - **方法级双向 BFS（`methodPath.ts` & `methodView.ts`）**：同时向上游追踪入口、向下游追踪持久层/表；遇到 `UserContext` 等高扇入横切工具时触发**语义屏障**（`barrier`，只进不出防止图爆炸）；点击辅助方法时自动**重定向**至最上游核心调用者链路。
   - **恒定类合并去重与类内自引用（`mergeClasses.ts`）**：同一个类在链路上出现的多个方法合并为单一类框，通过 `active`（焦点）、`onChain`（链上涉及）、普通灰显（同文件邻居）三级区分；类内方法互调收拢为结构化 `selfRefs: { from, to }[]`。
   - **数据体与支撑层单框中心**：选中数据体时仅展示自身与字段列表（剥离 getter/setter 访问器）；选中支撑层时仅展示自身与业务方法。
-  - **显示控制**：同时支持传统 5 档 `RelationDetail`（`chain` / `flow` / `dense` / `class` / `full`）以及自由组合的 `DetailFlags` 位掩码（`nodeKind: 'method' | 'class'`、`data`、`support`、`methodEdges`、`helper`、`fields`），通过 `?detail=method|data|-support|...` 双向无损编解码。
+  - **显示控制与属性字段投影**：同时支持传统 5 档 `RelationDetail`（`chain` / `flow` / `dense` / `class` / `full`）以及自由组合的 `DetailFlags` 位掩码（`nodeKind: 'method' | 'class'`、`data`、`support`、`methodEdges`、`helper`、`fields`），通过 `?detail=method|data|-support|...` 双向无损编解码；`views/relations/common.ts` 通过 `unitFieldsOf` 在保持数据体 `unit.fields` 的同时，为非数据体单元自动从类成员依赖 `unit.deps`（持有/字段注入/构造注入）投影属性字段。
   - **UML 六类标准关系推导（`deriveUmlEdges`）**：当处于类级形态时，基于 `refs`（继承/实现）、`implementation`（实现类 → 接口）与 `deps`（`via === '持有'` 且 `final` → `composition` 组合；非 `final` → `aggregation` 聚合；注入/参数 → `code` 依赖）输出 `extends` / `implements` / `composition` / `aggregation` / `association` / `code` 六类标准边及 `table` / `http` 边。
 - **单元详情 `buildUnitDetail`（`unitDetail.ts`）**：汇总上下游 `Link`、引用解析、关联表及 **PO 字段 ↔ 数据库列自动对照**（`exact` / `normalized` / `suffix` / `loose` 四级匹配，标出 `codeOnly`、`dbOnly` 与 `typeMismatch`）。
 - **其余视图**：`buildContext`（Agent 冷启动单模块上下文包）、`buildGraph`（模块依赖矩阵）、`runDriftRules`（`table.orphan`、`table.duplicate.primary`、`table.unclaimed`、`module.no.summary`、`module.no.paths`、`project.missing` 漂移规则）、`buildDomainView`（领域前后端+表三合一）、`renderViews`（Markdown 文档派生）。
@@ -280,8 +280,8 @@ flowchart TD
 
 1. **工程主视图（`CombinedView` = 左树 + 右关系画布/分组 + 详情抽屉）**：
    - **左侧工程树（`projectTree.ts`）**：按工程组织为 6 个顺序固定的目录——**入口**（按承载文件分组）、**功能**（按包路径分组）、**基础设施**（按包路径分组）、**支撑层**（按包路径分组）、**待二次分类**（`unclassified`）、**数据体**（按归属者分组并关联数据库表）。支持方法级节点展示、辅助方法样式区分与显隐控制，以及画布双击反向展开高亮滚动定位（`revealInTree`）。
-   - **右侧关系面板与画布（`RelationPanel.tsx` + `RelationCanvas.tsx` + `libavoidRouting.ts` + `edgeRouting.ts`）**：
-     - 头部支持「画布 / 分组」视图切换，工具栏内置密度（精简 / 标准 / 完整）、形态（方法 / 类）、内容显示自由开关（数据体 / 支撑层 / 方法级边 / 辅助方法 / 字段）、布局方向（横向 / 纵向）及缩放重置控制。
+   - **右侧关系面板与画布（`RelationPanel.tsx` + `canvasDisplay.ts` + `RelationCanvas.tsx` + `libavoidRouting.ts` + `edgeRouting.ts`）**：
+     - 头部支持「画布 / 分组」视图切换；工具栏保留缩放重置、布局方向（横向 / 纵向）及精简后的「**显示**」矩阵弹层（移除原「密度」与「形态」分段开关，偏好持久化至 `localStorage('codial-canvas-display')`）：针对**入口层 / 功能层 / 基础层 / 支撑层 / 数据体**五种分类，主干三层默认保留节点，支撑层与数据体可直接不显示（单框中心节点豁免）；五类均可独立控制卡片内的**属性字段 / 方法列表 / 辅助方法**显隐，并提供「标准链路 / 仅类结构 / 全部展开」快捷预设。
      - **主题、节点与连线视觉体系**：日间模式采用白卡基调 + 左侧层色边框（夜间采用深色护眼卡），节点单击按自身所属层色整卡高亮；连线与 SVG 箭头颜色（`TONED_UML_MARKERS` + CSS 变量）以**主动依赖方所在层**为主体（`data`/`table` 被动端自动取主动代码端），并与线型（UML 实线、`code` 短虚线、`data` 点划线、`mount` 圆点线）严格正交。
      - **交互与联动高亮**：支持以鼠标光标为锚点的滚轮缩放与画布拖拽平移；支持 12px 透明命中热区的连线悬浮加粗发光置顶，单击连线同时高亮两端关联节点并淡化非关联元素；类框内区分中心方法（实心高亮）、链上涉及方法（次级高亮）、普通邻居（灰显）与辅助方法（淡显斜体），并通过 SVG 在框内绘制结构化类内自引用折返箭头（`selfRefs`）。
      - **节点合并与正交避障布线（`libavoidRouting.ts` + `edgeRouting.ts`）**：`layoutCanvas` 将同节点↔同数据体/同支撑节点的冗余或往返挂载收敛为单边并合并方法标签；连线路由异步调用 `@mr_mint/elkjs-libavoid`（`libavoid` WASM）实现避障与中间平行线段分离，配合端口按对端坐标发散与 `rowTops` 方法行对齐、`spreadEdgeLabels` 标签防碰撞，并保留 `edgeRouting.ts` 作为首帧/异常同步降级兜底；`vite.config.ts` 内置 `libavoidWasmPlugin` 在 dev/prod 下暴露 `libavoid.wasm`。
@@ -311,15 +311,15 @@ flowchart TD
 
 ### 7.2 测试与质量守卫资产
 
-仓库包含 **66 个 Vitest 单元测试文件**与多个独立校验脚本：
+仓库包含 **67 个 Vitest 单元测试文件**与多个独立校验脚本：
 
 - **`core/test/`（44 个测试文件）**：
   - 协议与架构守卫：`ir-types.test.ts`（`SameKeys` 类型契约检查）、`contract.test.ts`、`expose.test.ts`、`client.test.ts`、`daemon.test.ts`、`stale-facts-deadlock.test.ts`。
   - 扫描与分类引擎：`scan.test.ts`、`java-scan.test.ts`、`java-deps-v32.test.ts`、`link.test.ts`、`taxonomy.test.ts`、`taxonomy-hard-rules-v27.test.ts`、`framework-rule-wiring.test.ts`、`spring-layering.test.ts`、`spring-impl-chain.test.ts`、`core-helper-methods.test.ts`、`data-purity.test.ts`、`direction-purity.test.ts`、`dependency-injection.test.ts`。
   - 链路、关系视图与数据库：`method-chain.test.ts`、`method-center.test.ts`、`method-scope.test.ts`、`method-scope-e2e.test.ts`、`intra-class-calls.test.ts`、`nested-calls.test.ts`、`relations.test.ts`、`granularity.test.ts`、`detail-flags.test.ts`、`merge-classes-v30.test.ts`、`duplicate-method-name-v31.test.ts`、`entry-merge.test.ts`、`entry-node-dedup.test.ts`、`entry-node-unify-v27.test.ts`、`semantic-barrier.test.ts`、`service-foundation-regression.test.ts`、`uml-relations-v32.test.ts`、`unitDetail.test.ts`、`tbls-tables.test.ts`、`connection.test.ts`、`cluster.test.ts`、`core.test.ts`、`add-project.test.ts`、`workspace-create.test.ts`、`workspace-delete.test.ts`。
-- **`plugin/web/test/`（22 个测试文件）**：
+- **`plugin/web/test/`（23 个测试文件）**：
   - 工程树分组与规则：`tree-shape.test.ts`、`entry-grouping.test.ts`、`function-layer-grouping.test.ts`、`support-layer-grouping.test.ts`、`data-body-grouping.test.ts`、`data-body-accessors.test.ts`、`unclassified-grouping.test.ts`、`helper-methods-tree.test.ts`、`method-selection.test.ts`、`reducer.test.ts`。
-  - 画布布局、边路由与交互：`canvas-v29-layout.test.ts`、`canvas-v35-grid-layout.test.ts`、`canvas-trunk-mounts.test.ts`、`canvas-selfref-arrows-v31.test.ts`、`methods-selfref-target-v31.test.ts`、`duplicate-method-name-v31.test.ts`、`edge-routing-v32.test.ts`、`edge-arrow-approach-v33.test.ts`、`edge-routing-v34.test.ts`、`edge-routing-v35-entry-lane.test.ts`、`libavoid-routing.test.ts`、`debug2.test.ts`。
+  - 画布布局、边路由与交互：`canvas-v29-layout.test.ts`、`canvas-v35-grid-layout.test.ts`、`canvas-trunk-mounts.test.ts`、`canvas-display.test.ts`、`canvas-selfref-arrows-v31.test.ts`、`methods-selfref-target-v31.test.ts`、`duplicate-method-name-v31.test.ts`、`edge-routing-v32.test.ts`、`edge-arrow-approach-v33.test.ts`、`edge-routing-v34.test.ts`、`edge-routing-v35-entry-lane.test.ts`、`libavoid-routing.test.ts`、`debug2.test.ts`。
 
 ---
 

@@ -1,8 +1,19 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type React from 'react';
-import type { RelationDensity, RelationNode, RelationView } from '../api/types';
+import type { RelationNode, RelationView } from '../api/types';
 import { api } from '../api/client';
 import { RelationCanvas, type CanvasDirection, type CanvasMount } from './RelationCanvas';
+import {
+  applyCanvasDisplayPreset,
+  CANVAS_DISPLAY_CATEGORIES,
+  CANVAS_DISPLAY_PRESETS,
+  canDisableCategoryNodes,
+  filterCanvasByDisplay,
+  readInitialCanvasDisplay,
+  saveCanvasDisplay,
+  updateCategoryDisplayRule,
+  type CanvasDisplayConfig,
+} from './canvasDisplay';
 
 /**
  * ★★★ v10/v17：节点的画布层身份 —— 数据体层 vs 支撑层要分开。
@@ -188,140 +199,6 @@ export function methodsOf(
 /** 呈现方式。 */
 type PanelMode = 'canvas' | 'groups';
 
-/**
- * ★★★ v12：信息密度的三档。
- *
- * ══════════════════════════════════════════════════════════════
- * 为什么是「密度」而不是「跳数」
- * ══════════════════════════════════════════════════════════════
- *
- *   主干三层（入口 → 功能 → 基础）现在是**无条件全展开**的，
- *   所以「1 跳 / 2 跳 / 3 跳」这个隐喻已经名不副实 ——
- *   用户看主干永远全量，跳数实际只控制外围邻居。
- *
- *   密度改按**信息类别**门控，节点和线成对出现/消失：
- *
- *     精简 —— 只画主干三层 + 方法签名（`create(AgentChatRequest)`）
- *             数据体和支撑层**整体不出现**
- *     标准 —— 再加上数据体 + 数据流转线
- *     完整 —— 再加上支撑层 + 全部挂载线
- *
- *   ★ 底线：主干三层任何密度都不减 —— 那是「链路完整性」。
- */
-const DENSITY_OPTIONS: { value: RelationDensity; label: string; hint: string }[] = [
-  {
-    value: 'compact',
-    label: '精简',
-    hint: '精简 —— 只看主干三层和关键方法签名，不显示数据体和支撑层',
-  },
-  {
-    value: 'standard',
-    label: '标准',
-    hint: '标准 —— 主干三层 + 数据体 + 数据流转线',
-  },
-  {
-    value: 'full',
-    label: '完整',
-    hint: '完整 —— 再加上支撑层和全部挂载线，能看到完整的影响面',
-  },
-];
-
-/**
- * ★★★ v32：**节点形态** —— 方法级 / 类级。
- * ══════════════════════════════════════════════════════════════
- *
- * ★ 为什么要有这一轴
- * ══════════════════════════════════════════════════════════════
- *
- *   UML 的**类关系**（继承 / 实现 / 组合 / 聚合）
- *   描述的是**类与类之间**的静态结构 ——
- *   它只在「一个框 = 一个类」时才有意义。
- *
- *   · 方法级：一个框 = 一个方法
- *     → 「这个方法继承自谁」根本无从表达 ❌
- *   · 类级：一个框 = 一个类
- *     → 「子类 → 父类」「整体 → 部分」直接就是连线 ✅
- *
- * ★ 所以想看 UML 类图，必须切到「类级」。
- */
-const NODE_KIND_OPTIONS: { value: 'method' | 'class'; label: string; hint: string }[] = [
-  {
-    value: 'method',
-    label: '方法',
-    hint: '方法级 —— 一个方法一个框，看调用链路和数据流',
-  },
-  {
-    value: 'class',
-    label: '类',
-    hint: '类级 —— 一个类一个框，能画出 UML 的继承 / 实现 / 组合 / 聚合',
-  },
-];
-
-/**
- * ★★★ v29：**显示开关** —— 「显示什么」的**自由组合**。
- *
- * ══════════════════════════════════════════════════════════════
- * ★ 为什么不用「密度」那一档就够了
- * ══════════════════════════════════════════════════════════════
- *
- *   密度是**加法**的（compact ⊂ standard ⊂ full），
- *   但用户真正想要的组合**不成链**：
- *     · 类框 + 数据体（不要支撑层）      → standard 没有
- *     · 方法框 + 数据体 + 支撑层（不要辅助方法） → full 塞太多
- *     · 类框 + 数据体 + 字段（不要方法行）      → 没有这样的档
- *
- *   ★ 用户原话（v29）：
- *     「关于数据体、基础设施、辅助方法、字段，
- *       都增加选择框在 rc-toolbar 让用户自由选择需要展示什么」
- *
- * ══════════════════════════════════════════════════════════════
- * ★ 分工：哪些走后端，哪些纯前端
- * ══════════════════════════════════════════════════════════════
- *
- *   后端（要重新算图）：
- *     · 数据体       data          —— 影响挂载点集合
- *     · 基础设施/支撑层 support     —— 影响挂载点集合
- *
- *   纯前端（后端算了但可以不画）：
- *     · 辅助方法     helper        —— 只影响方法列表的淡显/隐藏
- *     · 字段         fields        —— 只影响数据体框里的字段行
- *
- *   ★ 前端那两个**不重新请求** —— 响应更快。
- *     改成 state，在 `canvasData` 里过滤。
- */
-const DISPLAY_TOGGLES: {
-  key: 'data' | 'support' | 'helper' | 'fields';
-  label: string;
-  hint: string;
-  /** ★ 是否需要重新请求后端 */
-  server: boolean;
-}[] = [
-  {
-    key: 'data',
-    label: '数据体',
-    hint: '数据体 —— PO / VO / DTO / Request（层间流动的数据）',
-    server: true,
-  },
-  {
-    key: 'support',
-    label: '基础设施',
-    hint: '基础设施 —— 工具类 / 转换器 / 上下文 / 配置（横切支撑）',
-    server: true,
-  },
-  {
-    key: 'helper',
-    label: '辅助方法',
-    hint: '辅助方法 —— 内部细节方法（关掉 = 完全不出现）',
-    server: false,
-  },
-  {
-    key: 'fields',
-    label: '字段',
-    hint: '字段 —— 数据体框里的字段列表',
-    server: false,
-  },
-];
-
 export interface RelationPanelProps {
   /** ★ 中心节点 id —— 单元 id / `entry:<id>` / `table:<key>` */
   centerId: string | null;
@@ -352,60 +229,34 @@ export function RelationPanel({
   const [error, setError] = useState<string | null>(null);
   const [mode, setMode] = useState<PanelMode>('canvas');
   const [direction, setDirection] = useState<CanvasDirection>('horizontal');
-  /**
-   * ★★★ v12：信息密度 —— 取代原来的「展开几跳」。
-   *
-   *   ★ 为什么换：
-   *     主干三层现在是**无条件全展开**的（中心在功能层/基础层时
-   *     会自动拉出整条链路），所以「1 跳 / 2 跳 / 3 跳」这个隐喻
-   *     已经名不副实 —— 用户看主干永远全量，
-   *     跳数实际只控制外围邻居。
-   *
-   *   ★ 密度按**信息类别**门控，节点和线成对出现/消失：
-   *     compact  精简 —— 主干三层 + 方法签名
-   *     standard 标准 —— 再加上数据体 + 数据流转线
-   *     full     完整 —— 再加上支撑层 + 全部挂载线
-   */
-  const [density, setDensity] = useState<RelationDensity>('standard');
-  /**
-   * ★★★ v29：**显示开关** —— 「显示什么」的**自由组合**。
-   *
-   *   ★ 分两档，理由是**代价不同**：
-   *     · `data` / `support` —— 影响**图的形状**（挂了哪些点）
-   *       → 必须重新请求后端
-   *     · `helper` / `fields` —— 只影响**框里画什么**
-   *       → 纯前端过滤，响应更快
-   *
-   *   ★ 默认值和内核的 `DEFAULT_DETAIL_FLAGS` 对齐 ——
-   *     数据体开、支撑层关、辅助方法开、字段开。
-   */
-  const [toggles, setToggles] = useState({
-    data: true,
-    support: false,
-    helper: true,
-    fields: true,
-  });
-  /**
-   * ★★★ v32：**节点形态** —— 方法级 还是 类级。
-   * ══════════════════════════════════════════════════════════════
-   *
-   * ★ 为什么必须有这个开关：
-   *   UML 的**类关系**（继承 / 实现 / 组合 / 聚合）只在**类级**视图里
-   *   才有意义 ——
-   *     · 方法级视图：每个框是一个**方法**，
-   *       「这个方法继承自谁」根本无从表达 ❌
-   *     · 类级视图：每个框是一个**类**，
-   *       「子类 → 父类」「整体 → 部分」直接就是连线 ✅
-   *
-   * ★ 默认值：`method` —— 保持既有行为不变。
-   *   用户想看 UML 类图时切到 `class`。
-   */
-  const [nodeKind, setNodeKind] = useState<'method' | 'class'>('method');
-  // ★★★ v12：原 `highlighted` 状态已移除 ——
-  //   高亮信息条被删掉后，面板层不再需要知道「谁被高亮了」。
-  //   画布内部自己维护高亮状态。
+  /** 五分类画布显示控制（节点 / 字段 / 方法 / 辅助方法），持久化至 localStorage */
+  const [display, setDisplay] = useState<CanvasDisplayConfig>(readInitialCanvasDisplay);
+  const [displayOpen, setDisplayOpen] = useState(false);
+  const displayMenuRef = useRef<HTMLDivElement | null>(null);
 
-  // ── 拉数据 ──
+  useEffect(() => {
+    saveCanvasDisplay(display);
+  }, [display]);
+
+  useEffect(() => {
+    if (!displayOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (displayMenuRef.current && !displayMenuRef.current.contains(e.target as Node)) {
+        setDisplayOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDisplayOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [displayOpen]);
+
+  // ── 拉数据（仅挂载域节点开关变化或切换中心时重拉；细节裁剪在前端零延迟完成）──
   useEffect(() => {
     if (!centerId) {
       setView(null);
@@ -415,20 +266,13 @@ export function RelationPanel({
     setLoading(true);
     setError(null);
     api
-      .relations(centerId, density, false, undefined, {
-        // ★★★ v32：节点形态跟着用户选择走 ——
-        //   `class` 才能画 UML 的继承 / 组合 / 聚合。
-        nodeKind,
-        data: toggles.data,
-        support: toggles.support,
+      .relations(centerId, 'standard', false, undefined, {
+        nodeKind: 'class',
+        data: display.data.nodes,
+        support: display.support.nodes,
         methodEdges: false,
-        helper: toggles.helper,
-        fields: toggles.fields,
-        // ★★★ v30：**类去重无条件生效** ★★★
-        //
-        //   ★ 内核 v30 起**恒定合并**（不再有开关）——
-        //     这里仍然传 `true` 是为了**兼容旧内核**：
-        //     前端可能连着一个还没升级的内核。
+        helper: true,
+        fields: true,
         mergeClasses: true,
       })
       .then((v) => {
@@ -443,7 +287,7 @@ export function RelationPanel({
     return () => {
       cancelled = true;
     };
-  }, [centerId, density, toggles.data, toggles.support, nodeKind]);
+  }, [centerId, display.data.nodes, display.support.nodes]);
 
   // ── 画布数据 ──
   const canvasData = useMemo(() => {
@@ -507,109 +351,64 @@ export function RelationPanel({
       (n) => !(collapseEntries && n.kind === 'entry' && collapsedTo.has(n.id)),
     );
 
-    return {
-      nodes: [...visible, ...collapsedNodes].map((n) => ({
-        id: n.id,
-        label: n.label,
-        // ★★★ v10：层身份 —— 数据体层和支撑层要分开 ★★★
-        //
-        //   原来：`n.layer ?? (n.kind === 'table' ? 'table' : 'data')`
-        //   → 支撑层（layer=undefined, category=support）也被当成 'data'，
-        //     画布上工具和数据体长得一模一样 ❌
-        //
-        //   现在按 role 精确区分：
-        //     category='data'                    → 'data'
-        //     category='support' && !layer        → 'support'
-        //     category='support' && layer=foundation → 'foundation'
-        layer: canvasLayerOf(n),
-        kind: n.kind,
-        // ★ v8：内核给的 `sub` 优先 —— 承载入口的 Controller
-        //   会在里面叠上路由串（`文件\n← GET /api/xxx`）。
-        sub: n.sub ?? n.file ?? (n.kind === 'table' ? `${n.columnCount ?? 0} 列` : undefined),
-        // ★★★ v5：方法维度 —— 文件框里列方法
-        //
-        //   · active   —— 链路上那个方法（高亮）
-        //   · siblings —— 同文件其它方法（灰显占位）
-        methods: methodsOf(n, toggles.helper),
-        // ★★★ v21：**字段** —— 数据体框里显示的字段 ★★★
-        //
-        //   ★ 只有数据体单元有字段 —— 其它层为 undefined。
-        //   ★ 数据体中心模式下（内核只给一个框），
-        //     这个框显示的就是「这个数据体长什么样」。
-        // ★★★ v29：**字段开关** —— 关掉 = 数据体框只显示类名 ★★★
-        fields: toggles.fields
-          ? n.fields?.map((f) => ({
-              name: f.name,
-              type: f.type,
-              required: f.required,
-              comment: f.comment,
-            }))
-          : undefined,
-        // ★★★ v31：**类内关联** —— 结构化，前端画框内箭头 ★★★
-        //
-        //   ★ 内核合并成类框后，
-        //     `PoolService#list → PoolService#memberCounts` 这条边
-        //     聚合后变成「自己连自己」——
-        //     所以内核把它抽出来记在这里。
-        //   ★ 结构化（`{from, to}`）才能画箭头指向具体方法行。
-        selfRefs: n.selfRefs,
+    const rawNodes = [...visible, ...collapsedNodes].map((n) => ({
+      id: n.id,
+      label: n.label,
+      layer: canvasLayerOf(n),
+      kind: n.kind,
+      sub: n.sub ?? n.file ?? (n.kind === 'table' ? `${n.columnCount ?? 0} 列` : undefined),
+      fields: n.fields?.map((f) => ({
+        name: f.name,
+        type: f.type,
+        required: f.required,
+        comment: f.comment,
       })),
-      edges: view.edges
-        // ★ 指向被折叠入口的边 → 改指折叠节点
-        .map((e) => ({
-          from: collapsedTo.get(e.from) ?? e.from,
-          to: collapsedTo.get(e.to) ?? e.to,
-          kind: e.kind,
-          // ★★★ v9：方法级边 —— 「A.foo() 调了 B.bar()」
-          //
-          //   ★ 功能层 → 基础层的连线上标出具体方法 ——
-          //     用户才能回答「这个 Service 方法最终调了 Mapper 的哪个方法」。
-          method: e.method,
-          via: e.via,
-        }))
-        // ★ 折叠后可能重复 → 去重
-        //
-        // ★ v9：方法级边**不按 (from,to) 去重** ——
-        //   同一个 Service 方法可能调 Mapper 的**多个**方法
-        //   （`selectPage` / `selectCount`），
-        //   按 (from,to) 去重会把它们合并掉，只剩一个。
-        //   所以方法级的去重键要带上方法名。
-        //
-        // ★★★ v32：**去重键要带上 `kind`** ★★★
-        //   UML 关系边和链路边**语义完全不同** ——
-        //     `A extends B`（继承）vs `A calls B`（调用）
-        //   两者都是 `A->B`，按 (from,to) 去重会把继承边吃掉 ❌
-        .filter(
-          (e, i, arr) =>
-            arr.findIndex(
-              (x) =>
-                x.from === e.from &&
-                x.to === e.to &&
-                x.kind === e.kind &&
-                (x.method?.from ?? '') === (e.method?.from ?? '') &&
-                (x.method?.to ?? '') === (e.method?.to ?? ''),
-            ) === i,
-        ),
-      // ★★★ v10：横切挂载点 —— 传给画布做「主干 + 挂载」布局
-      //
-      //   ★ 挂载点里的 host / from / to 也要跟着入口折叠改写 ——
-      //     否则挂载会指向已经被折叠掉的入口节点。
-      mounts: (view.mounts ?? []).map((m) => ({
-        unitId: collapsedTo.get(m.unitId) ?? m.unitId,
-        domain: m.domain,
-        host: m.host ? (collapsedTo.get(m.host) ?? m.host) : undefined,
-        from: m.from ? (collapsedTo.get(m.from) ?? m.from) : undefined,
-        to: m.to ? (collapsedTo.get(m.to) ?? m.to) : undefined,
-        kind: m.kind,
-        via: m.via,
-        // ★★★ v12：带上「哪个方法用到了这个数据体」
-        fromMethod: m.fromMethod,
-        toMethod: m.toMethod,
-        // ★★★ v12：支撑层 —— 宿主里哪个方法用到了它
-        hostMethod: m.hostMethod,
-      })),
-    };
-  }, [view, toggles.helper, toggles.fields]);
+      selfRefs: n.selfRefs,
+      rawNode: n,
+    }));
+
+    const mappedEdges = view.edges
+      .map((e) => ({
+        from: collapsedTo.get(e.from) ?? e.from,
+        to: collapsedTo.get(e.to) ?? e.to,
+        kind: e.kind,
+        method: e.method,
+        via: e.via,
+      }))
+      .filter(
+        (e, i, arr) =>
+          arr.findIndex(
+            (x) =>
+              x.from === e.from &&
+              x.to === e.to &&
+              x.kind === e.kind &&
+              (x.method?.from ?? '') === (e.method?.from ?? '') &&
+              (x.method?.to ?? '') === (e.method?.to ?? ''),
+          ) === i,
+      );
+
+    const mappedMounts: CanvasMount[] = (view.mounts ?? []).map((m) => ({
+      unitId: collapsedTo.get(m.unitId) ?? m.unitId,
+      domain: m.domain,
+      host: m.host ? (collapsedTo.get(m.host) ?? m.host) : undefined,
+      from: m.from ? (collapsedTo.get(m.from) ?? m.from) : undefined,
+      to: m.to ? (collapsedTo.get(m.to) ?? m.to) : undefined,
+      kind: m.kind,
+      via: m.via,
+      fromMethod: m.fromMethod,
+      toMethod: m.toMethod,
+      hostMethod: m.hostMethod,
+    }));
+
+    return filterCanvasByDisplay({
+      nodes: rawNodes,
+      edges: mappedEdges,
+      mounts: mappedMounts,
+      focusId: collapsedTo.get(view.center.id) ?? view.center.id,
+      display,
+      buildMethods: methodsOf,
+    });
+  }, [view, display]);
 
   if (!centerId) {
     return (
@@ -747,88 +546,169 @@ export function RelationPanel({
           /* ★★★ v12：密度控件 —— 挂进画布工具栏，和缩放 / 方向同一行 */
           toolbarExtra={
             <div className="rp-toolbar-extras">
-              {/* ══════════════════════════════════════════════════════
-                  ★★★ v29：**显示开关** —— 「显示什么」的自由选择
-                  ══════════════════════════════════════════════════════
-                  ★ 用户原话：
-                    「关于数据体、基础设施、辅助方法、字段，
-                      都增加选择框在 rc-toolbar 让用户自由选择需要展示什么」
+              <div className="rp-display-menu" ref={displayMenuRef}>
+                <button
+                  type="button"
+                  className={`rp-display-trigger ${displayOpen ? 'open' : ''}`}
+                  aria-expanded={displayOpen}
+                  aria-haspopup="dialog"
+                  onClick={() => setDisplayOpen((prev) => !prev)}
+                  title="配置五种分类的节点、属性字段、方法与辅助方法显示"
+                >
+                  <span className="rp-display-dots" aria-hidden="true">
+                    {CANVAS_DISPLAY_CATEGORIES.map(({ key }) => (
+                      <i
+                        key={key}
+                        className={`rp-cat-dot rc-cat-${key} ${display[key].nodes ? 'on' : ''}`}
+                      />
+                    ))}
+                  </span>
+                  <span>显示</span>
+                  <span className="rp-display-count">
+                    {CANVAS_DISPLAY_CATEGORIES.filter(({ key }) => display[key].nodes).length}/
+                    {CANVAS_DISPLAY_CATEGORIES.length}
+                  </span>
+                  <span className="rp-display-caret" aria-hidden="true">
+                    {displayOpen ? '▴' : '▾'}
+                  </span>
+                </button>
 
-                  ★ 用**复选框**而不是分段按钮 ——
-                    这些是**互相独立**的开关，不是互斥档位。
-                    分段按钮表达不出「数据体开 + 支撑层关」这种组合。
-
-                  ★ 分成两组，中间用分隔线隔开 ——
-                    组内是**同类**的：
-                      · 左边 = 密度（信息量档位）
-                      · 右边 = 内容开关（要显示哪些东西）
-                  */}
-              <div className="rp-density" role="group" aria-label="信息密度">
-                <span className="rp-density-label">密度</span>
-                {DENSITY_OPTIONS.map((d) => (
-                  <button
-                    key={d.value}
-                    type="button"
-                    className={`rp-density-btn ${density === d.value ? 'active' : ''}`}
-                    onClick={() => setDensity(d.value)}
-                    aria-pressed={density === d.value}
-                    title={d.hint}
+                {displayOpen && (
+                  <div
+                    className="rp-display-popover"
+                    role="dialog"
+                    aria-label="画布显示配置"
                   >
-                    {d.label}
-                  </button>
-                ))}
-              </div>
+                    <div className="rp-dp-head">
+                      <span className="rp-dp-title">显示设置</span>
+                      <span className="rp-dp-note">主干三层默认保留</span>
+                    </div>
 
-              <span className="rc-sep" />
+                    <div className="rp-dp-grid">
+                      <div className="rp-dp-row rp-dp-cols">
+                        <span>分类</span>
+                        <span title="是否在画布中展示该分类节点">节点</span>
+                        <span title="是否展示类内属性字段 / 注入依赖成员">字段</span>
+                        <span title="是否展示类内方法列表">方法</span>
+                        <span title="是否展示辅助方法（需开启方法）">辅助</span>
+                      </div>
 
-              {/* ══════════════════════════════════════════════════════
-                  ★★★ v32：**节点形态** —— 方法级 / 类级
-                  ══════════════════════════════════════════════════════
-                  ★ 为什么单独一个分段按钮（而不是塞进「显示」复选框）：
-                    这是**互斥的两档**，用分段按钮表达最直观。
+                      {CANVAS_DISPLAY_CATEGORIES.map(({ key, label, hint }) => {
+                        const rule = display[key];
+                        const canHideNodes = canDisableCategoryNodes(display, key);
+                        return (
+                          <div
+                            key={key}
+                            className={`rp-dp-row ${rule.nodes ? '' : 'is-off'}`}
+                          >
+                            <span className="rp-dp-cat" title={hint}>
+                              <i className={`rp-cat-dot rc-cat-${key} on`} />
+                              <span>{label}</span>
+                            </span>
 
-                  ★ 关键价值：
-                    「类级」才能画出 UML 的**类关系** ——
-                    继承 / 实现 / 组合 / 聚合。
-                    方法级视图里每个框是一个方法，
-                    「这个方法继承自谁」无从表达 ❌
-               */}
-              <div className="rp-density" role="group" aria-label="节点形态">
-                <span className="rp-density-label">形态</span>
-                {NODE_KIND_OPTIONS.map((k) => (
-                  <button
-                    key={k.value}
-                    type="button"
-                    className={`rp-density-btn ${nodeKind === k.value ? 'active' : ''}`}
-                    onClick={() => setNodeKind(k.value)}
-                    aria-pressed={nodeKind === k.value}
-                    title={k.hint}
-                  >
-                    {k.label}
-                  </button>
-                ))}
-              </div>
+                            <label
+                              className="rp-dp-cell"
+                              title={
+                                !canHideNodes
+                                  ? '入口层、功能层、基础层默认保留显示'
+                                  : `显示或隐藏${label}节点`
+                              }
+                            >
+                              <input
+                                type="checkbox"
+                                checked={rule.nodes}
+                                disabled={!canHideNodes}
+                                onChange={(e) =>
+                                  setDisplay((prev) =>
+                                    updateCategoryDisplayRule(prev, key, {
+                                      nodes: e.target.checked,
+                                    }),
+                                  )
+                                }
+                              />
+                            </label>
 
-              <span className="rc-sep" />
+                            <label
+                              className="rp-dp-cell"
+                              title={`显示或隐藏${label}的属性字段`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={rule.fields}
+                                disabled={!rule.nodes}
+                                onChange={(e) =>
+                                  setDisplay((prev) =>
+                                    updateCategoryDisplayRule(prev, key, {
+                                      fields: e.target.checked,
+                                    }),
+                                  )
+                                }
+                              />
+                            </label>
 
-              <div className="rp-toggles" role="group" aria-label="显示内容">
-                <span className="rp-toggles-label">显示</span>
-                {DISPLAY_TOGGLES.map((t) => (
-                  <label
-                    key={t.key}
-                    className={`rp-toggle ${toggles[t.key] ? 'on' : ''}`}
-                    title={t.hint}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={toggles[t.key]}
-                      onChange={(e) =>
-                        setToggles((prev) => ({ ...prev, [t.key]: e.target.checked }))
-                      }
-                    />
-                    <span>{t.label}</span>
-                  </label>
-                ))}
+                            <label
+                              className="rp-dp-cell"
+                              title={`显示或隐藏${label}的方法列表`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={rule.methods}
+                                disabled={!rule.nodes}
+                                onChange={(e) =>
+                                  setDisplay((prev) =>
+                                    updateCategoryDisplayRule(prev, key, {
+                                      methods: e.target.checked,
+                                    }),
+                                  )
+                                }
+                              />
+                            </label>
+
+                            <label
+                              className="rp-dp-cell"
+                              title={
+                                !rule.methods
+                                  ? '需先开启方法列表'
+                                  : `显示或隐藏${label}的辅助方法`
+                              }
+                            >
+                              <input
+                                type="checkbox"
+                                checked={rule.methods && rule.helper}
+                                disabled={!rule.nodes || !rule.methods}
+                                onChange={(e) =>
+                                  setDisplay((prev) =>
+                                    updateCategoryDisplayRule(prev, key, {
+                                      helper: e.target.checked,
+                                    }),
+                                  )
+                                }
+                              />
+                            </label>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="rp-dp-foot">
+                      <div className="rp-dp-presets">
+                        {CANVAS_DISPLAY_PRESETS.map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            className="rp-dp-preset"
+                            title={p.hint}
+                            onClick={() =>
+                              setDisplay((prev) => applyCanvasDisplayPreset(prev, p.id))
+                            }
+                          >
+                            {p.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           }

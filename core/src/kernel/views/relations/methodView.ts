@@ -10,7 +10,7 @@ import { buildMethodPath, methodRefsOf, parseMethodId } from './methodPath.js';
 import { mergeClasses } from './mergeClasses.js';
 import { classIdOf } from './granularity.js';
 import type { MethodPath } from './methodPath.js';
-import { isRedundantEntryNode } from './common.js';
+import { isRedundantEntryNode, optionalFieldsOf } from './common.js';
 import { classifyMethodKind, type MethodKindContext } from '../../taxonomy/helper.js';
 
 /**
@@ -565,8 +565,8 @@ export function buildMethodView(options: BuildMethodViewOptions): RelationView |
       // ★ 挂在链路下面 —— 比链路上任何一环都浅一档
       depth: (path.depthOf.get(m.hostMethod ?? m.fromMethod ?? '') ?? 1) + 1,
       chainIds: chainsOfUnit.get(unit.id),
-      // ★ 数据体显示**字段**（PO/VO 的结构）
-      fields: unit.role.category === 'data' ? (unit.fields ?? []) : undefined,
+      // ★ 数据体显示**字段**，主干/支撑层同时回落成员依赖投影
+      fields: rules.fields ? optionalFieldsOf(unit) : undefined,
       // ★ 挂载对象是**横切**的 —— 不是链路的一个环节
       trunk: 'barrier',
     });
@@ -787,13 +787,26 @@ export function buildMethodView(options: BuildMethodViewOptions): RelationView |
         siblings: n.siblings?.filter((s) => !s.helper),
       }));
 
+  // ★ 为所有类框节点补齐属性字段（data 取 unit.fields，主干/支撑层回落 unit.deps）
+  const nodesWithFields = rules.fields
+    ? filteredNodes.map((n) => {
+        if (n.kind !== 'unit' || n.fields !== undefined) return n;
+        const unit = unitById.get(n.id);
+        const fields = unit ? optionalFieldsOf(unit) : undefined;
+        return fields ? { ...n, fields } : n;
+      })
+    : filteredNodes;
+
+  const centerWithFields =
+    nodesWithFields.find((n) => n.id === shaped.center.id) ?? shaped.center;
+
   return {
-    center: shaped.center,
-    nodes: filteredNodes.sort(byDepthThenLabel),
+    center: centerWithFields,
+    nodes: nodesWithFields.sort(byDepthThenLabel),
     edges: shaped.edges,
-    groups: buildGroups(filteredNodes),
+    groups: buildGroups(nodesWithFields),
     tables: [],
-    entries: filteredNodes.filter((n) => n.kind === 'entry'),
+    entries: nodesWithFields.filter((n) => n.kind === 'entry'),
     mounts: shaped.mounts,
   };
 }

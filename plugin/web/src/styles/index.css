@@ -3292,79 +3292,185 @@ button.cb-group-head:hover { background: var(--panel2); }
 
 /* ???? ?? ????? ????
      ??????????? ???? ??????????????????????? */
-/* ??? v12????? ?? ??????1 ? / 2 ? / 3 ??
-     ????????????????????
-     ??????????? / ?? / ???? */
-.rp-density {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 1px 3px 1px 7px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--panel);
-}
-.rp-density-label {
-  font-size: 10px;
-  color: var(--muted);
-  margin-right: 2px;
-}
-.rp-density-btn {
-  padding: 2px 8px;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: 10.5px;
-  cursor: pointer;
-}
-.rp-density-btn:hover { background: var(--hover-bg); color: var(--text); }
-.rp-density-btn.active {
-  background: var(--accent);
-  color: #fff;
-}
-
-/* ???????????????????????????????????????????????????????????
-   ??? v29????? ?? ???????????????????????????????
-   ?????????????????????????????????????????????????????????? */
+/* ── 工具栏右侧：五分类显示控制按钮与 5×4 矩阵弹层 ── */
 .rp-toolbar-extras {
   display: flex;
   align-items: center;
   gap: 8px;
 }
-.rp-toggles {
-  display: flex;
+.rp-display-menu {
+  position: relative;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 1px 7px 1px 7px;
+}
+.rp-display-trigger {
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 5px;
   background: var(--panel);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color .15s ease, background .15s ease;
 }
-.rp-toggles-label {
-  font-size: 10px;
-  color: var(--muted);
+.rp-display-trigger:hover,
+.rp-display-trigger.open {
+  border-color: var(--accent);
+  background: var(--hover-bg);
 }
-.rp-toggle {
+.rp-display-dots {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 10.5px;
+}
+.rp-cat-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: .24;
+  flex: 0 0 auto;
+  transition: opacity .15s ease;
+}
+.rp-cat-dot.on {
+  opacity: 1;
+}
+.rc-cat-entry { color: var(--layer-entry); }
+.rc-cat-function { color: var(--layer-function); }
+.rc-cat-foundation { color: var(--layer-foundation); }
+.rc-cat-support { color: var(--layer-support); }
+.rc-cat-data { color: var(--layer-data); }
+.rp-display-count {
+  font-family: var(--mono);
+  font-size: 10px;
   color: var(--muted);
-  cursor: pointer;
-  user-select: none;
+}
+.rp-display-caret {
+  font-size: 9px;
+  color: var(--muted);
+  line-height: 1;
+}
+.rp-display-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  width: 312px;
+  max-width: calc(100vw - 48px);
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-pop);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rp-dp-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+.rp-dp-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+.rp-dp-note {
+  font-size: 10px;
+  color: var(--muted);
+}
+.rp-dp-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.rp-dp-row {
+  display: grid;
+  grid-template-columns: minmax(86px, 1fr) repeat(4, 44px);
+  align-items: center;
+  gap: 4px;
+  padding: 4px 4px;
+  border-radius: 6px;
+  transition: background .12s ease, opacity .12s ease;
+}
+.rp-dp-row:not(.rp-dp-cols):hover {
+  background: var(--hover-bg);
+}
+.rp-dp-row.is-off {
+  opacity: .56;
+}
+.rp-dp-cols {
+  font-size: 10px;
+  color: var(--muted);
+  padding-top: 0;
+  padding-bottom: 2px;
+}
+.rp-dp-cols > span:not(:first-child) {
+  text-align: center;
+}
+.rp-dp-cat {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text);
+  min-width: 0;
   white-space: nowrap;
 }
-.rp-toggle input {
+.rp-dp-cell {
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  padding: 2px 0;
+}
+.rp-dp-cell input {
   margin: 0;
-  width: 11px;
-  height: 11px;
+  width: 13px;
+  height: 13px;
   accent-color: var(--accent);
   cursor: pointer;
 }
-.rp-toggle.on { color: var(--text); }
-.rp-toggle:hover { color: var(--text); }
+.rp-dp-cell input:disabled {
+  opacity: .42;
+  cursor: not-allowed;
+}
+.rp-dp-foot {
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.rp-dp-presets {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.rp-dp-preset {
+  flex: 1 1 0;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--panel2);
+  color: var(--text-dim);
+  font-size: 10.5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color .12s ease, color .12s ease, background .12s ease;
+}
+.rp-dp-preset:hover {
+  border-color: var(--accent);
+  color: var(--text);
+  background: var(--hover-bg);
+}
 
 /* ??????????????????????????????????????????????????????????
    ??? v12????? ?? ????????????????
@@ -3460,6 +3566,8 @@ button.cb-group-head:hover { background: var(--panel2); }
   min-height: 0;
 }
 .rc-toolbar {
+  position: relative;
+  z-index: 20;
   display: flex;
   align-items: center;
   gap: 4px;

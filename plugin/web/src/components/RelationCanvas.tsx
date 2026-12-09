@@ -797,7 +797,8 @@ export function layoutCanvas(
     const count = visibleRowsOf(n);
     const fieldCount = visibleFieldRowsOf(n);
     if (!count && !fieldCount) return NODE_H;
-    return NODE_H + count * METHOD_ROW_H + fieldCount * FIELD_ROW_H;
+    const bothGap = count > 0 && fieldCount > 0 ? 8 : 0;
+    return NODE_H + count * METHOD_ROW_H + fieldCount * FIELD_ROW_H + bothGap;
   };
 
   /**
@@ -844,7 +845,8 @@ export function layoutCanvas(
     const count = visibleRowsOf(n);
     const fieldCount = visibleFieldRowsOf(n);
     if (!count && !fieldCount) return MOUNT_H;
-    return MOUNT_H + count * METHOD_ROW_H + fieldCount * FIELD_ROW_H;
+    const bothGap = count > 0 && fieldCount > 0 ? 8 : 0;
+    return MOUNT_H + count * METHOD_ROW_H + fieldCount * FIELD_ROW_H + bothGap;
   };
 
   // ══════════════════════════════════════════════════════════

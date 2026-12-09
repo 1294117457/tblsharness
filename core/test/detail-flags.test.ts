@@ -280,4 +280,36 @@ describe('★ v29 开关 —— 实际效果', () => {
     const v = buildRelations(`${CTRL}#list`, { ...opts, detail: 'chain' })!;
     expect((v.mounts ?? []).some((m) => m.domain === 'data')).toBe(false);
   });
+
+  it('★ 非数据体类（入口/功能）从 deps 投影成员属性字段，参数注入除外', () => {
+    const unitsWithDeps: CodeUnit[] = units.map((u) =>
+      u.id === SVC
+        ? {
+            ...u,
+            deps: [
+              { typeName: 'StockPoolMapper', name: 'poolMapper', via: '持有', final: true },
+              { typeName: 'PoolConverter', name: 'converter', via: '构造注入' },
+              { typeName: 'PoolQuery', name: 'q', via: '参数注入' },
+            ],
+          }
+        : u,
+    );
+    const v = buildRelations(`${CTRL}#list`, {
+      ...opts,
+      units: unitsWithDeps,
+      flags: { ...DEFAULT_DETAIL_FLAGS, fields: true },
+    })!;
+    const svc = v.nodes.find((n) => n.id === SVC);
+    expect(svc?.fields).toEqual([
+      { name: 'poolMapper', type: 'StockPoolMapper', required: true, comment: '持有' },
+      { name: 'converter', type: 'PoolConverter', required: false, comment: '构造注入' },
+    ]);
+
+    const hidden = buildRelations(`${CTRL}#list`, {
+      ...opts,
+      units: unitsWithDeps,
+      flags: { ...DEFAULT_DETAIL_FLAGS, fields: false },
+    })!;
+    expect(hidden.nodes.find((n) => n.id === SVC)?.fields).toBeUndefined();
+  });
 });

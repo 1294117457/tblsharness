@@ -1,4 +1,4 @@
-import type { CodeUnit, Entry, MethodRef, MethodSig } from '../../ir/index.js';
+import type { CodeUnit, Entry, FieldSig, MethodRef, MethodSig } from '../../ir/index.js';
 import type { RelationNode } from '../relations.js';
 
 /**
@@ -378,6 +378,48 @@ export function isRedundantEntryNode(
 function methodUnitIdOf(methodId: string): string {
   const idx = methodId.lastIndexOf('#');
   return idx < 0 ? methodId : methodId.slice(0, idx);
+}
+
+/**
+ * 提取单元用于画布展示的属性字段：
+ * 1) 优先使用 facts 层已采样的 unit.fields（数据体 PO/DTO/VO 等）；
+ * 2) 非数据体单元从类级成员依赖 unit.deps（持有/字段注入/构造注入）投影成字段。
+ */
+export function unitFieldsOf(unit: CodeUnit): FieldSig[] {
+  if (unit.fields?.length) return unit.fields;
+  const deps = unit.deps ?? [];
+  if (!deps.length) return [];
+
+  const out: FieldSig[] = [];
+  const seen = new Set<string>();
+  for (const dep of deps) {
+    if (
+      dep.via !== '持有' &&
+      dep.via !== '字段注入' &&
+      dep.via !== '构造注入'
+    ) {
+      continue;
+    }
+    const type = dep.typeName?.trim();
+    if (!type) continue;
+    const rawName = dep.name?.trim();
+    const name = rawName || `${type.charAt(0).toLowerCase()}${type.slice(1)}`;
+    if (seen.has(name)) continue;
+    seen.add(name);
+    out.push({
+      name,
+      type,
+      required: Boolean(dep.final),
+      comment: dep.via,
+    });
+  }
+  return out;
+}
+
+/** 非空时返回节点字段列表，空时返回 undefined 避免冗余载荷。 */
+export function optionalFieldsOf(unit: CodeUnit): FieldSig[] | undefined {
+  const fields = unitFieldsOf(unit);
+  return fields.length ? fields : undefined;
 }
 
 /**

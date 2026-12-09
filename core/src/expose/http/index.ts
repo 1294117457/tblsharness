@@ -707,6 +707,12 @@ async function dispatchApi(
       return json(200, result);
     }
 
+    case '/api/view/tree': {
+      const projectId = params.get('projectId') ?? undefined;
+      const tree = await codial.viewTree(projectId);
+      return json(200, tree);
+    }
+
     case '/api/scan': {
       const body = req.method === 'POST' ? await readBody(req) : {};
       const facts = await codial.scan({

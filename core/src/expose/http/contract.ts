@@ -1573,6 +1573,19 @@ export type {
 
 export type { PlanFile, PlanModule } from '../../engine/planning/index.js';
 
+export {
+  CATEGORY_META,
+  categoryLabel,
+  buildProjectTree,
+  displayName,
+  type TreeCategory,
+  type TreeItem,
+  type TreeGroup,
+  type TreeCategoryNode,
+  type ProjectTree,
+  type BuildTreeOptions,
+} from '../../engine/views/projectTree.js';
+
 /** 内核统一错误响应 —— 客户端据此抛错。 */
 export interface ErrorResponse {
   error: string;

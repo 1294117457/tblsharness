@@ -7,3 +7,15 @@ export * from '../../kernel/views/context.js';
 export * from '../../kernel/views/graph.js';
 export * from '../../kernel/views/check.js';
 export * from '../../kernel/views/render.js';
+export {
+  CATEGORY_META,
+  categoryLabel,
+  buildProjectTree,
+  displayName as treeDisplayName,
+  type TreeCategory,
+  type TreeItem,
+  type TreeGroup,
+  type TreeCategoryNode,
+  type ProjectTree,
+  type BuildTreeOptions,
+} from './projectTree.js';

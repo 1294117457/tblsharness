@@ -35,6 +35,7 @@ import type {
   ClassificationTrace,
 } from '../engine/classify/index.js';
 import type { PlanFile, PlanModule } from '../engine/planning/index.js';
+import type { ProjectTree } from '../engine/views/index.js';
 import type { WorkspaceIndex } from './store/workspaceRegistry.js';
 import type {
   DetailFlags,
@@ -341,6 +342,9 @@ export class Codial {
   // ── 视图与派生 ──
   graph(): Promise<Graph> {
     return this.services.view.graph();
+  }
+  viewTree(projectId?: string): Promise<ProjectTree> {
+    return this.services.view.tree(projectId);
   }
   context(moduleId: string, options: ContextOptions = {}): Promise<unknown> {
     return this.services.view.context(moduleId, options);

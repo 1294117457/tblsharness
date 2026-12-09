@@ -23,6 +23,7 @@ import type {
   PickResult,
   PlanFile,
   PlanModule,
+  ProjectTree,
   RelationDensity,
   RelationDetail,
   DetailFlags,
@@ -602,6 +603,10 @@ export class CodialClient {
 
   async applyPlan(confirmedBy: 'agent' | 'human' = 'agent'): Promise<PlanFile> {
     return this.post('/api/plan/apply', { confirmedBy });
+  }
+
+  async viewTree(projectId?: string): Promise<ProjectTree> {
+    return this.get(`/api/view/tree${qs({ projectId })}`);
   }
 
   // ══════════════════════════════════════════════════════════

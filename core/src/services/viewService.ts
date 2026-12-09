@@ -3,11 +3,13 @@ import type { Drift, Graph } from '../model/index.js';
 import {
   buildContext,
   buildGraph,
+  buildProjectTree,
   buildRelations,
   buildUnitDetail,
   renderViews,
   runDriftRules,
   type DetailFlags,
+  type ProjectTree,
   type RelationDensity,
   type RelationDetail,
   type RelationView,
@@ -27,6 +29,24 @@ export class ViewService {
   async graph(): Promise<Graph> {
     const facts = await this.ctx.factsStore.read();
     return buildGraph(facts);
+  }
+
+  async tree(projectId = ''): Promise<ProjectTree> {
+    const facts = await this.ctx.factsStore.read();
+    const links = await this.ctx.linkStore.read();
+    const units = projectId
+      ? (facts.units ?? []).filter((u) => u.projectId === projectId)
+      : (facts.units ?? []);
+    const entries = projectId
+      ? (facts.entries ?? []).filter((e) => e.projectId === projectId)
+      : (facts.entries ?? []);
+    return buildProjectTree({
+      projectId,
+      units,
+      entries,
+      tables: facts.tables ?? [],
+      links,
+    });
   }
 
   async context(moduleId: string, options: ContextOptions = {}): Promise<unknown> {

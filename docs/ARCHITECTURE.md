@@ -89,11 +89,12 @@ codial/
 │   │   │   ├── scan/             # adapter.ts、index.ts（扫描编排）、links.ts、symbolTable.ts、
 │   │   │   │                     # frontend.ts、split.ts、mybatis.ts、vue.ts、react.ts、
 │   │   │   │                     # java.ts + java/*（9 个子模块）、python.ts + python/*（4 个子模块）
-│   │   │   ├── taxonomy/         # roles.ts、methodRoles.ts、touches.ts、methodTouches.ts、
-│   │   │   │                     # methodEdges.ts、entries.ts、chains.ts、helper.ts、
-│   │   │   │                     # implMerge.ts、implFold.ts、providers.ts、resources.ts、
-│   │   │   │                     # unclassified.ts、architecture.ts、domains.ts、index.ts、
-│   │   │   │                     # profiles/（registry.ts、types.ts、builtin/*）
+│   │   │   ├── taxonomy/         # roles.ts、structure.ts、inheritance.ts、topologyShape.ts、
+│   │   │   │                     # methodRoles.ts、touches.ts、methodTouches.ts、methodEdges.ts、
+│   │   │   │                     # entries.ts、chains.ts、helper.ts、implMerge.ts、implFold.ts、
+│   │   │   │                     # providers.ts、resources.ts、unclassified.ts、architecture.ts、
+│   │   │   │                     # domains.ts、index.ts、profiles/（registry.ts、types.ts、
+│   │   │   │                     # builtin/{generic-io,spring,mybatis-plus,fastapi,vue-react}.ts）
 │   │   │   ├── views/            # relations.ts + relations/*（9 个子模块）、unitDetail.ts、
 │   │   │   │                     # context.ts、graph.ts、check.ts、render.ts
 │   │   │   ├── domain/           # view.ts（领域前后端+数据库三合一视图）
@@ -103,7 +104,7 @@ codial/
 │   │   │   └── util/             # frontmatter.ts、glob.ts、hash.ts、picker.ts
 │   │   └── expose/               # 对外暴露层（HTTP / MCP / CLI）
 │   ├── scripts/                  # 内核调试与校验脚本
-│   └── test/                     # 44 个 Vitest 单元测试文件
+│   └── test/                     # 46 个 Vitest 单元测试文件
 │
 └── plugin/                       # ★ 客户端插件目录（当前实现为 web）
     └── web/                      # @dustporridge/codial（Web 客户端 + 完整发布包入口）
@@ -119,7 +120,7 @@ codial/
         │   │                     # libavoidRouting、edgeRouting、UnitDetailPanel、CanvasView、
         │   │                     # DomainPanel、LinksPanel、Panels、WorkspacePicker、ResourcePicker、modals/*
         │   └── styles/index.css  # 全局样式（[data-theme="light"|"dark"] 变量体系与画布交互样式）
-        └── test/                 # 23 个 Vitest 单元测试文件
+        └── test/                 # 24 个 Vitest 单元测试文件
 ```
 
 ---
@@ -139,12 +140,13 @@ codial/
    - `entry`：入口层（后端 Controller / Router / MQ Listener / Scheduled / 前端路由表）。
    - `function`：功能层（后端 Service / UseCase / Handler / 前端页面、组件、Store）。
    - `foundation`：基础层（访问外部资源的技术实现，细分 `foundationKind` 为 `storage` | `cache` | `mq` | `remote` | `sdk`；包含后端 Mapper / Repository / RedisClient / FeignClient 以及前端请求层 `api.ts`）。
-3. **判定来源 `RoleSource`（可纠正性分级）**：
-   - `fact`（注解、装饰器、直接资源命令等语法硬事实，**不可被修正**）
-   - `graph`（入口拓扑或调用关系推导）
-   - `name`（结构型命名约定）
-   - `guess`（目录约定或兜底）
-   - `isCorrectable(role)` 保证只有非 `fact` 且非已判定横切（`util` / `config`）的角色才能被后续拓扑或方法投票修正。
+3. **判定来源 `RoleSource`（可纠正性分级与权威排序 `ROLE_SOURCE_PRIORITY`）**：
+   - `human`（60）与 `agent`（50）：人工与 Agent 二次确认覆盖，**静态分类管道全步骤严格保护，绝不覆写**；
+   - `fact`（40）：框架强事实（路由注解 / 存储继承契约 / 出站契约 / 隐式入口 / 直接外部 IO），不可被低优先级规则推翻；
+   - `structure`（35）：无命名猜测的客观代码结构事实（进程入口、异常/纯常量/枚举、事务控制边界、纯字段+访问器数据载体、无状态工具类）；
+   - `graph`（25）：依赖拓扑、强边不动点传导、同工程继承/契约传播与全局拓扑形状（高扇入零出边下沉等）；
+   - `framework-hint`（15）：`@Service` / `@Component` 等容器托管弱提示，可被 `fact` / `structure` / `graph` 更强证据替换；
+   - （`name: 5` / `guess: 0` 仅作兼容枚举保留，已从分类管道中移除基于类名/文件名后缀的猜层规则）。
 4. **方法级分类下沉（`MethodClassification`）**：
    - 最小判定单元从类下沉到方法（`unit.methodRoles`），状态分为 `resolved` | `provisional` | `unresolved` | `conflicted`。
    - 通过 `MethodVisibility`（`public` / `protected` / `private`，Python 以 `_` 前缀识别私有）和 `helper` 区分**核心方法**与**辅助方法**。
@@ -200,9 +202,9 @@ Codial 将**工作区目录**与**代码工程目录**分离（工作区只存�
 
 | 适配器 | 文件 | 识别与抽取范围 |
 | :--- | :--- | :--- |
-| **Java / Spring** | `java.ts` + `java/*`（9 个子模块） | 类/接口/方法签名与可见性、`@RestController` / `@Service` / `@Mapper` / `@FeignClient` 等注解、`@GetMapping` 等路由、字段/构造/参数注入 `deps`（记录 `final` 修饰符以区分 UML 组合/聚合）、方法体 `calls` 与实参、资源使用画像、Lombok 访问器与 MyBatis-Plus `BaseMapper` 继承方法合成 |
+| **Java / Spring** | `java.ts` + `java/*`（9 个子模块） | 类/接口/方法签名与可见性、`UnitSignals`（注解/方法注解/超类/修饰符/导入列表）、`@RestController` / `@Service` / `@Mapper` / `@FeignClient` 等注解、`@GetMapping` 等路由、字段/构造/参数注入 `deps`（记录 `final` 修饰符以区分 UML 组合/聚合）、方法体 `calls` 与实参、资源使用画像、Lombok 访问器与 MyBatis-Plus `BaseMapper` 继承方法合成 |
 | **MyBatis XML** | `mybatis.ts` | `needsSymbolTable: true`，读取 `*Mapper.xml` / `.mapper.xml`，结合阶段 1 Java 符号表解析 `resultType` / `resultMap` 到表名与 statement 方法 |
-| **Python / FastAPI** | `python.ts` + `python/*`（4 个子模块） | `@router.get/post/...`、`APIRouter`、Pydantic `BaseModel`、SQLAlchemy `DeclarativeBase`（排除 `*ServiceBase` 等业务基类）与 `__tablename__`、`async def`、`_` 私有方法、`Depends(...)` provider 注入链、直接/持有资源检测 |
+| **Python / FastAPI** | `python.ts` + `python/*`（4 个子模块） | `@router.get/post/...`、`APIRouter`、`UnitSignals`（方法级装饰器/基类/导入/`__main__`/事务上下文）、Pydantic `BaseModel`、SQLAlchemy `DeclarativeBase`（排除 `*ServiceBase` 等业务基类）与 `__tablename__`、`async def`、`_` 私有方法、`Depends(...)` provider 注入链、直接/持有资源检测 |
 | **Vue** | `vue.ts` + `frontend.ts` | `.vue` / `.ts`（显式排除 Next.js App Router 文件）、Vue Router 路由表、模板组件引用、出站 `api.ts` 调用（自动拼接 `baseUrl`）、TS 导出函数级调用 |
 | **React / Next.js** | `react.ts` + `frontend.ts` | `.tsx` / `.jsx` 及 React 相关 `.ts`、`createBrowserRouter` / `<Route>` 路由表、Next.js App Router（`app/**/route.ts` / `page.tsx`）、出站 HTTP 请求与组件引用 |
 
@@ -215,28 +217,30 @@ flowchart TD
   S1["阶段 1: 常规适配器扫描 (Java / Python / Vue / React) → 填充 SymbolTable"]
   S2["阶段 2: 依赖符号表的适配器扫描 (MyBatis XML)"]
   S3["阶段 3: adapter.findEntries() 抽取 RawEntry 合并至 CodeUnit.routes"]
-  M1["合并同 ID 重复单元（Java Mapper 接口 + MyBatis XML）"]
-  L1["buildLinks() 构建 http / table / code 关系边"]
-  IM["mergeInterfaceImpls() 将 *Impl 的方法与依赖吸收入接口"]
-  PR["Provider 索引与解析 (FastAPI Depends 链追踪)"]
-  TC["computeTouches() 计算类级外部资源触达画像"]
-  RR["applyRoleRefinement() 基于强边拓扑修正可纠正角色"]
-  HM["matchHttpRoutes() 跨工程前端↔后端 HTTP 路由匹配 + 保留确认绑定"]
-  EN["buildEntries() 汇总全工作区入口"]
-  MR["classifyMethods() + applyMethodClassification() 方法级分类与类级加权汇总"]
-  UN["settleUnclassified() 结算三段判定均无结论的单元为 unclassified"]
-  ME["buildMethodEdges() 全局方法级调用边 + buildChains() 构建纵向链路"]
-  FD["foldImplsIntoInterfaces() 物理折叠 Impl 至接口（原实现另存 implSources）"]
+  M1["合并同 ID 重复单元 + buildLinks() + mergeInterfaceImpls() + Provider 解析"]
+  PC["createProfileContext() 自动激活通用 IO 与框架规则包"]
+  P2["Step 2: applyStructuralClassification() 结构事实与强注解分类"]
+  P3["Step 3: computeTouches() 计算类级外部资源触达画像"]
+  P4["Step 4: applyRoleRefinement() 强依赖图不动点传播"]
+  P5["Step 5: applyInheritanceRoles() 同工程继承与接口契约传播"]
+  P6["Step 6: applyTopologyShapeRules() 高扇入工具 / 隐式入口 / 伪入口复核"]
+  HM["matchHttpRoutes() 跨工程匹配 + buildEntries() 汇总全工作区入口"]
+  MR["classifyMethods() + applyMethodClassification() 方法级分类与加权汇总"]
+  UN["Step 7: settleUnclassified() 未决结算为 unclassified（留待 Agent 二次分类）"]
+  ME["buildMethodEdges() + buildChains() + foldImplsIntoInterfaces()"]
 
-  S0 --> S1a --> S1 --> S2 --> S3 --> M1 --> L1 --> IM --> PR --> TC --> RR --> HM --> EN --> MR --> UN --> ME --> FD
+  S0 --> S1a --> S1 --> S2 --> S3 --> M1 --> PC --> P2 --> P3 --> P4 --> P5 --> P6 --> HM --> MR --> UN --> ME
 ```
 
-### 4.3 规则包、分类与聚类引擎（`core/src/kernel/taxonomy/`）
+### 4.3 规则包、分层静态分类与聚类引擎（`core/src/kernel/taxonomy/`）
 
-- **框架规则包体系（`profiles/`）**：通用引擎（`roles.ts`、`methodEdges.ts`、`touches.ts`、`chains.ts`）通过 `ProfileContext` 读取规则，不硬编码具体框架类名：
-  - `mybatis-plus`（`priority: 10`）：`@Mapper` 注解与 `BaseMapper` / `BaseMapperPlus` 继承方法集（`selectPage`、`selectList` 等）。
-  - `spring`（`priority: 5`）：`@RestController` / `@Controller` / `@Service` / `@Repository` / `@FeignClient` / `@Configuration` / `@Aspect` / `@ControllerAdvice` 等类注解；`@GetMapping` / `@KafkaListener` / `@Scheduled` / `@EventListener` 等方法级入口注解；Redis / MQ / HTTP 资源类型表。`@Component` 故意不锁死层位，交由通用引擎依据触达与拓扑裁决。
-  - `generic-java`（`priority: 0`）：通用兜底命名约定（注意 `GENERIC_NAMING` 已在注册表中移除 `*Service` / `*Client` 等意图型命名，仅保留 `*Repository`/`*Mapper`/`*PO`/`*DTO`/`*Config` 等结构型约定）。
+- **通用引擎 + 框架规则包（`profiles/`）**：静态分类引擎（`structure.ts`、`touches.ts`、`roles.ts`、`inheritance.ts`、`topologyShape.ts`、`methodRoles.ts`、`chains.ts`）零框架硬编码，仅通过 `ProfileContext` 消费规则；`detectProjectProfiles()` 按工程单元注解、导入前缀与技术栈自动激活内置规则包（见 [静态分类模块开发文档.md](./dev/静态分类模块开发文档.md)）：
+  - `generic-io`（`generic: true`, `priority: 0`）：跨语言通用标准库/外部资源 IO 规则（Java / Python / Node / TS 的 JDBC、MyBatis、SQLAlchemy、Redis、Kafka/RabbitMQ、HttpClient/OkHttp/httpx/axios 等）。
+  - `spring`（`priority: 10`）：`@RestController` / `@Controller` / `@Repository` / `@FeignClient` / `@Configuration` / `@Aspect` 等强事实注解，以及 `@Service` / `@Component` 容器弱提示（`framework-hint`）、`@Transactional` 事务边界和隐式入口注解（`@KafkaListener` / `@Scheduled` / `@EventListener`）。
+  - `mybatis-plus`（`priority: 15`）：`@Mapper` 注解与 `BaseMapper` / `BaseMapperPlus` / `IService` 等存储契约识别。
+  - `fastapi`（`priority: 10`）：FastAPI/Starlette 路由装饰器、`BaseModel`/`DeclarativeBase`、`Depends` 注入及 Celery/on_event 隐式入口与事务上下文。
+  - `vue-react`（`priority: 10`）：前端 `axios` / `ofetch` / `ky` 等远端调用库与前端生态信号。
+- **七步静态分类流水线**：依次执行结构与注解（`structure.ts`）、外部 IO 触达（`touches.ts`）、强依赖图不动点传播（`roles.ts`）、同工程继承传播（`inheritance.ts`）、全局拓扑形状复核（`topologyShape.ts`）、方法级分类与核心方法加权投票（`methodRoles.ts` + `helper.ts`），最终由 `unclassified.ts` 将仍无充分证据的单元结算为 `unclassified`，严格避免基于类名/文件名的猜测。
 - **辅助方法识别（`helper.ts`）**：双信号判定 `core` vs `helper`——语法事实（`private` / Python `_` 前缀 + 无行为性注解，排除 `@SuppressWarnings`/`@Override` 等非行为注解）结合拓扑事实（仅被同类调用），同时强制保留入口 handler、有外部调用者的非私有方法以及接口契约方法为核心方法。
 - **架构铁律检测（`architecture.ts`）**：维护跨语言 `IO_LIBRARIES` 清单与 `CORE_ZERO_IO_RULES`，检查纯计算层（如 `core/`）是否违规引入 IO 依赖。
 - **粗分类与候选域聚类（`taxonomy/index.ts` & `domains.ts`）**：
@@ -268,7 +272,7 @@ flowchart TD
 | 暴露方式 | 入口文件 | 核心机制与能力 |
 | :--- | :--- | :--- |
 | **① 进程内库** | `core/src/index.ts` | 导出 `createCodial`、`Codial`、全部 IR 类型及底层算法函数；构建为 `dist/index.js` (ESM) 与 `dist/index.cjs` (CJS)，通过构建期 `moduleDirPlugin` 分别注入 `import.meta.url` 与 `__dirname` 实现无警告双格式兼容。 |
-| **② HTTP Server & Client SDK** | `core/src/expose/http/index.ts`<br>`client.ts`、`contract.ts`、`daemon.ts` | 提供 `/api/*` 完整 REST 接口（健康检查、多工作区管理与排序、工程增删、扫描、units/entries/chains/links/tables/taxonomy/domains/relations/unitDetail/context/drift/search、数据库连接测试与快照、系统原生目录/文件选择器）；静态文件托管支持 `.wasm`（`application/wasm`）等 MIME 类型；无活跃工作区时内容接口返回安全空壳，facts 过期返回 `409 STALE_FACTS`。`CodialClient` 纯 `fetch` 零 Node 依赖，内置 `firstHealthy` / `discover` 实例探活。 |
+| **② HTTP Server & Client SDK** | `core/src/expose/http/index.ts`<br>`client.ts`、`contract.ts`、`daemon.ts` | 提供 `/api/*` 完整 REST 接口（健康检查、多工作区管理与排序、工程增删与 `~`/工作区根路径 `.` 支持、扫描、units/entries/chains/links/tables/taxonomy/domains/relations/unitDetail/context/drift/search、数据库连接测试与快照、目录浏览与原生目录/文件选择器）；静态文件托管支持 `.wasm`（`application/wasm`）等 MIME 类型；无活跃工作区时内容接口返回安全空壳，facts 过期返回 `409 STALE_FACTS`。`CodialClient` 纯 `fetch` 零 Node 依赖，支持按请求覆盖 `timeout`（原生选择框放宽至 `190_000` ms）并内置 `firstHealthy` / `discover` 实例探活。 |
 | **③ MCP Server** | `core/src/expose/mcp/index.ts` | 基于 `@modelcontextprotocol/sdk` + `zod` 的 stdio 服务，共注册 **20 个工具**：10 个基础读工具（`codial_context`、`codial_status`、`codial_modules`、`codial_units`、`codial_search`、`codial_facts`、`codial_graph`、`codial_drift`、`codial_tables`、`codial_requirements`）+ `includeWriteTools`（默认开启）下的 10 个扩展工具（`codial_taxonomy`、`codial_group`、`codial_entries`、`codial_chains`、`codial_links`、`codial_domains`、`codial_domain_view`、`codial_propose_domains`、`codial_apply_domains`、`codial_scan`）。 |
 | **④ CLI** | `core/src/expose/cli/index.ts`<br>`serve.ts` | 提供 `codial` 命令：工作区管理（`workspace list/add/create/remove/use`）、工程管理（`init`/`add-project`/`remove-project`）、分析（`scan`/`graph`/`context`/`project`/`check`/`status`/`search`）与服务启动（`serve`/`dev`/`mcp`），支持 `--port`、`--static`、`--no-static`、`--allow-root`。 |
 
@@ -284,7 +288,7 @@ flowchart TD
 
 ### 6.2 界面视图与核心可视化实现
 
-顶栏（`App.tsx`）集成工作区选择器（`WorkspacePicker`，支持新建、切换、移除及 HTML5 拖拽重排）、工程/数据库资源下拉管理（`ResourcePicker` + `ConnectionModal`）、日/夜主题切换（`data-theme` 持久化至 `localStorage('codial-theme')`，默认日间模式）及全量重扫按钮，主体切换 6 个视图：
+顶栏（`App.tsx`）集成工作区选择器（`WorkspacePicker`，支持新建、切换、移除及 HTML5 拖拽重排）、工程/数据库资源下拉管理（`ResourcePicker` + `ConnectionModal`）、日/夜主题切换（`data-theme` 持久化至 `localStorage('codial-theme')`，默认日间模式）、可关闭错误条（`.error-bar`）及全量重扫按钮。其中添加工程 `+` 直接调用系统原生目录选择框（`picker.ts` 支持 Windows 下 UTF-8 编码、按钮屏幕锚点 `PickAnchor` 就近定位、任务栏显示、置顶焦点激活与 `WinSta0\Default` 桌面会话预检）；当后端处于隔离桌面（如 `WinSta0\exebox-*`）或无头环境无法弹窗时快速报错，并在 `+` 下方自动展开单行路径输入兜底。主体切换 6 个视图：
 
 1. **工程主视图（`CombinedView` = 左树 + 右关系画布/分组 + 详情抽屉）**：
    - **左侧工程树（`projectTree.ts`）**：按工程组织为 6 个顺序固定的目录——**入口**（按承载文件分组）、**功能**（按包路径分组）、**基础设施**（按包路径分组）、**支撑层**（按包路径分组）、**待二次分类**（`unclassified`）、**数据体**（按归属者分组并关联数据库表）。支持方法级节点展示、辅助方法样式区分与显隐控制，以及画布双击反向展开高亮滚动定位（`revealInTree`）。
@@ -319,14 +323,14 @@ flowchart TD
 
 ### 7.2 测试与质量守卫资产
 
-仓库包含 **67 个 Vitest 单元测试文件**与多个独立校验脚本：
+仓库包含 **70 个 Vitest 单元测试文件**与多个独立校验脚本：
 
-- **`core/test/`（44 个测试文件）**：
-  - 协议与架构守卫：`ir-types.test.ts`（`SameKeys` 类型契约检查）、`contract.test.ts`、`expose.test.ts`、`client.test.ts`、`daemon.test.ts`、`stale-facts-deadlock.test.ts`。
-  - 扫描与分类引擎：`scan.test.ts`、`java-scan.test.ts`、`java-deps-v32.test.ts`、`link.test.ts`、`taxonomy.test.ts`、`taxonomy-hard-rules-v27.test.ts`、`framework-rule-wiring.test.ts`、`spring-layering.test.ts`、`spring-impl-chain.test.ts`、`core-helper-methods.test.ts`、`data-purity.test.ts`、`direction-purity.test.ts`、`dependency-injection.test.ts`。
+- **`core/test/`（46 个测试文件）**：
+  - 协议与架构守卫：`ir-types.test.ts`（`SameKeys` 类型契约检查）、`contract.test.ts`、`expose.test.ts`、`client.test.ts`、`daemon.test.ts`、`stale-facts-deadlock.test.ts`、`picker.test.ts`。
+  - 扫描与分类引擎：`scan.test.ts`、`java-scan.test.ts`、`java-deps-v32.test.ts`、`link.test.ts`、`taxonomy.test.ts`、`taxonomy-hard-rules-v27.test.ts`、`classification-v2-architecture.test.ts`、`framework-rule-wiring.test.ts`、`spring-layering.test.ts`、`spring-impl-chain.test.ts`、`core-helper-methods.test.ts`、`data-purity.test.ts`、`direction-purity.test.ts`、`dependency-injection.test.ts`。
   - 链路、关系视图与数据库：`method-chain.test.ts`、`method-center.test.ts`、`method-scope.test.ts`、`method-scope-e2e.test.ts`、`intra-class-calls.test.ts`、`nested-calls.test.ts`、`relations.test.ts`、`granularity.test.ts`、`detail-flags.test.ts`、`merge-classes-v30.test.ts`、`duplicate-method-name-v31.test.ts`、`entry-merge.test.ts`、`entry-node-dedup.test.ts`、`entry-node-unify-v27.test.ts`、`semantic-barrier.test.ts`、`service-foundation-regression.test.ts`、`uml-relations-v32.test.ts`、`unitDetail.test.ts`、`tbls-tables.test.ts`、`connection.test.ts`、`cluster.test.ts`、`core.test.ts`、`add-project.test.ts`、`workspace-create.test.ts`、`workspace-delete.test.ts`。
-- **`plugin/web/test/`（23 个测试文件）**：
-  - 工程树分组与规则：`tree-shape.test.ts`、`entry-grouping.test.ts`、`function-layer-grouping.test.ts`、`support-layer-grouping.test.ts`、`data-body-grouping.test.ts`、`data-body-accessors.test.ts`、`unclassified-grouping.test.ts`、`helper-methods-tree.test.ts`、`method-selection.test.ts`、`reducer.test.ts`。
+- **`plugin/web/test/`（24 个测试文件）**：
+  - 工程树分组与交互：`tree-shape.test.ts`、`entry-grouping.test.ts`、`function-layer-grouping.test.ts`、`support-layer-grouping.test.ts`、`data-body-grouping.test.ts`、`data-body-accessors.test.ts`、`unclassified-grouping.test.ts`、`helper-methods-tree.test.ts`、`method-selection.test.ts`、`reducer.test.ts`、`resource-picker.test.ts`。
   - 画布布局、边路由与交互：`canvas-v29-layout.test.ts`、`canvas-v35-grid-layout.test.ts`、`canvas-trunk-mounts.test.ts`、`canvas-display.test.ts`、`canvas-selfref-arrows-v31.test.ts`、`methods-selfref-target-v31.test.ts`、`duplicate-method-name-v31.test.ts`、`edge-routing-v32.test.ts`、`edge-arrow-approach-v33.test.ts`、`edge-routing-v34.test.ts`、`edge-routing-v35-entry-lane.test.ts`、`libavoid-routing.test.ts`、`debug2.test.ts`。
 
 ---

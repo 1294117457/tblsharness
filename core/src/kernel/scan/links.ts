@@ -167,6 +167,24 @@ export function buildTableLinks(units: CodeUnit[], options: BuildLinksOptions = 
 export function buildCodeLinks(units: CodeUnit[], unitById: Map<string, CodeUnit>): Link[] {
   const links: Link[] = [];
 
+  // ★ 完整 FQN 索引（优先精确匹配，避免 Python 多模块同名文件如 service.py 冲突）
+  const byProjectFqn = new Map<string, CodeUnit>();
+  const byFqn = new Map<string, CodeUnit>();
+  const byProjectSymbol = new Map<string, CodeUnit>();
+  const unitsByProject = new Map<string, CodeUnit[]>();
+  for (const unit of units) {
+    const pFqnKey = `${unit.projectId}:${unit.fqn}`;
+    if (!byProjectFqn.has(pFqnKey)) byProjectFqn.set(pFqnKey, unit);
+    if (!byFqn.has(unit.fqn)) byFqn.set(unit.fqn, unit);
+    if (unit.symbol) {
+      const symKey = `${unit.projectId}:${unit.symbol}`;
+      if (!byProjectSymbol.has(symKey)) byProjectSymbol.set(symKey, unit);
+    }
+    const list = unitsByProject.get(unit.projectId) ?? [];
+    list.push(unit);
+    unitsByProject.set(unit.projectId, list);
+  }
+
   // 先建立简单类名 → unit 的索引（跨工程可能重名，取第一个）
   const bySimpleName = new Map<string, CodeUnit>();
   for (const unit of units) {
@@ -208,9 +226,38 @@ export function buildCodeLinks(units: CodeUnit[], unitById: Map<string, CodeUnit
       // 1) 直接 id 命中
       let target = unitById.get(ref.target);
 
+      // 1.2) Python 相对导入解析（`.service` / `..repo.task_repo`）
+      const resolvedFqn =
+        unit.stack === 'python' && ref.target.startsWith('.')
+          ? resolvePythonRelativeFqn(unit.fqn, ref.target)
+          : ref.target;
+
+      // 1.5) 完整 FQN 精确命中（先同工程，再跨工程；含 Python 包 __init__）
+      if (!target && resolvedFqn) {
+        target =
+          byProjectFqn.get(`${unit.projectId}:${resolvedFqn}`) ??
+          byProjectFqn.get(`${unit.projectId}:${resolvedFqn}.__init__`) ??
+          byFqn.get(resolvedFqn) ??
+          byFqn.get(`${resolvedFqn}.__init__`);
+      }
+
+      // 1.8) Python 根前缀偏移后缀命中（如文件在 src/app/order/service.py，import 为 app.order.service）
+      if (!target && resolvedFqn && resolvedFqn.includes('.')) {
+        const suffix = `.${resolvedFqn}`;
+        const initSuffix = `.${resolvedFqn}.__init__`;
+        const candidates = unitsByProject.get(unit.projectId) ?? [];
+        target = candidates.find((u) => u.fqn.endsWith(suffix) || u.fqn.endsWith(initSuffix));
+      }
+
+      // 1.9) 同工程符号名命中（如 Python 类名 TaskService 对应 symbol）
+      if (!target) {
+        const targetSimple = (resolvedFqn ?? ref.target).split('.').pop() ?? ref.target;
+        target = byProjectSymbol.get(`${unit.projectId}:${targetSimple}`);
+      }
+
       // 2) 简单类名命中 —— ★ 先在同工程内找（避免跨工程同名误连）
       if (!target) {
-        const targetSimple = ref.target.split('.').pop() ?? ref.target;
+        const targetSimple = (resolvedFqn ?? ref.target).split('.').pop() ?? ref.target;
         target =
           byProjectSimpleName.get(`${unit.projectId}:${targetSimple}`) ??
           bySimpleName.get(targetSimple);
@@ -273,6 +320,20 @@ export function buildCodeLinks(units: CodeUnit[], unitById: Map<string, CodeUnit
     });
   }
   return links;
+}
+
+/** 将 Python 相对导入（`.service` / `..repo.task`）基于当前模块 FQN 还原为完整模块路径。 */
+function resolvePythonRelativeFqn(fromFqn: string, relTarget: string): string | undefined {
+  const m = /^(\.+)(.*)$/.exec(relTarget);
+  if (!m) return undefined;
+  const dots = m[1]!.length;
+  const rest = m[2] ?? '';
+  const parts = fromFqn.split('.');
+  // 去掉自身模块名（`.` 表示同包，`..` 表示上一级包）
+  const dropCount = Math.min(dots, parts.length);
+  const base = parts.slice(0, parts.length - dropCount);
+  if (!rest) return base.join('.');
+  return [...base, ...rest.split('.').filter(Boolean)].join('.');
 }
 
 /**

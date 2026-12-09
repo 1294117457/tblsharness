@@ -1,4 +1,4 @@
-﻿import type { CodeUnit, HttpMethod, ResourceUse } from '../ir/index.js';
+﻿import type { CodeUnit, HttpMethod, ResourceUse, UnitDep } from '../ir/index.js';
 import { role, unknownRole } from '../ir/index.js';
 import { createProfileContext } from '../taxonomy/profiles/index.js';
 import {
@@ -27,6 +27,25 @@ import {
 } from './python/extract.js';
 import { extractPythonSymbol, hasResourceReceiverCommand } from './python/roles.js';
 import { extractPythonRefs } from './python/refs.js';
+
+/** 将 Python 强依赖引用转为结构化的 UnitDep[]，对齐 Java 的 deps 视图与链路构建。 */
+function buildPythonDeps(
+  refs: readonly { target: string; kind: 'code'; note: string }[],
+): UnitDep[] {
+  const deps: UnitDep[] = [];
+  const seen = new Set<string>();
+  for (const ref of refs) {
+    let via: UnitDep['via'] | undefined;
+    if (ref.note === '构造注入') via = '构造注入';
+    else if (ref.note === 'Depends注入' || ref.note === '参数注入') via = '参数注入';
+    if (!via) continue;
+    const key = `${via}:${ref.target}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deps.push({ typeName: ref.target, via });
+  }
+  return deps;
+}
 
 /**
  * ★★★ Python 适配器 —— **编排层**。
@@ -156,7 +175,11 @@ export const pythonAdapter: StackAdapter = {
     if (methods.length) {
       unit.methods = methods.map(({ body, ...rest }) => rest);
     }
-    if (refs.length) unit.refs = refs;
+    if (refs.length) {
+      unit.refs = refs;
+      const deps = buildPythonDeps(refs);
+      if (deps.length) unit.deps = deps;
+    }
     if (providers.length) {
       unit.providers = providers.map(({ unitId: _unitId, ...rest }) => rest);
     }
@@ -176,7 +199,7 @@ export const pythonAdapter: StackAdapter = {
       }
     } else if (unit.resourceUse?.held && !unit.resourceUse?.direct && unit.role.supportKind === 'unknown') {
       unit.role = role('function', 'graph');
-    } else if (/=\s*Depends\s*\(|:\s*\w+\s*=\s*Depends\s*\(/m.test(source) && unit.role.supportKind === 'unknown') {
+    } else if (refs.some((r) => r.note === 'Depends注入') && unit.role.supportKind === 'unknown') {
       unit.role = role('function', 'graph');
     }
 

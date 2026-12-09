@@ -171,33 +171,32 @@ export function buildMethodMounts(options: BuildMethodMountsOptions): MethodMoun
     if (!sig) continue;
 
     // ══════════════════════════════════════════════════════════
-    // ① 签名数据体
+    // ① 签名数据体（支持泛型包装如 Result<List<SectorIndexVO>> 与联合类型 list[VO] | None）
     // ══════════════════════════════════════════════════════════
     for (const p of sig.params ?? []) {
-      const target = resolveByType(p.type, unit, dataUnits, unitById);
-      if (!target) continue;
-      push({
-        unitId: target.id,
-        domain: 'data',
-        hostMethod: mid,
-        fromMethod: mid,
-        kind: target.kind,
-        via: `入参 ${p.name}: ${p.type}`,
-      });
+      for (const target of resolveAllByType(p.type, unit, dataUnits, unitById)) {
+        push({
+          unitId: target.id,
+          domain: 'data',
+          hostMethod: mid,
+          fromMethod: mid,
+          kind: target.kind,
+          via: `入参 ${p.name}: ${p.type}`,
+        });
+      }
     }
 
-    const retTarget = sig.returns
-      ? resolveByType(sig.returns, unit, dataUnits, unitById)
-      : undefined;
-    if (retTarget) {
-      push({
-        unitId: retTarget.id,
-        domain: 'data',
-        hostMethod: mid,
-        toMethod: mid,
-        kind: retTarget.kind,
-        via: `返回 ${sig.returns}`,
-      });
+    if (sig.returns) {
+      for (const retTarget of resolveAllByType(sig.returns, unit, dataUnits, unitById)) {
+        push({
+          unitId: retTarget.id,
+          domain: 'data',
+          hostMethod: mid,
+          toMethod: mid,
+          kind: retTarget.kind,
+          via: `返回 ${sig.returns}`,
+        });
+      }
     }
 
     // ══════════════════════════════════════════════════════════
@@ -276,6 +275,32 @@ function receiverFromRaw(raw: string | undefined): string | undefined {
   // ★ 只保留像类型名的部分（不含空格、不含 `new` / `return` 之类）
   if (!/^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$/.test(head)) return undefined;
   return head;
+}
+
+/**
+ * 拆解泛型/集合/联合类型表达式中的所有候选类型（如 `Result<List<SectorIndexVO>>`、`list[VO] | None`）。
+ */
+function resolveAllByType(
+  typeName: string,
+  fromUnit: CodeUnit,
+  candidates: Map<string, CodeUnit>,
+  unitById: Map<string, CodeUnit>,
+): CodeUnit[] {
+  if (!typeName) return [];
+  const tokens = typeName
+    .split(/[<>\[\],|&()\s]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  const found: CodeUnit[] = [];
+  const seen = new Set<string>();
+  for (const token of tokens) {
+    const target = resolveByType(token, fromUnit, candidates, unitById);
+    if (target && !seen.has(target.id)) {
+      seen.add(target.id);
+      found.push(target);
+    }
+  }
+  return found;
 }
 
 /**

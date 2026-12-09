@@ -117,6 +117,9 @@ export function toMethodRef(
  *   先在同工程找，找不到再退回全局。
  */
 export interface TypeIndex {
+  byProjectFqn: Map<string, CodeUnit>;
+  byFqn: Map<string, CodeUnit>;
+  unitsByProject: Map<string, CodeUnit[]>;
   byProjectSimpleName: Map<string, CodeUnit>;
   bySimpleName: Map<string, CodeUnit>;
   /** 接口名 → 实现类（`XxxService` → `XxxServiceImpl`） */
@@ -130,6 +133,9 @@ export interface TypeIndex {
 /** 构建类型索引。 */
 export function buildTypeIndex(units: CodeUnit[]): TypeIndex {
   const unitById = new Map(units.map((u) => [u.id, u]));
+  const byProjectFqn = new Map<string, CodeUnit>();
+  const byFqn = new Map<string, CodeUnit>();
+  const unitsByProject = new Map<string, CodeUnit[]>();
   const bySimpleName = new Map<string, CodeUnit>();
   const byProjectSimpleName = new Map<string, CodeUnit>();
   const implByInterface = new Map<string, CodeUnit>();
@@ -137,6 +143,13 @@ export function buildTypeIndex(units: CodeUnit[]): TypeIndex {
   const byProjectSymbol = new Map<string, CodeUnit>();
 
   for (const unit of units) {
+    const pFqnKey = `${unit.projectId}:${unit.fqn}`;
+    if (!byProjectFqn.has(pFqnKey)) byProjectFqn.set(pFqnKey, unit);
+    if (!byFqn.has(unit.fqn)) byFqn.set(unit.fqn, unit);
+    const list = unitsByProject.get(unit.projectId) ?? [];
+    list.push(unit);
+    unitsByProject.set(unit.projectId, list);
+
     const simple = unit.fqn.split('.').pop() ?? unit.fqn;
     if (!bySimpleName.has(simple)) bySimpleName.set(simple, unit);
     const pk = `${unit.projectId}:${simple}`;
@@ -162,6 +175,9 @@ export function buildTypeIndex(units: CodeUnit[]): TypeIndex {
   }
 
   return {
+    byProjectFqn,
+    byFqn,
+    unitsByProject,
     byProjectSimpleName,
     bySimpleName,
     implByInterface,
@@ -176,12 +192,43 @@ function simpleNameOf(unit: CodeUnit): string {
   return unit.fqn.split('.').pop() ?? unit.fqn;
 }
 
-/** ★ 按类型名找单元 —— 四级回退。 */
+/** 将 Python 相对导入（`.repo` / `..service`）基于当前模块 FQN 还原为完整模块路径。 */
+function resolvePythonRelativeModule(fromFqn: string, relTarget: string): string {
+  const m = /^(\.+)(.*)$/.exec(relTarget);
+  if (!m) return relTarget;
+  const dots = m[1]!.length;
+  const rest = m[2] ?? '';
+  const parts = fromFqn.split('.');
+  const dropCount = Math.min(dots, parts.length);
+  const base = parts.slice(0, parts.length - dropCount);
+  if (!rest) return base.join('.') || relTarget;
+  return [...base, ...rest.split('.').filter(Boolean)].join('.');
+}
+
+/** ★ 按类型名找单元 —— 优先完整 FQN，再四级回退。 */
 export function resolveType(
   typeName: string,
   projectId: string,
   index: TypeIndex,
 ): CodeUnit | undefined {
+  // 0) 完整 FQN 精确匹配（及 Python 根前缀偏移后缀匹配，避免同名文件如 service.py 冲突）
+  if (typeName.includes('.')) {
+    const clean = typeName.replace(/^\.+/, '');
+    const exactLocal =
+      index.byProjectFqn.get(`${projectId}:${clean}`) ??
+      index.byProjectFqn.get(`${projectId}:${clean}.__init__`);
+    if (exactLocal) return exactLocal;
+
+    const suffix = `.${clean}`;
+    const suffixMatch = (index.unitsByProject.get(projectId) ?? []).find(
+      (u) => u.fqn.endsWith(suffix) || u.fqn.endsWith(`${suffix}.__init__`),
+    );
+    if (suffixMatch) return suffixMatch;
+
+    const exactGlobal = index.byFqn.get(clean) ?? index.byFqn.get(`${clean}.__init__`);
+    if (exactGlobal) return exactGlobal;
+  }
+
   const simple = typeName.split('.').pop() ?? typeName;
   if (!simple) return undefined;
 
@@ -460,8 +507,12 @@ export function buildMethodEdges(options: BuildMethodEdgesOptions): MethodEdgeRe
         }
 
         if (receiverType) {
-          target = resolveType(receiverType, unit.projectId, index);
-          if (target) how = `接收者类型 ${receiverType}`;
+          const resolvedReceiver =
+            unit.stack === 'python' && receiverType.startsWith('.')
+              ? resolvePythonRelativeModule(unit.fqn, receiverType)
+              : receiverType;
+          target = resolveType(resolvedReceiver, unit.projectId, index);
+          if (target) how = `接收者类型 ${resolvedReceiver}`;
         }
 
         // ★ 接收者类型没抽到 —— 试试用**接收者变量名**反查同工程单元

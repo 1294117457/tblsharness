@@ -65,10 +65,10 @@ export function extractPythonRefs(source: string): { target: string; kind: 'code
   // ★ 两种形式都要认：
   //   单行： from x import a, b
   //   多行： from x import (\n    a,\n    b,\n)
-  const importRe = /^\s*from\s+([\w.]+)\s+import\s+(\(([^)]*)\)|([^\n]+))/gm;
+  const importRe = /^\s*from\s+(\.{1,3}[\w.]*|[\w.]+)\s+import\s+(\(([^)]*)\)|([^\n]+))/gm;
   for (const m of source.matchAll(importRe)) {
     const module = m[1]!;
-    if (isStdlibOrThirdParty(module)) continue;
+    if (!module.startsWith('.') && isStdlibOrThirdParty(module)) continue;
     const list = (m[3] ?? m[4] ?? '');
     const names = new Set<string>();
     for (const name of list.split(',')) {

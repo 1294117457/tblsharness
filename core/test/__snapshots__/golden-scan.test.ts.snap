@@ -104,6 +104,13 @@ exports[`P0 Golden Snapshot —— 多技术栈扫描与分类回归基线 > Jav
     {
       "from": "py-service:python:app.api.routes",
       "kind": "code",
+      "note": "依赖提供",
+      "tableKey": undefined,
+      "to": "py-service:python:app.service.task_service",
+    },
+    {
+      "from": "py-service:python:app.api.routes",
+      "kind": "code",
       "note": "import",
       "tableKey": undefined,
       "to": "py-service:python:app.service.task_service",
@@ -119,6 +126,13 @@ exports[`P0 Golden Snapshot —— 多技术栈扫描与分类回归基线 > Jav
       "from": "py-service:python:app.service.task_service",
       "kind": "code",
       "note": "调用",
+      "tableKey": undefined,
+      "to": "py-service:python:app.repo.task_repo",
+    },
+    {
+      "from": "py-service:python:app.service.task_service",
+      "kind": "code",
+      "note": "构造注入",
       "tableKey": undefined,
       "to": "py-service:python:app.repo.task_repo",
     },

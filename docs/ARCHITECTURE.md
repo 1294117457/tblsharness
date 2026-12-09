@@ -95,7 +95,7 @@ codial/
 │   │   ├── kernel/               # 内核实现（codial.ts 薄门面 + scan/ + taxonomy/ + store/{facts,link,override,plan,domain,requirement}Store）
 │   │   └── expose/               # ⑦ Layer 7：对外暴露层（HTTP / OperationRouter / MCP / CLI）
 │   ├── scripts/                  # 内核调试与校验脚本
-│   └── test/                     # 52 个 Vitest 单元测试文件（含黄金快照与分层依赖守卫）
+│   └── test/                     # 54 个 Vitest 单元测试文件（含黄金快照与分层依赖守卫）
 │
 └── plugin/                       # ★ 客户端插件目录
     ├── _kit/                     # 共享插件脚手架（codial-kit build/dev，支持 bundled / attached 模式与 tsx watch 热重载）
@@ -195,7 +195,7 @@ Codial 将**工作区目录**与**代码工程目录**分离（工作区只存�
 | :--- | :--- | :--- |
 | **Java / Spring** | `java.ts` + `java/*`（9 个子模块） | 类/接口/方法签名与可见性、`UnitSignals`（注解/方法注解/超类/修饰符/导入列表）、`@RestController` / `@Service` / `@Mapper` / `@FeignClient` 等注解、`@GetMapping` 等路由、字段/构造/参数注入 `deps`（记录 `final` 修饰符以区分 UML 组合/聚合）、方法体 `calls` 与实参、资源使用画像、Lombok 访问器与 MyBatis-Plus `BaseMapper` 继承方法合成 |
 | **MyBatis XML** | `mybatis.ts` | `needsSymbolTable: true`，读取 `*Mapper.xml` / `.mapper.xml`，结合阶段 1 Java 符号表解析 `resultType` / `resultMap` 到表名与 statement 方法 |
-| **Python / FastAPI** | `python.ts` + `python/*`（4 个子模块） | `@router.get/post/...`、`APIRouter`、`UnitSignals`（方法级装饰器/基类/导入/`__main__`/事务上下文）、Pydantic `BaseModel`、SQLAlchemy `DeclarativeBase`（排除 `*ServiceBase` 等业务基类）与 `__tablename__`、`async def`、`_` 私有方法、`Depends(...)` provider 注入链、直接/持有资源检测 |
+| **Python / FastAPI** | `python.ts` + `python/*`（4 个子模块） | `@router.get/post/...`、`APIRouter`、`UnitSignals`（方法级装饰器/基类/导入/`__main__`/事务上下文）、Pydantic `BaseModel`、SQLAlchemy `DeclarativeBase`（排除 `*ServiceBase` 等业务基类）与 `__tablename__`、`async def`、`_` 私有方法、`Depends(...)` 与 `__init__` 注入 `deps`、相对导入与导入符号裸函数调用抽取、直接/持有资源检测；`links.ts` 与 `methodEdges.ts` 支持完整 FQN 与相对导入精确匹配；`mounts.ts` 支持嵌套泛型（如 `Result<List<T>>`）与联合类型拆包挂载 |
 | **Vue** | `vue.ts` + `frontend.ts` | `.vue` / `.ts`（显式排除 Next.js App Router 文件）、Vue Router 路由表、模板组件引用、出站 `api.ts` 调用（自动拼接 `baseUrl`）、TS 导出函数级调用 |
 | **React / Next.js** | `react.ts` + `frontend.ts` | `.tsx` / `.jsx` 及 React 相关 `.ts`、`createBrowserRouter` / `<Route>` 路由表、Next.js App Router（`app/**/route.ts` / `page.tsx`）、出站 HTTP 请求与组件引用 |
 

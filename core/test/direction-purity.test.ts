@@ -231,10 +231,11 @@ describe('★ v23 数据体方法不进路径', () => {
     expect(hasOnChainMethod(v, PO, 'setId')).toBe(false);
   });
 
-  it('★ 数据体信息仍然通过**挂载点**承载', () => {
+  it('★ 数据体信息仍然通过**挂载点**承载（拆包泛型 Page<StockPoolPO> 后不展开其方法节点）', () => {
     const v = buildRelations(`${CTRL}#list`, { ...opts, detail: 'flow' })!;
-    // ★ 数据体只做挂载点，不做节点
-    expect(v.nodes.map((n) => n.id)).not.toContain(PO);
+    expect(v.mounts?.some((m) => m.unitId === PO)).toBe(true);
+    expect(hasOnChainMethod(v, PO, 'getId')).toBe(false);
+    expect(hasOnChainMethod(v, PO, 'setId')).toBe(false);
   });
 });
 

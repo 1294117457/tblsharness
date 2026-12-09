@@ -191,6 +191,7 @@ export function extractMethods(source: string): {
   const re = /^\s*(async\s+)?def\s+(\w+)\s*\(([^)]*)\)\s*(?:->\s*([^:\s]+))?\s*:/gm;
   // ★★★ v5：接收者类型表 —— 全文件共享（类属性 + 局部变量）
   const receiverTypes = extractPythonReceiverTypes(source, []);
+  const importedSymbols = extractPythonImportedSymbols(source);
   let m: RegExpExecArray | null;
   while ((m = re.exec(source))) {
     const isAsync = Boolean(m[1]);
@@ -215,7 +216,7 @@ export function extractMethods(source: string): {
     for (const [pName, pType] of extractPythonReceiverTypes(source, rawParams)) {
       if (!perMethodTypes.has(pName)) perMethodTypes.set(pName, pType);
     }
-    const calls = extractPythonCalls(body, perMethodTypes);
+    const calls = extractPythonCalls(body, perMethodTypes, importedSymbols);
     const signals = computePythonMethodSignals(body, calls, annotations);
     methods.push({
       name,
@@ -413,7 +414,11 @@ export function extractBody(source: string, from: number): string {
  *     ② 函数参数的类型注解（`def f(svc: PoolService)`）
  *     ③ 局部变量的类型注解（`mapper: PoolMapper = ...`）
  */
-export function extractPythonCalls(body: string, receiverTypes?: Map<string, string>): MethodCall[] {
+export function extractPythonCalls(
+  body: string,
+  receiverTypes?: Map<string, string>,
+  importedSymbols?: Map<string, string>,
+): MethodCall[] {
   const out: MethodCall[] = [];
   const seen = new Set<string>();
   // ★★★ v5 修复：**嵌套调用被吃掉**（与 Java 同一个坑）
@@ -481,7 +486,43 @@ export function extractPythonCalls(body: string, receiverTypes?: Map<string, str
     out.push({ target, owner, receiver, raw });
   }
 
+  // ── 裸函数调用：识别从项目模块导入的函数直调（如 `await create_task(db, req)`）──
+  if (importedSymbols?.size) {
+    const bareRe = /(?<![\w.])([A-Za-z_]\w*)\s*\(/g;
+    let bm: RegExpExecArray | null;
+    while ((bm = bareRe.exec(body))) {
+      const fnName = bm[1]!;
+      const mod = importedSymbols.get(fnName);
+      if (!mod || seen.has(fnName)) continue;
+      seen.add(fnName);
+      out.push({ target: fnName, receiver: mod, raw: fnName });
+    }
+  }
+
   return out;
+}
+
+/** 提取 `from <module> import <symbol> [as alias]` 的本地符号 → 模块映射。 */
+export function extractPythonImportedSymbols(source: string): Map<string, string> {
+  const map = new Map<string, string>();
+  const importRe = /^\s*from\s+(\.{1,3}[\w.]*|[\w.]+)\s+import\s+(\(([^)]*)\)|([^\n]+))/gm;
+  for (const m of source.matchAll(importRe)) {
+    const mod = m[1]!;
+    if (/^(typing|collections|datetime|pathlib|os|sys|re|json|asyncio|functools|itertools|enum|abc|dataclasses|pydantic|fastapi|starlette|sqlalchemy|sqlmodel|celery|pytest|unittest)\b/.test(mod)) {
+      continue;
+    }
+    const list = m[3] ?? m[4] ?? '';
+    for (const item of list.split(',')) {
+      const trimmed = item.trim();
+      if (!trimmed || trimmed === '*') continue;
+      const parts = trimmed.split(/\s+as\s+/);
+      const localName = (parts[1] ?? parts[0])?.trim();
+      if (localName && /^\w+$/.test(localName)) {
+        map.set(localName, mod);
+      }
+    }
+  }
+  return map;
 }
 
 /**

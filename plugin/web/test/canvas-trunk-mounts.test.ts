@@ -158,17 +158,26 @@ describe('layoutCanvas —— 主干 + 挂载', () => {
     const byId = new Map(data.nodes.map((n) => [n.id, n]));
     const c1 = byId.get('conv1')!;
     const c2 = byId.get('conv2')!;
-    // ★★★ v29：同一宿主的多个挂载**竖着排成一列** ——
-    //   横截方向（y）错开，推进方向（x）**对齐**。
+    // ★★★★ v35：同一宿主的多个挂载**横向铺开**（不再是竖着的一柱）★★
     //
-    //   ★ 为什么要竖着排：
-    //     横向排开就变成「串成一长排」了 ——
-    //     那正是用户要避免的（「不要串在一起」）❌
-    //     竖着排成列 → 一眼看出「这几个都是 f 用的」✅
-    expect(c1.x).toBe(c2.x);
-    expect(c1.y).not.toBe(c2.y);
+    //   ★ v29 的做法是「同宿主 → 同 x → 竖着排成一列」，
+    //     理由是「横着排就变成串成一长排了」。
+    //   ★ 但 v35 的用户诉求正好相反：
+    //     「如果数量多时，所有数据体自上而下一排，观感很差」
+    //     → 竖着的一柱正是**要消除**的观感 ❌
+    //   ★ v35：同一宿主的挂载**横向错开**，
+    //     仍然表达「它们是同一伙的」（都在宿主附近），
+    //     但不再是一根柱 ✅
+    expect(c1.x).not.toBe(c2.x);
     // ★ 两个框**不能重叠**
-    expect(c1.y + c1.h <= c2.y || c2.y + c2.h <= c1.y).toBe(true);
+    const overlapX = c1.x < c2.x + c2.w && c2.x < c1.x + c1.w;
+    const overlapY = c1.y < c2.y + c2.h && c2.y < c1.y + c1.h;
+    expect(overlapX && overlapY).toBe(false);
+    // ★ 但它们**仍然聚在宿主附近**（不跑到别的段去）
+    const f = byId.get('f')!;
+    const fMid = f.x + f.w / 2;
+    expect(Math.abs(c1.x + c1.w / 2 - fMid)).toBeLessThan(400);
+    expect(Math.abs(c2.x + c2.w / 2 - fMid)).toBeLessThan(400);
   });
 
   it('挂载边会画出来（数据体两段 / 支撑一段）', () => {
@@ -451,7 +460,11 @@ describe('★ v28 —— 挂载横切摆开', () => {
 
     // ★ 单边挂载也要定位到对应那一段
     expect(resp).toBeDefined();
-    expect(Math.abs(resp.x + resp.w / 2 - (entry.x + entry.w / 2))).toBeLessThan(2);
+    // ★ v35：挂载框落在**自己那一段的列**上 ——
+    //   列心与宿主中心可能差半个框宽（MOUNT_W/2 vs NODE_W/2），
+    //   但**必须落在同一段内**（不跑到别的段去）✅
+    expect(resp.x + resp.w / 2).toBeGreaterThanOrEqual(entry.x - 1);
+    expect(resp.x + resp.w / 2).toBeLessThanOrEqual(entry.x + entry.w + 1);
   });
 
   it('★ 单边挂载也要画出连线', () => {
@@ -490,6 +503,8 @@ describe('★ v28 —— 挂载横切摆开', () => {
     const f = byId.get('f')!;
 
     // ★ 它挂到调用它的那个主干节点所在的位置
-    expect(Math.abs(conv.x + conv.w / 2 - (f.x + f.w / 2))).toBeLessThan(2);
+    // ★ v35：落在**宿主那一段的列**上（列心与宿主中心可能差半个框宽）✅
+    expect(conv.x + conv.w / 2).toBeGreaterThanOrEqual(f.x - 1);
+    expect(conv.x + conv.w / 2).toBeLessThanOrEqual(f.x + f.w + 1);
   });
 });

@@ -543,7 +543,7 @@ const MOUNT_W = 156;
 const MOUNT_H = 34;
 
 /**
- * ★★★ v28：主干带之间的间距 —— **三层统一**。
+ * ★★★★ v35：主干带之间的间距 —— **三层统一**。
  *
  * ★ 用户原话：
  *   「入口层、功能层、基础层要有相同间距，且间距大小要合适」
@@ -557,8 +557,25 @@ const MOUNT_H = 34;
  * ★ v28 的做法：
  *   支撑挂载**不再占用主干推进方向的宽度** ——
  *   它们改成**横切**（上下摆开），所以主干带可以等距排布。
+ *
+ * ★★★★ v35：**带宽到 180px** —— 为了让带间空隙**装得下一列挂载框** ✅
+ *
+ *   ★ 为什么：
+ *     v35 用「跨带网格」把数据体**横向铺开**，
+ *     而横向铺开需要**足够的列**。
+ *     带间空隙 = `BAND_GAP`（96px），
+ *     而挂载框 `MOUNT_W`（156px）+ 列间距（28px）= 184px
+ *     → 96px 的空隙**装不下**一列 → 每条带只有 1 列
+ *     → 数量多时还是竖着叠 ❌
+ *
+ *   ★ 180px ≥ 184 - 28 = 156 → 刚好装得下一列 ✅
+ *     ⇒ 三条带 × 2 列 = **6 列** → 数据体/支撑层能铺成好几排 ✅
+ *
+ *   ★ 代价：画布变宽（要横向滚动）——
+ *     但换来了「数量多时不再是一根柱」，
+ *     这是用户明确要的 ✅
  */
-const BAND_GAP = 96;
+const BAND_GAP = 180;
 
 /**
  * ★★★ v28：主干节点之间的间距（带内节点竖排 / 横排的间隔）。
@@ -589,6 +606,18 @@ const MOUNT_ROW_OFFSET = 58;
 
 /** 挂载行内部的行距（同一条挂载行上多个框的间隔）。 */
 const MOUNT_ROW_GAP = 8;
+
+/**
+ * ★★★★ v35：**挂载网格的列间距** —— 横向排开的相邻挂载框之间的间隔。
+ *
+ * ★ 为什么需要独立于 `MOUNT_ROW_GAP`：
+ *   · `MOUNT_ROW_GAP`（8px）= **同列内**上下两框的间距（很紧）
+ *   · `MOUNT_GRID_GAP`（28px）= **相邻列**之间的间距（要能看清归属）
+ *
+ * ★ v35 用「跨带网格」把数据体**横向铺开**，
+ *   列间距太紧会让人分不清哪个框属于哪一段 → 给足留白 ✅
+ */
+const MOUNT_GRID_GAP = 28;
 
 /**
  * ★★★ v29：**六区分段** —— 「左上/左下、中上/中下、右上/右下」。
@@ -882,6 +911,32 @@ export function layoutCanvas(
   const maxSpan = Math.max(0, ...layers.map((l) => bandSpan.get(l)!));
 
   // ══════════════════════════════════════════════════════════
+  // ★★★★ v35：**主干的固定横截面跨度**
+  // ══════════════════════════════════════════════════════════
+  //
+  //   ★ 用户诉求：
+  //     「入口、功能、基础层应该是固定在中间不动」
+  //
+  //   ★ v34 及之前的做法：
+  //     每条带用**自己**的高度（`bandSpan`），
+  //     然后在 `maxSpan` 里居中。
+  //     ⇒ 入口带只有 1 个节点 → 很矮 → 缩在正中间；
+  //       功能带 20 个节点 → 很高 → 占满整个跨度。
+  //     ⇒ 三层的**上下边界各不相同** → 视觉上「三层不是一条脊柱」 ❌
+  //
+  //   ★ v35 的做法：
+  //     三层**共用同一个 cross 区间** `[CROSS_START, CROSS_START + trunkSpan]`
+  //     —— 上下边界完全对齐、中心线一致 → 一条完整的「脊柱」✅
+  //
+  //   ★ `trunkSpan` 取什么值：
+  //     ① 至少能装下**最矮**的那条带（否则那条带会被压扁）
+  //     ② 至少 `TRUNK_MIN_SPAN` —— 保证入口/功能/基础三层
+  //        即使节点很少，也有一段像样的「厚度」，
+  //        两侧的口袋才有存在空间
+  const TRUNK_MIN_SPAN = 320;
+  const trunkSpan = Math.max(maxSpan, TRUNK_MIN_SPAN);
+
+  // ══════════════════════════════════════════════════════════
   // ★ 主干带起点（沿推进方向）
   // ══════════════════════════════════════════════════════════
   //
@@ -918,8 +973,11 @@ export function layoutCanvas(
     const span = bandSpan.get(layer)!;
 
     if (direction === 'horizontal') {
-      // ★ 竖排 —— 逐个累加高度，在**总跨度**里居中
-      let y = CROSS_START + (maxSpan - span) / 2;
+      // ★ 竖排 —— 逐个累加高度，在**主干统一跨度**里居中
+      //
+      //   ★ v35：跨度从「各带最大」改成「**固定的主干跨度**」——
+      //     三层的上下边界完全对齐 → 一条笔直的「脊柱」✅
+      let y = CROSS_START + (trunkSpan - span) / 2;
       for (const id of ids) {
         const meta = metaById.get(id)!;
         const h = heightOf(meta);
@@ -929,9 +987,9 @@ export function layoutCanvas(
       // ★ 推进方向是 x —— 整条带占 `[offset, offset + NODE_W]`
       bandRange.set(layer, { lo: offset, hi: offset + NODE_W });
     } else {
-      // ★ 横排 —— 沿 x 排，在**总宽度**里居中
+      // ★ 横排 —— 沿 x 排，在**主干统一宽度**里居中
       for (let i = 0; i < ids.length; i++) {
-        const along = (span / 2) * -1 + (i + 0.5) * (span / ids.length);
+        const along = (trunkSpan / 2) * -1 + (i + 0.5) * (trunkSpan / ids.length);
         positions.set(ids[i]!, { x: CROSS_START + along, y: offset });
       }
       // ★ 推进方向是 y —— 整条带占 `[offset, offset + NODE_H]`
@@ -987,35 +1045,30 @@ export function layoutCanvas(
   const trunkCrossCenter = (trunkTop + trunkBottom) / 2;
 
   /**
-   * ★★★ v29：**每一段自己的主干横截面范围** ★★★
+   * ★★★★ v35：**每一段自己的主干横截面范围**
    *
    * ★ key = 层（`entry` / `function` / `foundation`）
    * ★ value = `{ lo, hi }` —— 该段主干节点占据的**横截面**区间
    *
-   * ★ 为什么需要（v29 的关键修正）：
-   *   之前所有挂载行都用**全局** `trunkTop` / `trunkBottom` 做基准 ——
-   *   但各段的横截面范围**各不相同**：
-   *     · 入口段可能只有 1 个节点（在横截面最中间）
-   *     · 功能段可能有 20 个节点（占满整个横截面）
+   * ★ v35 的关键修正：
+   *   v29 这里量的是「该段**节点内容**的实际上下边界」，
+   *   于是入口段（1 个节点）只有几十 px 高、
+   *   功能段（20 个节点）有上千 px 高 ——
+   *   两段的挂载行**基准线差了上千 px**，
+   *   挂载框会被甩到画布两端 ❌
    *
-   *   ★ 用全局基准 → 入口段的挂载会**伸进功能段的区域** ❌
-   *   ★ 用分段基准 → 每段的挂载都贴着**自己那一段** ✅
-   *     这正是「左上/左下、中上/中下、右上/右下」的物理含义。
+   *   ★ v35：既然 v35 已经让三层**等高居中**，
+   *     那每一段的 cross 范围就是**同一个** `[CROSS_START, CROSS_START + trunkSpan]`。
+   *     ⇒ 三段共用一条基线 → 挂载框在同一高度带里排布 ✅
+   *     ⇒ 同时「谁的段」由**推进方向**（x）区分 —— 语义不丢 ✅
    */
   const zoneExtent = new Map<string, { lo: number; hi: number }>();
-  for (const [layer, ids] of buckets) {
-    let lo = Infinity;
-    let hi = -Infinity;
-    for (const id of ids) {
-      const meta = metaById.get(id);
-      const pos = positions.get(id);
-      if (!meta || !pos) continue;
-      const size = direction === 'horizontal' ? heightOf(meta) : NODE_W;
-      const start = direction === 'horizontal' ? pos.y : pos.x;
-      lo = Math.min(lo, start);
-      hi = Math.max(hi, start + size);
-    }
-    if (Number.isFinite(lo)) zoneExtent.set(layer, { lo, hi });
+  for (const layer of buckets.keys()) {
+    // ★ 主干统一跨度 —— 三段共用
+    zoneExtent.set(layer, {
+      lo: CROSS_START,
+      hi: CROSS_START + trunkSpan,
+    });
   }
 
   // 鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲鈺愨晲
@@ -1203,58 +1256,67 @@ export function layoutCanvas(
     return undefined;
   };
 
-  // ── ① 数据体 —— 锚在「上游 → 下游」这段的中点 ──
+  // 聚合所有关联，不再用「最上游的一条」替代多方使用关系。
+  // Set 按节点去重，避免重复的方法挂载改变布局权重。
+  const trunkRefs = new Map<string, Set<string>>();
+  const supportData = new Map<string, Set<string>>();
+  const addTrunkRef = (unitId: string, ref: string): void => {
+    const refs = trunkRefs.get(unitId) ?? new Set<string>();
+    refs.add(ref);
+    trunkRefs.set(unitId, refs);
+  };
+  const relate = (rawId: string, rawRef: string): void => {
+    const id = mountNodeIdOf(rawId);
+    const ref = mountNodeIdOf(rawRef);
+    const node = metaById.get(id);
+    const other = metaById.get(ref);
+    if (!node || !other || !isMountLayer(node.layer)) return;
+    if (!isMountLayer(other.layer)) addTrunkRef(id, ref);
+    if (node.layer === 'data' && other.layer === 'support') {
+      const related = supportData.get(ref) ?? new Set<string>();
+      related.add(id);
+      supportData.set(ref, related);
+    }
+  };
+  for (const m of mounts) {
+    for (const ref of [m.host, m.from, m.to]) {
+      if (!ref) continue;
+      relate(m.unitId, ref);
+      relate(ref, m.unitId);
+    }
+  }
+  for (const e of edges) {
+    relate(e.from, e.to);
+    relate(e.to, e.from);
+  }
+  const mean = (values: number[]): number | undefined =>
+    values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : undefined;
+  const directAnchorOf = (id: string): number | undefined =>
+    mean([...(trunkRefs.get(id) ?? [])].sort().map(anchorOf));
+
+  // 直接参与主干的数据优先留在上方；仅与支撑相关的数据随后随局部组定位。
   for (const m of dataMounts) {
     const aCenter = trunkAnchorOf(m.from);
     const bCenter = trunkAnchorOf(m.to);
-    // ★ v28：只有 host 的数据体 —— 锚在宿主那一段
     const hCenter = aCenter === undefined && bCenter === undefined ? trunkAnchorOf(m.host) : undefined;
     if (aCenter === undefined && bCenter === undefined && hCenter === undefined) continue;
-    const anchor =
-      aCenter !== undefined && bCenter !== undefined
-        ? (aCenter + bCenter) / 2
-        : (aCenter ?? bCenter ?? hCenter)!;
-    // ★ v28：挂载对象可能只有类 id，而节点是方法 id —— 统一解析
+    const anchor = aCenter !== undefined && bCenter !== undefined
+      ? (aCenter + bCenter) / 2
+      : (aCenter ?? bCenter ?? hCenter)!;
     dataItems.push({ unitId: mountNodeIdOf(m.unitId), anchor });
   }
-
-  /**
-   * ★★★ v29：**同一个数据体的多条挂载记录 → 只留一条** ★★★
-   *
-   * ★ 为什么需要：
-   *   真实数据里，同一个数据体会有**多条**挂载记录：
-   *     `AgentChatRequest` —— 入口的入参一条、
-   *     功能层的入参一条、功能层的「方法体内引用」一条。
-   *
-   *   ★ 旧实现：每条记录都 push → 同一个框被**放三次**
-   *     （后放的覆盖先放的）→ 它落在了**最后**那条记录的位置
-   *     （功能层），而语义上它应该属于**入口**（最上游）❌
-   *
-   * ★ 规则：**取最靠上游的那条** ——
-   *   也就是推进方向上**最小**的锚点。
-   *   数据体从上游流下来，它的「归属」在上游 ✅
-   */
-  {
-    const firstAnchor = new Map<string, number>();
-    for (const it of dataItems) {
-      const cur = firstAnchor.get(it.unitId);
-      if (cur === undefined || it.anchor < cur) {
-        firstAnchor.set(it.unitId, it.anchor);
-      }
-    }
-    for (let i = 0; i < dataItems.length; i++) {
-      const it = dataItems[i]!;
-      it.anchor = firstAnchor.get(it.unitId)!;
-    }
-    // ★ 去重（同一个框只排一次）
-    const seen = new Set<string>();
-    for (let i = dataItems.length - 1; i >= 0; i--) {
-      const id = dataItems[i]!.unitId;
-      if (seen.has(id)) {
-        dataItems.splice(i, 1);
-      } else {
-        seen.add(id);
-      }
+  // 同一数据体仍只画一个框，但保留最早的直接链路作为视觉归属；
+  // 其它关联由 trunkRefs/supportData 继续参与转换局部组定位。
+  const firstDataAnchor = new Map<string, number>();
+  for (const item of dataItems) {
+    const current = firstDataAnchor.get(item.unitId);
+    if (current === undefined || item.anchor < current) firstDataAnchor.set(item.unitId, item.anchor);
+  }
+  for (let index = dataItems.length - 1; index >= 0; index--) {
+    const item = dataItems[index]!;
+    item.anchor = firstDataAnchor.get(item.unitId)!;
+    if (dataItems.findIndex((candidate) => candidate.unitId === item.unitId) !== index) {
+      dataItems.splice(index, 1);
     }
   }
 
@@ -1287,36 +1349,16 @@ export function layoutCanvas(
   // ★ 这样 `convert` 和它加工的数据体落在**同一个区** ——
   //   「这俩是一伙的」一眼看得出来 ✅
   {
-    // ── ① 数据体 → 锚点 索引 ──
-    const dataAnchorOf = new Map<string, number>();
-    for (const it of dataItems) {
-      const cur = dataAnchorOf.get(it.unitId);
-      if (cur === undefined || it.anchor < cur) {
-        dataAnchorOf.set(it.unitId, it.anchor);
-      }
-    }
-
-    // ── ② 支撑层 → 它关联的数据体（取最靠上游的）──
     const supportFollowsData = new Map<string, number>();
-    for (const m of mounts) {
-      // ★ 只看**数据体**域的挂载 ——
-      //   「谁加工 / 谁携带 / 谁流向」这个数据体
-      const dataUnit = m.domain === 'data' ? mountNodeIdOf(m.unitId) : undefined;
-      if (!dataUnit) continue;
-      const anchor = dataAnchorOf.get(dataUnit);
-      if (anchor === undefined) continue;
-      // ★ 挂载记录里提到的每个端点，都可能是「这个数据体的搭档」
-      for (const ref of [m.host, m.from, m.to]) {
-        if (!ref) continue;
-        const refId = mountNodeIdOf(ref);
-        const meta = metaById.get(refId);
-        // ★ 只关心**支撑层**的端点
-        if (!meta || meta.layer !== 'support') continue;
-        const cur = supportFollowsData.get(refId);
-        if (cur === undefined || anchor < cur) {
-          supportFollowsData.set(refId, anchor);
-        }
-      }
+    for (const [supportId, related] of supportData) {
+      const anchors = [...related].sort()
+        .map(directAnchorOf)
+        .filter((anchor): anchor is number => anchor !== undefined);
+      const hostAnchor = directAnchorOf(supportId);
+      // 调用方和直接使用的数据共同决定位置，不因某个上游 DTO 把转换器拉走。
+      if (hostAnchor !== undefined) anchors.push(hostAnchor);
+      const anchor = mean(anchors);
+      if (anchor !== undefined) supportFollowsData.set(supportId, anchor);
     }
 
     // ★★★ v33：**跟着数据体的支撑层 → 排到数据体那一侧** ★★★
@@ -1337,21 +1379,11 @@ export function layoutCanvas(
     const supportBeside: MountItem[] = [];
     const supportBelow: MountItem[] = [];
 
-    for (const [hostId, list] of supportByHost) {
-      const hostAnchor = trunkAnchorOf(hostId);
-      for (const m of list) {
-        // ★ v28：类 id → 方法节点 id
-        const unitId = mountNodeIdOf(m.unitId);
-        // ★★★ v33：**优先跟数据体走** ★★★
-        const follows = supportFollowsData.get(unitId);
-        if (follows !== undefined) {
-          supportBeside.push({ unitId, anchor: follows });
-        } else {
-          const anchor = hostAnchor;
-          if (anchor === undefined) continue;
-          supportBelow.push({ unitId, anchor });
-        }
-      }
+    for (const node of mountNodes.filter((n) => n.layer === 'support')) {
+      const follows = supportFollowsData.get(node.id);
+      const anchor = follows ?? directAnchorOf(node.id) ?? trunkAnchorOf(node.id);
+      if (anchor === undefined) continue;
+      (follows === undefined ? supportBelow : supportBeside).push({ unitId: node.id, anchor });
     }
 
     // ★ 跟着数据体的支撑层 → 排到**数据体那一侧** ✅
@@ -1401,6 +1433,20 @@ export function layoutCanvas(
     dedupe(supportBelowItems);
   }
 
+  // 只在支撑处理中出现的数据体，与关联支撑节点同侧、同组。
+  // 若同一数据体关联多个支撑，取这些支撑的平均位置，仍只绘制一次。
+  const lowerDataItems: MountItem[] = [];
+  const placedData = new Set(dataItems.map((item) => item.unitId));
+  for (const node of mountNodes.filter((n) => n.layer === 'data')) {
+    if (placedData.has(node.id)) continue;
+    const partners = [...supportBesideItems, ...supportBelowItems]
+      .filter((item) => supportData.get(item.unitId)?.has(node.id));
+    const anchor = mean(partners.map((item) => item.anchor)) ?? trunkAnchorOf(node.id);
+    if (anchor === undefined) continue;
+    const upper = partners.some((item) => supportBesideItems.includes(item));
+    (upper || !partners.length ? dataItems : lowerDataItems).push({ unitId: node.id, anchor });
+  }
+
   /**
    * ★★★ v29：**六区分段** —— 挂载框落在哪一段。
    *
@@ -1434,10 +1480,117 @@ export function layoutCanvas(
     return best;
   };
 
+  /**
+   * ★★★★ v35：**列池状态** —— 同一个「口袋」里的所有挂载**共享**。
+   *
+   * ★ 为什么必须共享：
+   *   数据体和「跟着数据体的支撑层」都在**同一侧**（上/左）——
+   *   若它们各自独立选列 → 会选到**同一个列** → 框重叠 ❌
+   *   共享后 → 支撑层自动排到数据体**没占用的列**或**下一排** ✅
+   */
+  interface ColumnPool {
+    /** 所有可用的列心（推进方向坐标）。 */
+    columns: number[];
+    /** 已占用的列。 */
+    used: Set<number>;
+    /** 列 → 已放框数（决定排号）。 */
+    rows: Map<number, number>;
+    /** 网格的推进方向尺寸（列宽）。 */
+    alongSize: number;
+    /**
+     * ★ v35：这个口袋里**最高的框**（横截面尺寸）—— 决定「排」的步进。
+     *
+     * ★ 必须是**口袋级**而不是**调用级**：
+     *   数据体和支撑层共享上口袋，若各算各的步进，
+     *   同一列上「数据体第 2 排」和「支撑层第 1 排」会撞在一起 ❌
+     */
+    crossSize: number;
+  }
+
+  /**
+   * ★ 构建列池 —— 三条带共享的网格槽位。
+   *
+   * ★ 用**带间空隙**扩列 —— 带的推进方向区间是 `[lo, hi]`，
+   *   但相邻带之间有 `BAND_GAP`（96px）的空隙，
+   *   那段空隙**正好可以放一列** → 每条带能放 2 列 ✅
+   */
+  const buildColumnPool = (items: MountItem[]): ColumnPool => {
+    const alongGap = MOUNT_GRID_GAP;
+
+    // ── 全局网格的「列宽」——
+    //   横向模式：所有挂载框宽度固定 MOUNT_W → 列宽统一 ✅
+    //   纵向模式：高度可变 → 取最大值（保守，保证不重叠）
+    const alongSize = (() => {
+      if (direction === 'horizontal') return MOUNT_W;
+      let mx = MOUNT_H;
+      for (const it of items) {
+        const meta = metaById.get(it.unitId);
+        mx = Math.max(mx, meta ? mountHeightOf(meta) : MOUNT_H);
+      }
+      return mx;
+    })();
+
+    const columns: number[] = [];
+    const segs = [...bandRange.entries()]
+      .map(([l, r]) => ({ layer: l, lo: r.lo, hi: r.hi }))
+      .sort((a, b) => a.lo - b.lo);
+    for (const s of segs) {
+      const len = Math.abs(s.hi - s.lo);
+      // ── 本段能放几列 ──
+      const cols = Math.max(
+        1,
+        Math.floor((len + alongGap) / (alongSize + alongGap)),
+      );
+      for (let i = 0; i < cols; i++) {
+        columns.push(s.lo + alongSize / 2 + i * (alongSize + alongGap));
+      }
+      // ★ 带**右边**的空隙 → 还能再放一列（借给邻段用）★★
+      const gapCols = Math.max(
+        0,
+        Math.floor((BAND_GAP + alongGap) / (alongSize + alongGap)),
+      );
+      for (let i = 0; i < gapCols; i++) {
+        columns.push(
+          s.hi + alongSize / 2 + alongGap + i * (alongSize + alongGap),
+        );
+      }
+    }
+    // ★ 按位置排序 —— 列池是**有序**的，方便「就近借用」
+    columns.sort((a, b) => a - b);
+
+    // ★★★ v35：这个口袋里**最高的框**（横截面尺寸）—— 决定「排」的步进
+    //
+    //   ★ 为什么按**最大值**而不是各自高度累加：
+    //     同一排里的框**高度可能不同**（有的数据体有字段、有的没有）。
+    //     若按各自高度累加，下一排的起点就不统一 → 排与排之间会错位 ❌
+    //     用最大值 → 每一排的基线**整齐对齐** → 视觉上是真正的「几排」✅
+    //
+    //   ★ 横向模式：横截面 = y → 取最大高度
+    //   ★ 纵向模式：横截面 = x → 宽度固定 MOUNT_W → 用 MOUNT_W
+    const crossSize = (() => {
+      if (direction !== 'horizontal') return MOUNT_W;
+      let mx = MOUNT_H;
+      for (const it of items) {
+        const meta = metaById.get(it.unitId);
+        mx = Math.max(mx, meta ? mountHeightOf(meta) : MOUNT_H);
+      }
+      return mx;
+    })();
+
+    return {
+      columns,
+      used: new Set<number>(),
+      rows: new Map<number, number>(),
+      alongSize,
+      crossSize,
+    };
+  };
+
   const placeMounts = (
     items: MountItem[],
     side: '-' | '+',
     base: number,
+    pool: ColumnPool,
   ): void => {
     if (!items.length) return;
 
@@ -1469,39 +1622,23 @@ export function layoutCanvas(
       segmentGroups.set(key, entry);
     }
 
+    // ══════════════════════════════════════════════════════════
+    // ★★★★ v35：**跨带网格** —— 三段共享的列位
+    // ══════════════════════════════════════════════════════════
+    //
+    //   ★ 关键设计：
+    //     每个「段」有自己的**首选列区间**（本段的推进方向范围）。
+    //     但实际分配时，**优先填自己段的列**，
+    //     填满了就**借用邻段的空列**（全局列池），
+    //     这样数量多时能横向铺开，而不是竖着叠成一根柱 ✅
+    //
+    //   ★ 列池由 `buildColumnPool` 构建，**同一个口袋的所有调用共享** ——
+    //     数据体 + 跟着数据体的支撑层都在上方 → 不能各自选列 ✅
+    const crossGap = MOUNT_ROW_GAP;
+    const { columns, used: usedColumns, rows: rowOfColumn } = pool;
+
     /**
-     * ★ 段内排布 —— **六区模型**：一区一列，区内沿横截方向叠。
-     *
-     * ══════════════════════════════════════════════════════════════
-     * ★ 几何约束（这是设计的**根本原因**）
-     * ══════════════════════════════════════════════════════════════
-     *
-     *   主干带在**推进方向**上只有 `NODE_W`（190px）宽 ——
-     *   一条带就那么宽，装不下几十个挂载框。
-     *
-     *   而主干带在**横截方向**上很高（20 个功能层节点竖排 = 上千 px）。
-     *
-     *   ★ 所以：
-     *     推进方向 → **一区一列**（区 = 入口段/功能段/基础段）
-     *     横截方向 → **区内堆叠**（这是唯一有空间的地方）
-     *
-     *   ┌──────┬──────┬──────┐
-     *   │ 左上  │ 中上  │ 右上  │ ← 数据体行（trunk 上方）
-     *   │  ↑叠  │  ↑叠  │  ↑叠  │
-     *   ├──────┼──────┼──────┤
-     *   │ 主干  │ 主干  │ 主干  │ ← 入口段 / 功能段 / 基础段
-     *   ├──────┼──────┼──────┤
-     *   │ 左下  │ 中下  │ 右下  │ ← 支撑层行（trunk 下方）
-     *   │  ↓叠  │  ↓叠  │  ↓叠  │
-     *   └──────┴──────┴──────┘
-     *
-     * ══════════════════════════════════════════════════════════════
-     * ★ 关键：不重叠靠「区」隔离，不靠「列内对齐」
-     * ══════════════════════════════════════════════════════════════
-     *
-     *   区内沿横截方向叠 → 同一区内的框**上下排开**，
-     *   永远不会互相遮挡 ✅
-     *   不同区在推进方向上**分开的** → 也不会互相遮挡 ✅
+     * ★ 段内排布 —— **跨带网格**：一格一格铺开。
      *
      * @param group  这一段的框
      */
@@ -1516,64 +1653,112 @@ export function layoutCanvas(
       const zoneLo = ze?.lo ?? trunkTop;
       const zoneHi = ze?.hi ?? trunkBottom;
 
-      // ★ 框在**横截方向**上的尺寸（决定叠一列要多高 / 多宽）
-      const crossSizeOf = (unitId: string): number => {
-        const meta = metaById.get(unitId);
-        if (direction === 'horizontal') return meta ? mountHeightOf(meta) : MOUNT_H;
-        return MOUNT_W;
-      };
-
-      // ★ 推进方向的尺寸（横向模式恒为 MOUNT_W；纵向模式高度可变）
-      const alongSizeOf = (unitId: string): number => {
-        const meta = metaById.get(unitId);
-        if (direction === 'horizontal') return MOUNT_W;
-        return meta ? mountHeightOf(meta) : MOUNT_H;
-      };
-
       // ★ 按锚点排序（锚点 = 挂载的「语义位置」，决定先放哪个）
       const sorted = [...group].sort((a, b) => a.anchor - b.anchor);
 
       // ══════════════════════════════════════════════════════════
-      // ★ 区内沿**横截方向**叠 —— 从主干往外推
+      // ★ 分配：每个框 → (列, 排)
       // ══════════════════════════════════════════════════════════
       //
-      //   ★ 为什么沿横截面而不是沿推进方向：
-      //     推进方向上三个区是**并排**的（各 190px 宽），
-      //     区内再沿推进方向排就必然**溢出到邻区** → 遮挡 ❌
+      //   ★ 策略（v35）：
+      //     · **首选离锚点最近的空列** ——
+      //       锚点 = 挂载的「语义位置」
+      //       （数据体 = 上游→下游的中点；支撑层 = 宿主所在位置）
+      //       ⇒ 选最近的列 → 位置语义**完整保留** ✅
+      //     · 同段内已占用的列 → 顺延到该段的下一个空列
+      //     · 全局列池用尽 → 复用**最靠近锚点**的列，往下加排
+      //     · 同一列上，第 n 个框 → 第 n 排（cross 方向）
       //
-      //   ★ 沿横截面叠 → 每个区自己一列，
-      //     高度够（主干本身就有上千 px 高）✅
-      //
-      //   ★ 推进方向的位置：**区的中心** ——
-      //     横向模式：区 = 一条带（x 固定）
-      //     纵向模式：区 = 一条带（y 固定）
-      //     两边都钉在区中心 → 三个区**互不干扰** ✅
-      let crossCursor = 0;
+      //   ★ 为什么「按锚点选列」而不是「按段选列」：
+      //     一个数据体从「功能」流到「基础」，
+      //     它的锚点在**两段之间** ——
+      //     若强行钉到「基础段」的列，就丢掉了「它在中间」这个信息 ❌
+      //     按锚点选最近的列 → 它就落在两段之间的**空隙列**上 ✅
       for (const it of sorted) {
-        const cs = crossSizeOf(it.unitId);
-        const sz = alongSizeOf(it.unitId);
-        // ★ 推进方向：**锚点**（语义位置），但**限制在区的范围内** ★
+        // ── 选列 ──
         //
-        //   ★ 为什么不用「区中心」：
-        //     数据体从上游流到下游，它的锚点是那段**中点** ——
-        //     钉在锚点上才看得出「它从哪流到哪」✅
-        //     （v29 初版钉区中心，丢掉了这个语义）
+        //   ★★★ v35：**按锚点选最近的空列**，但**不许越过宿主那一侧** ★★★
         //
-        //   ★ 为什么还要限制在区内：
-        //     锚点可能落在两个区**之间**（比如「功能 → 基础」的中点）——
-        //     完全不限制的话，它会跑到区外面，
-        //     就「不靠近对应的层」了 ❌
+        //   ★ 「不许越过」的准确含义：
+        //     挂载只允许落在**自己这一段**以及**紧邻的空隙列**里 ——
+        //     也就是「宿主所在段的区间」向两侧各扩一列。
+        //     ⇒ 「功能段的支撑层」绝不会跑到「入口段的列」上去 ❌
+        //     ⇒ 但「功能 → 基础」中点的数据体，
+        //     其锚点落在**两段之间的空隙** → 允许落在那个空隙列 ✅
         //
-        //   ★ 折中：**夹到区范围内** ——
-        //     在区里就用锚点（保留语义），
-        //     出区就贴到区边缘（保证归属清晰）。
-        const along = Math.max(seg.lo, Math.min(it.anchor, seg.hi));
-        // ★ 横截面：贴着**自己这一段**（zoneLo / zoneHi）排
-        setMountPosInZone(it.unitId, along, crossCursor, side, zoneLo, zoneHi);
-        const step = (direction === 'horizontal' ? cs : sz) + MOUNT_ROW_GAP;
-        // ★ cross 恒为**正数**（离主干的距离）——
-        //   方向由 side 决定（上面还是下面），不靠符号表达
-        crossCursor += step;
+        //   ★ 为什么用「区间 + 扩展」而不是「距离比较」：
+        //     距离比较会出现「两边差不多近 → 随机落到更远的那侧」，
+        //     而**区间**能确定性地表达「属于哪一段」 ✅
+        const laneLo = seg.lo - pool.alongSize - MOUNT_GRID_GAP;
+        const laneHi = seg.hi + pool.alongSize + MOUNT_GRID_GAP;
+
+        let col: number | undefined;
+        let bestDist = Infinity;
+        // ① 区间内的空列 → 取离锚点最近的
+        for (const c of columns) {
+          if (usedColumns.has(c)) continue;
+          if (c < laneLo - 1 || c > laneHi + 1) continue;
+          const d = Math.abs(c - it.anchor);
+          if (d < bestDist) {
+            bestDist = d;
+            col = c;
+          }
+        }
+        // ② 区间内满了 → 全局最近的空列（跨段借位）
+        if (col === undefined) {
+          bestDist = Infinity;
+          for (const c of columns) {
+            if (usedColumns.has(c)) continue;
+            const d = Math.abs(c - it.anchor);
+            if (d < bestDist) {
+              bestDist = d;
+              col = c;
+            }
+          }
+        }
+        // ★ 全局列池都占满了 → 复用**离锚点最近**的列，往下加排
+        if (col === undefined) {
+          let nearest = Infinity;
+          for (const c of columns) {
+            const d = Math.abs(c - it.anchor);
+            if (d < nearest) {
+              nearest = d;
+              col = c;
+            }
+          }
+          col ??= (seg.lo + seg.hi) / 2;
+        }
+
+        usedColumns.add(col);
+        const row = rowOfColumn.get(col) ?? 0;
+        rowOfColumn.set(col, row + 1);
+
+        // ── 落位 ──
+        // ★ 推进方向：**列心**，但**保留锚点在列内的偏移** ★
+        //
+        //   ★ 为什么：
+        //     一个数据体从「功能」流到「基础」，锚点落在两段**之间**。
+        //     若硬钉在列心 → 它的位置会偏离「真正的中点」，
+        //     甚至可能跑到离宿主更远的那一侧 ❌
+        //     保留列内偏移 → 位置语义完整保留 ✅
+        //
+        //   ★ 但要**夹在列内**（不能让框越出自己那一列，
+        //     否则会和相邻列的框重叠）❌
+        const colHalf = pool.alongSize / 2;
+        const alongPos = Math.max(
+          col - colHalf,
+          Math.min(it.anchor, col + colHalf),
+        );
+
+        // ★ 横截面：第 row 排 → 沿 cross 往外叠
+        //
+        //   ★ 排间距用**该口袋的最大框尺寸**做步进 → 绝不重叠 ✅
+        //     横向模式：横截面 = y，步进 = 最高框高 + 间距
+        //     纵向模式：横截面 = x，步进 = 框宽 + 间距
+        const crossStride = pool.crossSize + crossGap;
+        const cross = row * crossStride;
+
+        setMountPosInZone(it.unitId, alongPos, cross, side, zoneLo, zoneHi);
       }
     };
 
@@ -1693,13 +1878,26 @@ export function layoutCanvas(
     }
   };
 
-  // ★ 数据体挂载行 —— 主干**上方**（基准是主干的实际最上边）
-  placeMounts(dataItems, '-', trunkTop);
-  // ★★★ v33：**跟着数据体的支撑层 → 数据体那一侧** ✅
-  //   （横向模式 = 上方；纵向模式 = 左侧）
-  placeMounts(supportBesideItems, '-', trunkTop);
-  // ★ 其余支撑层 —— 主干**下方**（基准是主干的实际最下边）
-  placeMounts(supportBelowItems, '+', trunkBottom + MOUNT_ROW_OFFSET);
+  // ══════════════════════════════════════════════════════════
+  // ★★★★ v35：**口袋与列池的分配**
+  // ══════════════════════════════════════════════════════════
+  //
+  //   ★ 三个调用分属**两个口袋**：
+  //     · 上/左口袋（side '-'）= 数据体 + 跟着数据体的支撑层
+  //     · 下/右口袋（side '+'）= 其余支撑层
+  //
+  //   ★ **同一个口袋的调用必须共享列池** ——
+  //     否则数据体和支持层会选到**同一个列** → 框重叠 ❌
+  //
+  //   ★ 跨口袋不共享 —— 它们在主干的**两侧**，物理上不冲突 ✅
+  const upperItems = [...dataItems, ...supportBesideItems];
+  const lowerItems = [...lowerDataItems, ...supportBelowItems];
+  const upperPool = buildColumnPool(upperItems);
+  const lowerPool = buildColumnPool(lowerItems);
+
+  // 同侧节点一起分配槽位，避免先排完所有数据体再把转换器挤到最外排。
+  placeMounts(upperItems, '-', trunkTop, upperPool);
+  placeMounts(lowerItems, '+', trunkBottom + MOUNT_ROW_OFFSET, lowerPool);
 
   // ══════════════════════════════════════════════════════════
   // ★★★ v28：没有挂载点的「孤儿」挂载节点
@@ -1740,7 +1938,9 @@ export function layoutCanvas(
     //
     //   ★ 支撑层 / 未分类统一排在**下方** ——
     //     它们不是「层间流动的载体」，不该占用上方那条数据体行。
-    placeMounts(anchored, '+', trunkBottom + MOUNT_ROW_OFFSET);
+    //
+    //   ★ v35：与「其余支撑层」**共享下口袋的列池** → 不会撞列 ✅
+    placeMounts(anchored, '+', trunkBottom + MOUNT_ROW_OFFSET, lowerPool);
 
     // ── 真孤儿 → 排在末尾兜底 ──
     if (unanchored.length) {
@@ -1893,6 +2093,24 @@ export function layoutCanvas(
      *   所以横截扫描时不会撞到它们 ——
      *   只有推进区间相交才会撞上，那就沿推进轴让开。
      */
+    /**
+     * ★★★★ v35：**网格行高** —— 防重叠 pass 的横截面步进。
+     *
+     * ★ 为什么要统一：
+     *   网格布局已经把绝大多数框排整齐了，
+     *   这个 pass 只是**兜底**（万一有漏网之鱼）。
+     *   兜底时必须**按整行跳**，否则会把排的整齐感打破 ❌
+     *
+     * ★ 横向模式：横截面 = y → 步进 = 最高框高 + 行间距
+     * ★ 纵向模式：横截面 = x → 步进 = 框宽 + 行间距
+     */
+    const gridStride = (() => {
+      if (direction !== 'horizontal') return MOUNT_W + MOUNT_ROW_GAP;
+      let mx = MOUNT_H;
+      for (const b of movableBoxes) mx = Math.max(mx, b.h);
+      return mx + MOUNT_ROW_GAP;
+    })();
+
     for (const b of movableBoxes) {
       let along = b.along;
       let cross = b.cross;
@@ -1907,12 +2125,16 @@ export function layoutCanvas(
           found = true;
           break;
         }
-        // ★ 撞上了 → 往外挪一格（自身高度 + 间距）
-        const stepSize = b.h + MIN_NODE_GAP;
-        // ★ 方向：**远离主干** ——
+        // ★ 撞上了 → **跳一整行**（v35：网格步进，不是自身高度）★★
+        //   ★ 为什么要按整行跳：
+        //     v29 按「自身高度 + 间距」挪 → 落点是**任意偏移**，
+        //     排与排之间**错位** → 网格的整齐感被破坏 ❌
+        //     按整行跳 → 落点永远是**网格行** → 排严格对齐 ✅
+        //
+        //   ★ 方向：**远离主干** ——
         //   数据体行在主干上方/左侧 → 往上/往左挪；
         //   支撑层行在主干下方/右侧 → 往下/往右挪。
-        const outward = b.cross <= trunkCrossCenter ? -stepSize : stepSize;
+        const outward = b.cross <= trunkCrossCenter ? -gridStride : gridStride;
         cross += outward;
       }
 
@@ -1931,8 +2153,7 @@ export function layoutCanvas(
             found = true;
             break;
           }
-          const stepSize = b.h + MIN_NODE_GAP;
-          const outward = b.cross <= trunkCrossCenter ? -stepSize : stepSize;
+          const outward = b.cross <= trunkCrossCenter ? -gridStride : gridStride;
           cross += outward;
         }
       }

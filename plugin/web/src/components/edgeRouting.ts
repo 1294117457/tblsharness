@@ -647,20 +647,37 @@ export function routeOrthogonal(
           //
           //   ★ 入口车道 `upEntryY2` 在目标的**上面** → 从**上边缘**进，朝下
           //   ★ 入口车道 `upEntryY2` 在目标的**下面** → 从**下边缘**进，朝上
-          const entryFromAbove = upEntryY2 <= b.y;
+          //
+          // ★★★ v35：**车道必须先被推到框外** ★★★
+          //
+          //   ★ 问题（纵向模式实测 · 本轮定位到的根因）：
+          //     `nudgeClearY()` 只保证「那条横线不撞障碍」，
+          //     **不保证车道落在目标框的外面** ❌
+          //
+          //     实测：目标 `BusinessException`（y=261..295），
+          //     车道落在 **y=269**（框**内部**）→
+          //     `entryFromAbove = (269 <= 261) = false`
+          //     → 落点选**下边缘** y=295，
+          //     最后一段 `L x 269 → L x 295` **朝下**
+          //     → 箭头朝下、落在下边缘 → **箭头指着框外面** ❌
+          //
+          //   ★ 解法：车道先**推到框外**（`entryLaneOutside`），
+          //     再按「车道在哪一侧」选边 —— 落点和方向永远自洽 ✅
+          const upEntryY3 = entryLaneOutside(b, upEntryY2, ARROW_GAP);
+          const entryFromAbove = upEntryY3 <= b.y;
           // ★ 边框上的落点 —— 和入口车道在同一侧 ✅
           const upTipY = entryFromAbove ? b.y : b.y + b.h;
           // ★ 最后一段一定是**竖直**的（x2 → x2），
           //   方向由「车道 → 边框」决定 ✅
-          const upApproach = finalApproach(b, x2, upEntryY2, x2, upTipY);
+          const upApproach = finalApproach(b, x2, upEntryY3, x2, upTipY);
 
           const d =
             `M ${x1} ${y1} ` +
             `L ${anchorX} ${y1} ` +
             `L ${anchorX} ${laneY} ` +
             `L ${finalUpX} ${laneY} ` +
-            `L ${finalUpX} ${upEntryY2} ` +
-            `L ${x2} ${upEntryY2} ` +
+            `L ${finalUpX} ${upEntryY3} ` +
+            `L ${x2} ${upEntryY3} ` +
             `L ${x2} ${upTipY}`;
           return {
             d,
@@ -669,8 +686,8 @@ export function routeOrthogonal(
               { x: anchorX, y: y1 },
               { x: anchorX, y: laneY },
               { x: finalUpX, y: laneY },
-              { x: finalUpX, y: upEntryY2 },
-              { x: x2, y: upEntryY2 },
+              { x: finalUpX, y: upEntryY3 },
+              { x: x2, y: upEntryY3 },
               { x: x2, y: upTipY },
             ),
             tip: upApproach.tip,
@@ -971,7 +988,20 @@ export function routeOrthogonal(
   //
   //   ★ 车道在目标**上面** → 从**上边缘**进，箭头朝下
   //   ★ 车道在目标**下面** → 从**下边缘**进，箭头朝上
-  const entryFromAbove = entryY <= b.y;
+  //
+  // ★★★ v35：**车道必须先被推到框外** ★★★
+  //
+  //   ★ 问题（纵向模式实测）：
+  //     `nudgeClearY()` 只保证「那条横线不撞障碍」，
+  //     **不保证车道落在目标框的外面** ❌
+  //     车道一旦落在框**内部**，
+  //     `entryFromAbove` 的判断就失去意义，
+  //     落点可能选到**相反**的那条边 → 箭头指着框外面 ❌
+  //
+  //   ★ 解法：车道先**推到框外**（`entryLaneOutside`），
+  //     再按「车道在哪一侧」选边 —— 落点和方向永远自洽 ✅
+  const entryY2 = entryLaneOutside(b, entryY, ARROW_GAP);
+  const entryFromAbove = entryY2 <= b.y;
   // ★ 边框上的落点 —— 和车道在同一侧 ✅
   const tipY = entryFromAbove ? b.y : b.y + b.h;
   // ★ 车道（间隙点）—— 落在边框**外侧 2px**，线不压框 ✅
@@ -1592,6 +1622,47 @@ function targetApproach(
         angle: -Math.PI / 2,
         end: { x: b.x + b.w / 2, y: b.y + b.h + ARROW_GAP },
       };
+}
+
+/**
+ * ★★★ v35：**把「接入口车道」推到目标框的外面** ★★★
+ * ══════════════════════════════════════════════════════════════
+ *
+ * ★ 问题（纵向模式实测 · 本轮定位到的根因）：
+ *   接入口车道 `laneY` 是靠 `nudgeClearY()` 找出来的 ——
+ *   而 `nudgeClearY()` 只保证「那条横线不撞障碍」，
+ *   **不保证车道落在目标框的外面** ❌
+ *
+ *   实测：
+ *     目标 `BusinessException`（y=261..295），
+ *     接入口车道落在 **y=269**（框**内部**）→
+ *     `entryFromAbove = (269 <= 261) = false`
+ *     → 落点选了**下边缘** y=295，
+ *     最后一段 `L x 269 → L x 295` 是**朝下**的 ——
+ *     箭头朝下、落在下边缘 → **箭头指着框的外面** ❌
+ *
+ * ★ 解法：
+ *   车道**必须**严格在框外（`laneY <= b.y` 或 `laneY >= b.y + b.h`），
+ *   否则把它**推出去**（推向上边或下边，取**距离更近**的一侧），
+ *   并让落点跟车道在**同一侧** ✅
+ *   —— 这样「最后一段的方向」和「落点在哪条边」永远自洽 ✅
+ *
+ * @param b      目标节点
+ * @param laneY  接入口车道高度
+ * @param gap    边框外侧的间隙（ARROW_GAP）
+ * @returns      修正后的车道高度（一定在框外）
+ */
+function entryLaneOutside(b: RouteNode, laneY: number, gap: number): number {
+  const top = b.y;
+  const bottom = b.y + b.h;
+  // ★ 已经在框外 → 保持不变 ✅
+  if (laneY <= top) return laneY;
+  if (laneY >= bottom) return laneY;
+
+  // ★ 在框内 → 推到**更近**的那一侧外侧 ✅
+  const toTop = laneY - top;
+  const toBottom = bottom - laneY;
+  return toTop <= toBottom ? top - gap : bottom + gap;
 }
 
 /**

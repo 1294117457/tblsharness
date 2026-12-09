@@ -289,8 +289,8 @@ describe('v29 —— 数据体/支撑层靠近对应的层', () => {
 // ③ 列模型 —— 同宿主的挂载竖着排成一列
 // ══════════════════════════════════════════════════════════
 
-describe('v29 —— 列模型（同宿主的挂载排成一列）', () => {
-  it('横向模式 → 同宿主的支撑层 x 对齐、y 错开', () => {
+describe('v35 —— 网格模型（同宿主的挂载排成一片，而不是一根柱）', () => {
+  it('横向模式 → 同宿主的支撑层横向铺开、互不重叠', () => {
     const mounts: CanvasMount[] = [
       { unitId: 's1', domain: 'support', host: 'f', via: 'a' },
       { unitId: 's2', domain: 'support', host: 'f', via: 'b' },
@@ -313,17 +313,29 @@ describe('v29 —— 列模型（同宿主的挂载排成一列）', () => {
     const s2 = byId.get('s2')!;
     const s3 = byId.get('s3')!;
 
-    // ★ 三个框**同一列**（x 相同）
-    expect(s1.x).toBe(s2.x);
-    expect(s2.x).toBe(s3.x);
-    // ★ 但 y **各不相同**（竖着排开）
-    const ys = [s1.y, s2.y, s3.y].sort((a, b) => a - b);
-    expect(new Set(ys).size).toBe(3);
-    // ★ 互不重叠
-    expect(s1.y + s1.h <= s2.y || s2.y + s2.h <= s1.y).toBe(true);
+    // ★★★ v35：**不再竖成一柱** —— 三个框的 x **互不相同** ✅
+    //   （v29 是「同宿主 → 同 x → 竖着叠」→ 数量多时观感很差）
+    const xs = [s1.x, s2.x, s3.x];
+    expect(new Set(xs).size).toBe(3);
+    // ★ 但它们**仍然聚在一起**（都靠近宿主所在的段）
+    const f = byId.get('f')!;
+    for (const s of [s1, s2, s3]) {
+      expect(Math.abs(s.x + s.w / 2 - (f.x + f.w / 2))).toBeLessThan(400);
+    }
+    // ★ 互不重叠（两个轴上都不重叠）
+    const rects = [s1, s2, s3];
+    for (let i = 0; i < rects.length; i++) {
+      for (let j = i + 1; j < rects.length; j++) {
+        const a = rects[i]!;
+        const b = rects[j]!;
+        const overlapX = a.x < b.x + b.w && b.x < a.x + a.w;
+        const overlapY = a.y < b.y + b.h && b.y < a.y + a.h;
+        expect(overlapX && overlapY).toBe(false);
+      }
+    }
   });
 
-  it('纵向模式 → 同宿主的支撑层 y 对齐、x 错开', () => {
+  it('纵向模式 → 同宿主的支撑层互不重叠', () => {
     const mounts: CanvasMount[] = [
       { unitId: 's1', domain: 'support', host: 'f', via: 'a' },
       { unitId: 's2', domain: 'support', host: 'f', via: 'b' },
@@ -343,13 +355,13 @@ describe('v29 —— 列模型（同宿主的挂载排成一列）', () => {
     const s1 = byId.get('s1')!;
     const s2 = byId.get('s2')!;
 
-    // ★ 纵向模式推进方向是 y → 同一列 = y 相同
-    expect(s1.y).toBe(s2.y);
-    // ★ 横截面是 x → 错开
-    expect(s1.x).not.toBe(s2.x);
+    // ★ 互不重叠
+    const overlapX = s1.x < s2.x + s2.w && s2.x < s1.x + s1.w;
+    const overlapY = s1.y < s2.y + s2.h && s2.y < s1.y + s1.h;
+    expect(overlapX && overlapY).toBe(false);
   });
 
-  it('不同宿主（不同段）→ 各自一列', () => {
+  it('不同宿主（不同段）→ 各自靠自己的段', () => {
     const mounts: CanvasMount[] = [
       { unitId: 'sEntry', domain: 'support', host: 'e', via: 'a' },
       { unitId: 'sFunc', domain: 'support', host: 'f', via: 'b' },
@@ -372,6 +384,16 @@ describe('v29 —— 列模型（同宿主的挂载排成一列）', () => {
     const xs = ['sEntry', 'sFunc', 'sFound'].map((id) => byId.get(id)!.x);
     // ★ 三列**互不相同**（不串成一长排）
     expect(new Set(xs).size).toBe(3);
+    // ★ v35：各自**靠近自己的宿主**（顺序保持：入口 < 功能 < 基础）
+    const e = byId.get('e')!;
+    const f = byId.get('f')!;
+    const b = byId.get('b')!;
+    expect(xs[0]!).toBeLessThan(xs[1]!);
+    expect(xs[1]!).toBeLessThan(xs[2]!);
+    // ★ 距离各自宿主足够近
+    expect(Math.abs(xs[0]! - (e.x + e.w / 2))).toBeLessThan(400);
+    expect(Math.abs(xs[1]! - (f.x + f.w / 2))).toBeLessThan(400);
+    expect(Math.abs(xs[2]! - (b.x + b.w / 2))).toBeLessThan(400);
   });
 });
 
@@ -420,7 +442,17 @@ describe('v29 —— 重复挂载记录去重', () => {
     const req = byId.get('req')!;
     const e = byId.get('e')!;
     const f = byId.get('f')!;
-    // ★ 靠**入口**更近（数据体从上游流下来）
-    expect(Math.abs(req.x - e.x)).toBeLessThan(Math.abs(req.x - f.x));
+    const b = byId.get('b')!;
+    // ★ 用**中心**比较（框宽不同，左边缘不可比）
+    const mid = req.x + req.w / 2;
+    const eMid = e.x + e.w / 2;
+    const fMid = f.x + f.w / 2;
+    const bMid = b.x + b.w / 2;
+    // ★ 取的是**最上游**那条（entry → function）⇒
+    //   锚点 = 入口与功能的**中点**，落在**功能之前** ✅
+    expect(mid).toBeGreaterThan(eMid);
+    expect(mid).toBeLessThan(fMid);
+    // ★ 若错取了「function → foundation」那条，中点就会 > fMid ❌
+    expect(mid).toBeLessThan(bMid);
   });
 });

@@ -55,10 +55,10 @@
     "access": "public"
   },
   "scripts": {
-    "dev": "node dev.mjs",
-    "build": "node build.mjs",
-    "build:prod": "node build.mjs --prod",
-    "prepack": "node build.mjs --prod",
+    "dev": "node ../_kit/bin/codial-kit.mjs dev",
+    "build": "node ../_kit/bin/codial-kit.mjs build",
+    "build:prod": "node ../_kit/bin/codial-kit.mjs build --prod",
+    "prepack": "node ../_kit/bin/codial-kit.mjs build --prod",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"

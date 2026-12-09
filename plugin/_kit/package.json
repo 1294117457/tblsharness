@@ -1,0 +1,11 @@
+{
+  "name": "@dustporridge/codial-kit",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Codial 插件公共开发与构建脚手架（支持 bundled / attached 两种插件模式）",
+  "main": "./index.mjs",
+  "bin": {
+    "codial-kit": "./bin/codial-kit.mjs"
+  }
+}

@@ -55,7 +55,7 @@ export const api = {
    *   不传 baseDir 则落在用户主目录的 `Codial-Workspaces/` 下。
    */
   createDefaultWorkspace: (body?: { baseDir?: string; name?: string }) =>
-    postJson<{ root: string; name: string; id: string }>('/workspaces/create', body ?? {}),
+    client.createDefaultWorkspace(body ?? {}),
   openWorkspace: (root: string) => client.switchWorkspace(root),
   currentWorkspace: () => client.workspace(),
   renameWorkspace: (id: string, name: string) => client.renameWorkspace(id, name),
@@ -83,8 +83,7 @@ export const api = {
   }) => client.saveDatabase(body),
   removeDatabase: (id: string) => client.removeDatabase(id),
   snapshotDatabase: (id: string) => client.snapshotDatabase(id),
-  databaseSnapshot: (id: string) =>
-    request<Snapshot>(`/databases/${encodeURIComponent(id)}/snapshot`),
+  databaseSnapshot: (id: string) => client.databaseSnapshot(id),
   // ★ 内核 drivers() 返回的是 { drivers, dsnExamples }，不是扁平数组 —— 别拿错。
   drivers: () => client.drivers(),
 
@@ -179,44 +178,8 @@ export const api = {
    *   不传 dimension → 只取主维度（候选域），这是最常用的情况。
    *   Web 端要展示完整树时，用 taxonomyAll() 一次拿全。
    */
-  taxonomy: (dimension?: TaxonomyDimension) =>
-    request<TaxonomyIndex | { dimension: string; groups: TaxonomyGroup[] }>(
-      `/taxonomy${dimension ? `?dimension=${encodeURIComponent(dimension)}` : ''}`,
-    ),
-
-  /**
-   * ★ 取全部维度的粗分类（Web 端画完整树用）。
-   *
-   *   内核默认只返回主维度，所以这里逐个维度拉 —— 免得把上百个
-   *   证据组一次性糊给前端。
-   */
-  taxonomyAll: async (): Promise<TaxonomyIndex> => {
-    const primary = await api.taxonomy();
-    const dims: TaxonomyDimension[] = ['stack', 'module', 'layer', 'package'];
-    const rest = await Promise.all(
-      dims.map((d) =>
-        api.taxonomy(d).then(
-          (r) => ('groups' in r ? r.groups : []),
-          () => [],
-        ),
-      ),
-    );
-    const groups = [
-      ...('groups' in primary ? primary.groups : []),
-      ...rest.flat(),
-    ];
-    return {
-      version: 1,
-      groups,
-      dimensions: [
-        { id: 'cluster', label: '候选域', primary: true },
-        { id: 'stack', label: '技术栈' },
-        { id: 'module', label: '工程模块' },
-        { id: 'layer', label: '分层' },
-        { id: 'package', label: '包路径' },
-      ],
-    };
-  },
+  taxonomy: (dimension?: TaxonomyDimension) => client.taxonomy(dimension),
+  taxonomyAll: () => client.taxonomyAll(),
 
   // ── 领域层 ──
   domains: () => client.domains(),
@@ -237,37 +200,6 @@ export const api = {
     anchor?: { x: number; y: number },
   ) => client.pickFile(title, undefined, filter, anchor),
 };
-
-// ══════════════════════════════════════════════════════════
-// 少量还没进 SDK 的接口 —— 直接发请求
-// ══════════════════════════════════════════════════════════
-
-/** 通用请求（相对路径）。 */
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`/api${path}`, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers ?? {}),
-    },
-  });
-  if (!res.ok) {
-    let detail = `${res.status} ${res.statusText}`;
-    try {
-      const body = (await res.json()) as { error?: string };
-      if (body.error) detail = body.error;
-    } catch {
-      /* 忽略解析失败 */
-    }
-    throw new Error(detail);
-  }
-  return (await res.json()) as T;
-}
-
-/** POST JSON（给还没进 SDK 的接口用）。 */
-function postJson<T>(path: string, body: unknown): Promise<T> {
-  return request<T>(path, { method: 'POST', body: JSON.stringify(body) });
-}
 
 /** 供组件按需引用的类型（避免组件各处重复 import 路径）。 */
 export type {

@@ -25,6 +25,7 @@ import type {
   Status,
   TableSnapshot,
   TaxonomyDimension,
+  TaxonomyGroup,
   TaxonomyIndex,
   UnitDetail,
   WorkspaceInfo,
@@ -32,6 +33,7 @@ import type {
   WorkspaceRecord,
 } from './contract.js';
 import { flagsToQuery } from './contract.js';
+import { OPERATIONS, type OperationName } from '../../protocol/operations.js';
 
 /**
  * ★★★ v16：事实层过期错误 —— 客户端可识别。
@@ -228,6 +230,29 @@ export class CodialClient {
     return this.post('/api/workspaces', body);
   }
 
+  /** 新建默认工作区（建目录 + codial/ 骨架 + 注册进全局注册表）。 */
+  async createDefaultWorkspace(
+    body: { baseDir?: string; name?: string } = {},
+  ): Promise<{ root: string; name: string; id: string }> {
+    return this.post('/api/workspaces/create', body);
+  }
+
+  /** 按操作注册表发起通用调用（自动继承 method / path / timeoutMs）。 */
+  async call<TRes = unknown>(
+    name: OperationName,
+    body?: unknown,
+    query?: Record<string, string | undefined>,
+  ): Promise<TRes> {
+    const spec = OPERATIONS[name];
+    const queryStr = query ? qs(query) : '';
+    const fullPath = `${spec.path}${queryStr}`;
+    const opts = spec.timeoutMs ? { timeout: spec.timeoutMs } : {};
+    if (spec.method === 'GET') {
+      return this.get<TRes>(fullPath, opts);
+    }
+    return this.post<TRes>(fullPath, body ?? {}, opts);
+  }
+
   // ══════════════════════════════════════════════════════════
   // 工程
   // ══════════════════════════════════════════════════════════
@@ -382,8 +407,39 @@ export class CodialClient {
     return this.get(`/api/links${qs(filter)}`);
   }
 
-  async taxonomy(dimension?: TaxonomyDimension): Promise<TaxonomyIndex> {
+  async taxonomy(
+    dimension?: TaxonomyDimension,
+  ): Promise<TaxonomyIndex | { dimension: string; groups: TaxonomyGroup[] }> {
     return this.get(`/api/taxonomy${dimension ? `?dimension=${encodeURIComponent(dimension)}` : ''}`);
+  }
+
+  /** 拉取全部维度的粗分类（Web 端及后续多端插件共用）。 */
+  async taxonomyAll(): Promise<TaxonomyIndex> {
+    const primary = await this.taxonomy();
+    const dims: TaxonomyDimension[] = ['stack', 'module', 'layer', 'package'];
+    const rest = await Promise.all(
+      dims.map((d) =>
+        this.taxonomy(d).then(
+          (r) => ('groups' in r ? r.groups : []),
+          () => [] as TaxonomyGroup[],
+        ),
+      ),
+    );
+    const groups = [
+      ...('groups' in primary ? primary.groups : []),
+      ...rest.flat(),
+    ];
+    return {
+      version: 1,
+      groups,
+      dimensions: [
+        { id: 'cluster', label: '候选域', primary: true },
+        { id: 'stack', label: '技术栈' },
+        { id: 'module', label: '工程模块' },
+        { id: 'layer', label: '分层' },
+        { id: 'package', label: '包路径' },
+      ],
+    };
   }
 
   async domains(): Promise<DomainIndex> {

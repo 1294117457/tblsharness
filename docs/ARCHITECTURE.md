@@ -6,34 +6,37 @@
 
 ## 1. 项目定位与整体架构
 
-**Codial** 是一个面向多语言/跨端大型代码库的**工程理解内核与可视化分析工具**。它通过对工程源码和数据库结构的静态/快照分析，生成结构化、可被程序和 AI Agent 消费的工程事实（IR v3 / `facts.json`），再通过统一的协议层暴露给不同客户端（Web 画布、CLI、MCP Agent、未来 IDE 插件等）。
+**Codial** 是一个面向多语言/跨端大型代码库的**工程理解内核与可视化分析工具**。它通过对工程源码和数据库结构的静态/快照分析，生成结构化、可被程序和 AI Agent 消费的工程事实（IR v4 / `facts.json` + 分类覆写 `overrides.json` + 统一规划 `plan.json`），再通过统一的协议注册表暴露给不同客户端（Web 画布、CLI、MCP Agent、未来 IDE 插件等）。
 
-### 1.1 核心架构原则：「一个内核，单一出口，客户端内联」
+### 1.1 核心架构原则：「一个内核七层边界，单一协议契约，共享插件 Kit」
 
 ```mermaid
 flowchart TB
-  subgraph Clients["客户端层（各自独立打包，自带内核产物副本）"]
+  subgraph Clients["客户端层 plugin/*（共享 plugin/_kit 构建与开发热重载）"]
     Web["plugin/web\nWeb 可视化端（React + Vite）\n→ npm: @dustporridge/codial"]
     IDE["未来/外部 IDE 插件\n（VSCode / Cursor / Electron 等）"]
     Agent["AI Agent / IDE 助手"]
     Term["终端开发者"]
   end
 
-  subgraph Expose["接入/暴露层 core/src/expose/"]
+  subgraph ProtocolAndExpose["协议与暴露层 core/src/protocol/ & expose/"]
+    Registry["protocol/operations.ts & expose/registry.ts\n单一操作契约与 OperationRouter"]
     HTTP_Client["http/client.ts & contract.ts\n浏览器零依赖 SDK 与唯一协议契约"]
     HTTP_Server["http/index.ts & daemon.ts\nHTTP Server（/api/*）+ 实例发现"]
-    MCP["mcp/index.ts\nMCP Server（stdio, 20 个工具）"]
+    MCP["mcp/index.ts\nMCP Server（stdio, 27 个工具）"]
     CLI["cli/index.ts & serve.ts\n命令行入口"]
   end
 
-  subgraph Kernel["内核层 core/src/kernel/（唯一实现）"]
-    Facade["codial.ts\nCodial 统一门面"]
-    IR["ir/\n统一中间模型（零外部依赖）"]
-    Scan["scan/\n多语言 StackAdapter + 符号表 + 链路边"]
-    Tax["taxonomy/\n规则包 + 方法/类分类 + 聚类"]
-    Conn["connection/\n数据库凭据 + tbls 快照"]
-    Store["store/\n工作区注册表 / facts / links / domains / 需求"]
-    Views["views/ & domain/\n关联视图 / UML 边 / 详情 / 上下文 / 漂移"]
+  subgraph ServicesAndHost["服务与宿主能力层 core/src/services/ & host/"]
+    Services["Workspace / Database / Scan / Classification / Planning / View Services"]
+    Host["HostCapabilities（host/node.ts 默认实现：picker / tbls / registry）"]
+    Facade["kernel/codial.ts（Codial 薄门面）"]
+  end
+
+  subgraph EngineAndModel["纯引擎与模型层 core/src/engine/ & model/（零 Node 依赖）"]
+    Engine["engine/{classify,graph,planning,views}/\n分类轨迹与队列、关系图、plan.json 规划、projectTree"]
+    KernelLegacy["kernel/{scan,taxonomy,store,views}/\n多语言扫描器、规则包、持久化 Store"]
+    Model["model/\n统一中间模型 IR（零外部依赖）"]
   end
 
   Web -->|同源或 Vite 代理 /api/*| HTTP_Client
@@ -42,13 +45,10 @@ flowchart TB
   Agent -->|stdio JSON-RPC| MCP
   Term -->|CLI 命令| CLI
 
-  HTTP_Server --> Facade
-  MCP --> Facade
-  CLI --> Facade
-  Agent -.->|进程内库 createCodial| Facade
-
-  Facade --> Scan & Tax & Conn & Store & Views
-  Scan & Tax & Conn & Store & Views --> IR
+  HTTP_Server & MCP & CLI --> Facade
+  Facade --> Services & Host
+  Services --> Engine & KernelLegacy
+  Engine & KernelLegacy --> Model
 ```
 
 关键架构约束：
@@ -83,42 +83,31 @@ codial/
 │   ├── build.mjs                 # esbuild 多入口打包 + tsc 类型声明 + CJS/ESM moduleDir 替换
 │   ├── src/
 │   │   ├── index.ts              # 进程内库导出入口
-│   │   ├── kernel/               # 核心实现（与暴露方式无关）
-│   │   │   ├── codial.ts         # Codial 门面类与 createCodial()
-│   │   │   ├── ir/               # index.ts（IR 模型）、link.ts（关系/分类/领域）、methodId.ts
-│   │   │   ├── scan/             # adapter.ts、index.ts（扫描编排）、links.ts、symbolTable.ts、
-│   │   │   │                     # frontend.ts、split.ts、mybatis.ts、vue.ts、react.ts、
-│   │   │   │                     # java.ts + java/*（9 个子模块）、python.ts + python/*（4 个子模块）
-│   │   │   ├── taxonomy/         # roles.ts、structure.ts、inheritance.ts、topologyShape.ts、
-│   │   │   │                     # methodRoles.ts、touches.ts、methodTouches.ts、methodEdges.ts、
-│   │   │   │                     # entries.ts、chains.ts、helper.ts、implMerge.ts、implFold.ts、
-│   │   │   │                     # providers.ts、resources.ts、unclassified.ts、architecture.ts、
-│   │   │   │                     # domains.ts、index.ts、profiles/（registry.ts、types.ts、
-│   │   │   │                     # builtin/{generic-io,spring,mybatis-plus,fastapi,vue-react}.ts）
-│   │   │   ├── views/            # relations.ts + relations/*（9 个子模块）、unitDetail.ts、
-│   │   │   │                     # context.ts、graph.ts、check.ts、render.ts
-│   │   │   ├── domain/           # view.ts（领域前后端+数据库三合一视图）
-│   │   │   ├── connection/       # profile.ts、resolver.ts、store.ts、tbls.ts
-│   │   │   ├── store/            # paths.ts、config.ts、factsStore.ts、linkStore.ts、
-│   │   │   │                     # domainStore.ts、requirementStore.ts、workspaceRegistry.ts
-│   │   │   └── util/             # frontmatter.ts、glob.ts、hash.ts、picker.ts
-│   │   └── expose/               # 对外暴露层（HTTP / MCP / CLI）
+│   │   ├── model/                # ① Layer 1：统一 IR 模型（零外部/Node 依赖）
+│   │   ├── engine/               # ② Layer 2：纯计算引擎（零 Node 依赖，由 architecture-layers.test.ts 守护）
+│   │   │   ├── classify/         # 静态分类管道 + 判定轨迹/队列/覆写裁决（decisions.ts）
+│   │   │   ├── graph/            # 链路与全局关系图构建
+│   │   │   ├── planning/         # 粗分类聚类、架构检查、plan.json 迁移与投影（plan.ts）
+│   │   │   └── views/            # 关联视图、UML、工程树视图（projectTree.ts）与派生文档
+│   │   ├── host/                 # ④ Layer 4：宿主能力抽象（types.ts / node.ts）
+│   │   ├── services/             # ⑤ Layer 5：6 个独立领域 Service（workspace/database/scan/classification/planning/view）
+│   │   ├── protocol/             # ⑥ Layer 6：单一操作契约注册表（operations.ts）
+│   │   ├── kernel/               # 内核实现（codial.ts 薄门面 + scan/ + taxonomy/ + store/{facts,link,override,plan,domain,requirement}Store）
+│   │   └── expose/               # ⑦ Layer 7：对外暴露层（HTTP / OperationRouter / MCP / CLI）
 │   ├── scripts/                  # 内核调试与校验脚本
-│   └── test/                     # 46 个 Vitest 单元测试文件
+│   └── test/                     # 52 个 Vitest 单元测试文件（含黄金快照与分层依赖守卫）
 │
-└── plugin/                       # ★ 客户端插件目录（当前实现为 web）
+└── plugin/                       # ★ 客户端插件目录
+    ├── _kit/                     # 共享插件脚手架（codial-kit build/dev，支持 bundled / attached 模式与 tsx watch 热重载）
     └── web/                      # @dustporridge/codial（Web 客户端 + 完整发布包入口）
+        ├── codial.plugin.mjs     # 插件声明（mode: bundled, staticOut: dist/web）
         ├── bin/codial.js         # 全局 CLI 入口（转发内核 CLI，serve 时自动注入 --static）
-        ├── build.mjs             # 三段式构建：core 构建 → Vite 构建 → 组合 dist/{core,http,web}
-        ├── dev.mjs               # 开发编排：tsx 启动纯 API 内核 + core watch + Vite HMR
         ├── vite.config.ts        # Vite 配置（/api 代理至 127.0.0.1:3780，base: './'，含 libavoid.wasm 插件）
         ├── src/
         │   ├── App.tsx           # 顶栏选择器（含日/夜主题切换）+ 6 视图导航 + 状态栏
-        │   ├── api/              # client.ts（封装 CodialClient）& types.ts（re-export contract）
+        │   ├── api/              # client.ts（纯 CodialClient 封装）& types.ts（re-export contract）
         │   ├── state/            # context.ts / provider.tsx / reducer.ts / types.ts
-        │   ├── components/       # CombinedView、projectTree、RelationPanel、canvasDisplay、RelationCanvas、
-        │   │                     # libavoidRouting、edgeRouting、UnitDetailPanel、CanvasView、
-        │   │                     # DomainPanel、LinksPanel、Panels、WorkspacePicker、ResourcePicker、modals/*
+        │   ├── components/       # CombinedView、projectTree（re-export core）、RelationPanel、UnitDetailPanel（含人工分类覆写）等
         │   └── styles/index.css  # 全局样式（[data-theme="light"|"dark"] 变量体系与画布交互样式）
         └── test/                 # 24 个 Vitest 单元测试文件
 ```
@@ -164,7 +153,7 @@ codial/
 | **`TaxonomyIndex`** | 多维度确定性粗分类 | 6 个维度：`cluster`（主维度，工程内链路聚类候选域）、`stack`、`module`、`layer`、`package`、`unclassified` |
 | **`Domain` / `DomainView`** | Agent 与人确认的业务域 | 状态流转 `proposed` → `confirmed` / `rejected`；`DomainView` 聚合前端、后端、数据库表及跨链证据 |
 | **`TableSnapshot`** | 数据库物理表快照（来自 `tbls`） | `db`、`key`、`schema`、`columns`（类型/主键/非空/唯一/注释）、`relations`（外键） |
-| **`Facts`** | `codial/facts.json` 顶层容器 | 当前 `FACTS_VERSION = 3`，包含 `projects`、`modules`、`bindings`、`units`、`implSources`、`entries`、`chains`、`methodEdges`、`tables` |
+| **`Facts`** | `codial/facts.json` 顶层容器 | 当前 `FACTS_VERSION = 4`，包含 `projects`、`modules`（由 `plan.json` 投影的只读视图）、`bindings`、`units`、`implSources`、`entries`、`chains`、`methodEdges`、`tables` |
 
 ### 3.3 工作区（一等抽象）与数据持久化布局
 
@@ -175,9 +164,11 @@ Codial 将**工作区目录**与**代码工程目录**分离（工作区只存�
   - `daemon.json`：本机运行的 HTTP 内核实例注册表（`pid`、`port`、`host`、`root`、`daemon.ts`）。
 - **工作区目录**（`<workspace>/codial/`，见 `store/paths.ts`）：
   - `workspace.json`：工作区名称、关联工程列表 `projects[]`、数据库元数据 `databases[]`（不含密码）、模块路径配置（`config.ts`）。
-  - `facts.json`：v3 事实层快照（`factsStore.ts`）。严格区分**结构字段**（扫描器独占写）和**语义字段**（`SEMANTIC_FIELDS`: `name`/`summary`/`purpose`/`status`/`next`/`owner`/`notes`，重扫时保留）。旧版本 `facts.json` 读取会抛出 `StaleFactsError`（HTTP 返回 `409 STALE_FACTS`），而扫描接口使用 `readTolerant()` 抢救语义字段避免重扫死锁。
+  - `facts.json`：v4 事实层快照（`factsStore.ts`）。`modules` 降级为 `plan.json` 的只读投影。旧版本 `facts.json` 读取会抛出 `StaleFactsError`（HTTP 返回 `409 STALE_FACTS`），而扫描接口使用 `readTolerant()` 抢救语义字段避免重扫死锁。
+  - `overrides.json`：Agent / 人工分类裁决持久化（`overrideStore.ts`），带 `unitFingerprint` 过期检测，全量重扫自动回放且不被静态规则覆盖。
+  - `plan.json`：统一规划真相（`planStore.ts`），合并原 `domains.json` 与语义模块字段；首次读取自动迁移旧版 `domains.json` 与 `facts.modules` 语义。
   - `links.json`：独立存储全量关系边，避免 `facts.json` 过大（`linkStore.ts`）。
-  - `domains.json`：存储已生效的 `domains` 与待确认提案 `proposals`（`domainStore.ts`）。
+  - `domains.json`：旧版领域文件（读取时由 `PlanStore` 自动迁移至 `plan.json`）。
   - `connections/<id>.json`：数据库密码或自定义 DSN 独立存储，权限收紧至 `0o600`（`connection/store.ts`）。
   - `db/<id>.json`：`tbls` 导出的数据库结构快照。
   - `requirements/`：以 Markdown + YAML frontmatter 管理的工程需求与 Agent 追加分析记录（`requirementStore.ts`）。

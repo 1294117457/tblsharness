@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import type React from 'react';
 import { useAppActions, useAppState } from './state/context';
 import type { ViewMode } from './state/types';
@@ -27,9 +28,39 @@ import { ModalHost } from './components/modals/ModalHost';
  *     · 和「工程树」这个真正的内容抢位置
  *   统一成一排下拉框后，顶栏就是「资源选择区」，内容区纯粹是「内容」。
  */
+type ThemeMode = 'light' | 'dark';
+
+function readInitialTheme(): ThemeMode {
+  if (typeof document !== 'undefined') {
+    const preset = document.documentElement.dataset.theme;
+    if (preset === 'dark' || preset === 'light') return preset;
+  }
+  try {
+    const saved = window.localStorage.getItem('codial-theme');
+    if (saved === 'dark' || saved === 'light') return saved;
+  } catch {
+    // 忽略受限存储环境错误
+  }
+  return 'light';
+}
+
 export function App(): React.ReactElement {
   const state = useAppState();
   const actions = useAppActions();
+  const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      window.localStorage.setItem('codial-theme', theme);
+    } catch {
+      // 忽略受限存储环境错误
+    }
+  }, [theme]);
+
+  const toggleTheme = (): void => {
+    setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
+  };
 
   const views: { id: ViewMode; label: string }[] = [
     { id: 'combined', label: '工程' },
@@ -64,6 +95,15 @@ export function App(): React.ReactElement {
           <div className="topbar-right">
             {state.loading && !state.scanning && <span className="loading">加载中…</span>}
             {state.scanning && <span className="loading">扫描中…</span>}
+            <button
+              type="button"
+              className="btn theme-toggle"
+              title={theme === 'light' ? '切换到夜间模式' : '切换到日间模式'}
+              aria-label={theme === 'light' ? '切换到夜间模式' : '切换到日间模式'}
+              onClick={toggleTheme}
+            >
+              {theme === 'light' ? '🌙 夜间' : '☀ 日间'}
+            </button>
             <button
               className="btn primary"
               disabled={state.scanning}

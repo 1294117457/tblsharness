@@ -7,6 +7,12 @@ import {
   type EdgeRoute,
   type Obstacle,
 } from './edgeRouting.js';
+import {
+  edgeKey,
+  routeWithLibavoid,
+  spreadEdgeLabels,
+  type RoutedEdgeResult,
+} from './libavoidRouting.js';
 
 /**
  * ★★★ 关系画布 —— 「可缩放、可平移、可换方向」的关系图。
@@ -233,13 +239,13 @@ interface UmlMarker {
  */
 export const UML_MARKERS: UmlMarker[] = [
   // ★ 空心三角 —— 继承 / 实现
-  { id: 'rc-arrow-hollow', shape: 'triangle', fill: 'none', stroke: '#93a0b8' },
+  { id: 'rc-arrow-hollow', shape: 'triangle', fill: 'none', stroke: 'var(--layer-plain, #64748b)' },
   // ★ 实心菱形 —— 组合
-  { id: 'rc-arrow-composition', shape: 'diamond', fill: '#93a0b8', stroke: '#93a0b8' },
+  { id: 'rc-arrow-composition', shape: 'diamond', fill: 'var(--layer-plain, #64748b)', stroke: 'var(--layer-plain, #64748b)' },
   // ★ 空心菱形 —— 聚合
-  { id: 'rc-arrow-aggregation', shape: 'diamond', fill: 'none', stroke: '#93a0b8' },
+  { id: 'rc-arrow-aggregation', shape: 'diamond', fill: 'none', stroke: 'var(--layer-plain, #64748b)' },
   // ★ 普通箭头 —— 关联 / 依赖
-  { id: 'rc-arrow-solid', shape: 'arrow', fill: '#93a0b8', stroke: '#93a0b8' },
+  { id: 'rc-arrow-solid', shape: 'arrow', fill: 'var(--layer-plain, #64748b)', stroke: 'var(--layer-plain, #64748b)' },
 ];
 
 /**
@@ -259,6 +265,61 @@ export const UML_MARKER_OF: Partial<Record<CanvasEdgeKind, string>> = {
   code: 'rc-arrow-solid',
   http: 'rc-arrow-solid',
 };
+
+/** 边层色与 SVG 箭头颜色变量映射（直接引用 CSS 变量，日/夜切换零重绘同步） */
+const EDGE_TONE_VAR: Record<EdgeSemantics, string> = {
+  entry: 'var(--layer-entry, #2563eb)',
+  function: 'var(--layer-function, #e11d48)',
+  foundation: 'var(--layer-foundation, #d97706)',
+  support: 'var(--layer-support, #7c3aed)',
+  data: 'var(--layer-data, #059669)',
+  table: 'var(--layer-table, #d97706)',
+  ui: 'var(--layer-ui, #ea580c)',
+  request: 'var(--layer-request, #7c3aed)',
+  uml: 'var(--layer-support, #7c3aed)',
+  plain: 'var(--layer-plain, #64748b)',
+};
+
+const TONED_UML_MARKERS: UmlMarker[] = [
+  ...UML_MARKERS,
+  ...(Object.entries(EDGE_TONE_VAR) as Array<[EdgeSemantics, string]>).flatMap(([tone, color]) =>
+    tone === 'plain'
+      ? []
+      : UML_MARKERS.map((m) => ({
+          id: `${m.id}-${tone}`,
+          shape: m.shape,
+          fill: m.fill === 'none' ? 'none' : color,
+          stroke: color,
+        })),
+  ),
+];
+
+export function edgeMarkerId(
+  kind: CanvasEdgeKind,
+  semantics: EdgeSemantics,
+): string | undefined {
+  const base = UML_MARKER_OF[kind];
+  if (!base) return undefined;
+  return semantics === 'plain' ? base : `${base}-${semantics}`;
+}
+
+/**
+ * 根据当前选中节点与选中连线，计算需要整体高亮的节点 id 集合：
+ * - 单击节点：高亮该节点
+ * - 单击连线：同时高亮该连线连接的起点与终点两个节点
+ */
+export function resolveHighlightedNodeIds(
+  selectedNodeId: string | null,
+  selectedEdge: Pick<CanvasEdge, 'from' | 'to'> | null,
+): Set<string> {
+  const ids = new Set<string>();
+  if (selectedNodeId) ids.add(selectedNodeId);
+  if (selectedEdge) {
+    ids.add(selectedEdge.from);
+    ids.add(selectedEdge.to);
+  }
+  return ids;
+}
 
 /**
  * ★ UML 关系的中文名 —— 图例上显示。
@@ -296,6 +357,22 @@ function umlKindsOf(edges: CanvasEdge[]): CanvasEdgeKind[] {
 }
 
 /** 画布上的一条边。 */
+function methodLabelOf(value: string): string {
+  const withoutParams = value.replace(/\([^)]*\)$/, '');
+  const methodPart = withoutParams.split('#').pop() ?? withoutParams;
+  return `${methodPart.split(':').pop() ?? methodPart}()`;
+}
+
+export function edgeDisplayLabel(edge: CanvasEdge): string | undefined {
+  if (edge.labels?.length) {
+    const uniq = [...new Set(edge.labels.map(methodLabelOf))];
+    return uniq.join(' / ');
+  }
+  if (edge.label) return methodLabelOf(edge.label);
+  if (edge.method) return methodLabelOf(edge.method.to);
+  return undefined;
+}
+
 export interface CanvasEdge {
   from: string;
   to: string;
@@ -318,117 +395,62 @@ export interface CanvasEdge {
    *     用户一眼就知道「这个 DTO 是 chat() 带进来的」。
    */
   label?: string;
+  /** 同对节点↔数据体多条挂载合并后的原始方法标签列表 */
+  labels?: string[];
   /** 边的依据（如「链路」） */
   via?: string;
 }
 
 /**
- * ★★★ v32：**边的语义分类** —— 决定线**画成什么颜色**。
- * ══════════════════════════════════════════════════════════════
+ * ★★★ 边的颜色语义 —— 以「主动依赖方 / 发起者」所在层为主体。
  *
- * ★ 为什么要单独一个分类（不能直接用 `kind`）
- * ══════════════════════════════════════════════════════════════
- *
- *   ★ 问题（用户反馈）：
- *     「AuthService 会用到某个支撑层 convert，
- *       这里面的连线是绿色的 ——
- *       按原本设计，链接数据体是绿色，链接支撑层应该是紫色」
- *
- *   ★ 根因：**两套语义撞车了**。
- *     · `kind` 的语义 = **UML 关系类型**（组合 / 聚合 / 依赖…）
- *     · 颜色的语义 = **目标节点的层**（数据体绿 / 支撑层紫）
- *
- *     `composition`（组合）原本是**绿色** ——
- *     而支撑层节点常常就是组合目标（`private final XxxConverter c;`），
- *     于是「连支撑层」画出来就是绿色 ❌
- *     用户按**层色**去读图，自然读错。
- *
- * ★ 解决：把「线色」和「UML 关系」**拆开**。
- *   · 颜色 = 按**目标节点的层**决定（数据体绿 / 支撑层紫 / 其它灰）
- *   · 箭头 + 线型 = 仍由 `kind` 决定（继承空心三角 / 组合实心菱形…）
- *
- *   两者**正交** —— 一条边可以是「紫色 + 实心菱形」，
- *   表达「连的是支撑层，且是组合关系」✅
+ * - 数据体 / 表属于被动载体，当 `from` 是被动层且 `to` 是代码单元时，
+ *   主动依赖方实际是 `to` 端（如 `DTO -> Service` 仍取 `Service` 的层色）。
  */
-export type EdgeSemantics = 'data' | 'support' | 'uml' | 'plain';
+export type EdgeSemantics =
+  | 'entry'
+  | 'function'
+  | 'foundation'
+  | 'support'
+  | 'data'
+  | 'table'
+  | 'ui'
+  | 'request'
+  | 'uml'
+  | 'plain';
+
+const PASSIVE_EDGE_LAYERS = new Set(['data', 'table']);
 
 /**
- * ★★★ v32：**算边的语义分类** —— 线色由**目标节点的层**决定。
- * ══════════════════════════════════════════════════════════════
- *
- * @param kind       边的 UML 关系类型
- * @param targetLayer **目标节点**的层（`data` / `support` / 其它）
- *
- * ★ 为什么看**目标**而不是两端：
- *   「这条线连的是什么」—— 用户关心的是**终点那个框**是什么层。
- *   `AuthService → convert` 的终点是支撑层 → 紫色 ✅
- *   `AuthService → AuthRequest` 的终点是数据体 → 绿色 ✅
- *
- * ★★★ v33 修正：**层色优先，kind 只管线型** ★★★
- *
- *   ★ 旧实现（用户反馈「有的绿色线条指向支撑层」）：
- *     `if (kind === 'data') return 'data'` 排在**最前面** ——
- *     于是**任何** `data` 边都被强制画成绿色，
- *     哪怕它的终点其实是**支撑层** ❌
- *
- *   ★ 根因：
- *     `kind`（UML 关系 / 边的类型）和「目标层的颜色」
- *     是**两个正交的维度**，
- *     但旧实现让 `kind` **抢了优先级** ❌
- *
- *   ★ 现在的规则（干净且可预测）：
- *     ① 终点在数据体 → 绿；终点在支撑层 → 紫（**永远**）
- *     ② 终点不在挂载域 → 才看 kind：
- *        · `data`（数据流）→ 绿、`mount`（挂载）→ 紫
- *        · UML 关系 → 紫灰、其它 → 灰
- *
- *   ★ 这样「连支撑层」永远是紫的，
- *     「连数据体」永远是绿的 —— 不用记任何规则 ✅
+ * 算边的颜色语义 —— 优先看主动依赖方所在层；未传 `sourceLayer` 时兼容按 `targetLayer` 回退。
  */
 export function edgeSemantics(
-  kind: CanvasEdgeKind,
+  _kind: CanvasEdgeKind,
   targetLayer: string | undefined,
+  sourceLayer?: string,
 ): EdgeSemantics {
-  // ★ ① 终点在挂载域 —— **层色说了算**（与 kind 完全正交）
-  //
-  //   ★ 这是修「绿线指向支撑层」的核心：
-  //     颜色只由**终点那个框是什么层**决定，
-  //     不再让 `kind`（数据流 / 挂载）抢优先级 ❌→✅
-  if (targetLayer === 'data') return 'data';
-  if (targetLayer === 'support') return 'support';
+  const activeLayer =
+    sourceLayer !== undefined
+      ? PASSIVE_EDGE_LAYERS.has(sourceLayer) &&
+        targetLayer &&
+        !PASSIVE_EDGE_LAYERS.has(targetLayer)
+        ? targetLayer
+        : sourceLayer
+      : targetLayer;
 
-  // ★ ② 终点**不在**挂载域 —— 才看边的类型
-  //
-  //   ★★★ v33：**数据流边指向「非数据体」时，用中性色** ★★★
-  //
-  //   ★ 问题（用户反馈 · 「有的绿色线条指向支撑层」）：
-  //     数据体的挂载会生成**两种**方向的边：
-  //       · 上游 → 数据体   （终点 = 数据体 → 绿 ✅）
-  //       · 数据体 → 下游   （终点 = **主干节点**！）
-  //     后者的终点**不是数据体** ——
-  //     但旧代码按 `kind === 'data'` 照样画成绿色 ❌
-  //     → 用户看到「绿线指向一个 Service」，语义就乱了
-  //
-  //   ★ 规则（**绿 = 连数据体**，这是唯一承诺）：
-  //     终点是数据体 → 绿
-  //     终点是支撑层 → 紫
-  //     终点是别的   → **中性色**（UML 紫灰 / 普通灰）
-  //     —— 绿线**只**出现在「指向数据体」的地方 ✅
-  //
-  //   ★ 线型（虚线 / 点线）仍由 kind 决定 ——
-  //     它表达的是「这是数据流」，与颜色正交 ✅
-  if (
-    kind === 'extends' ||
-    kind === 'implements' ||
-    kind === 'composition' ||
-    kind === 'aggregation' ||
-    kind === 'association' ||
-    kind === 'code'
-  ) {
-    return 'uml';
+  switch (activeLayer) {
+    case 'entry':
+    case 'function':
+    case 'foundation':
+    case 'support':
+    case 'data':
+    case 'table':
+    case 'ui':
+    case 'request':
+      return activeLayer;
+    default:
+      return 'plain';
   }
-  // ★ `data` / `mount` 边但终点不是挂载域 → 中性色
-  return 'plain';
 }
 
 /** 画布的一条挂载 —— 「数据体 / 工具挂在链路的哪一段」。 */
@@ -2202,42 +2224,116 @@ export function layoutCanvas(
   }
 
   // ══════════════════════════════════════════════════════════
-  // ── 组装边 ──
+  // ── 组装边（同一节点 ↔ 同一数据体 / 支撑节点收敛为单边）──
   // ══════════════════════════════════════════════════════════
+  const unorderedPairKey = (u: string, v: string): string =>
+    u < v ? `${u}<->${v}` : `${v}<->${u}`;
+  const layerOf = (id: string): string | undefined => metaById.get(id)?.layer;
+  const isData = (id: string): boolean => layerOf(id) === 'data';
+  const isSupport = (id: string): boolean => layerOf(id) === 'support';
+
+  const appendEdgeMethodLabel = (
+    target: CanvasEdge,
+    nextLabel: string | undefined,
+    nextMethod?: CanvasEdge['method'],
+  ): void => {
+    const existing = target.labels ?? (target.label ? [target.label] : []);
+    const nextList = [...existing];
+    if (nextLabel && !nextList.includes(nextLabel)) {
+      nextList.push(nextLabel);
+    }
+    if (nextList.length > 0) target.labels = nextList;
+    if (!target.label && nextLabel) target.label = nextLabel;
+    if (!target.method && nextMethod) target.method = nextMethod;
+  };
+
   const outEdges: CanvasEdge[] = [];
   const seen = new Set<string>();
+  const dataPairEdges = new Map<string, CanvasEdge>();
+  const supportPairEdges = new Map<string, CanvasEdge>();
+
   for (const e of edges) {
     if (!positions.has(e.from) || !positions.has(e.to)) continue;
-    // ★★★ v32：**去重键要带上 `kind`** ★★★
-    //   UML 关系边和链路边都是 `A->B`，但语义完全不同 ——
-    //     `A extends B`（继承）vs `A calls B`（调用）
-    //   只按 (from,to) 去重，继承边会被链路边吃掉 ❌
+    const touchesData = isData(e.from) !== isData(e.to);
+    const touchesSupport = isSupport(e.from) !== isSupport(e.to);
+    const pk = unorderedPairKey(e.from, e.to);
+
+    if (touchesData) {
+      const existing = dataPairEdges.get(pk);
+      if (existing) {
+        appendEdgeMethodLabel(existing, e.label ?? e.method?.to, e.method);
+        continue;
+      }
+      const copy: CanvasEdge = {
+        ...e,
+        ...(e.label ? { labels: [e.label] } : {}),
+      };
+      outEdges.push(copy);
+      dataPairEdges.set(pk, copy);
+      continue;
+    }
+
+    if (touchesSupport && supportPairEdges.has(pk) && e.kind === 'code') {
+      appendEdgeMethodLabel(supportPairEdges.get(pk)!, e.label ?? e.method?.to, e.method);
+      continue;
+    }
+
     const key = `${e.from}->${e.to}#${e.kind}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    outEdges.push(e);
+    const copy: CanvasEdge = {
+      ...e,
+      ...(e.label ? { labels: [e.label] } : {}),
+    };
+    outEdges.push(copy);
+    if (touchesSupport && !supportPairEdges.has(pk)) {
+      supportPairEdges.set(pk, copy);
+    }
   }
 
-  // ══════════════════════════════════════════════════════════
-  // ★★★ v10：挂载边 —— 把挂载关系画出来
-  // ══════════════════════════════════════════════════════════
-  //
-  //   ★ 数据体 → 「上游 → 数据体 → 下游」两段（虚线）
-  //   ★ 支撑层 → 「宿主 → 支撑」一段（点线）
-  //
-  //   ★ 这两类边**独立于**主干边 —— 它们表达的是
-  //     「谁挂在哪」，不是「谁调用谁」。
+  const upsertDataMountEdge = (
+    trunkId: string,
+    dataId: string,
+    preferredFrom: string,
+    preferredTo: string,
+    methodLabel: string | undefined,
+    methodObj: CanvasEdge['method'],
+    via: string | undefined,
+  ): void => {
+    const pk = unorderedPairKey(trunkId, dataId);
+    const existing = dataPairEdges.get(pk);
+    if (existing) {
+      appendEdgeMethodLabel(existing, methodLabel, methodObj);
+      // ★ 若此前是普通静态 code 边，原地升级为语义更准确的 data 边并保留原有标签
+      if (existing.kind === 'code') {
+        existing.kind = 'data';
+        existing.from = preferredFrom;
+        existing.to = preferredTo;
+        if (methodObj) existing.method = methodObj;
+        if (methodLabel) existing.label = methodLabel;
+      } else if (existing.kind === 'data' && existing.from === dataId && preferredFrom === trunkId) {
+        // ★ 同一节点既有入参又有返回指向同一数据体时，方向统一规范为主动依赖方 → 数据体
+        existing.from = trunkId;
+        existing.to = dataId;
+        if (methodObj) existing.method = methodObj;
+        if (methodLabel) existing.label = methodLabel;
+      }
+      return;
+    }
+    const edge: CanvasEdge = {
+      from: preferredFrom,
+      to: preferredTo,
+      kind: 'data',
+      via,
+      method: methodObj,
+      label: methodLabel,
+      ...(methodLabel ? { labels: [methodLabel] } : {}),
+    };
+    outEdges.push(edge);
+    dataPairEdges.set(pk, edge);
+  };
+
   for (const m of mounts) {
-    // ★★★ v28：数据体挂载**单边也要画** ★★★
-    //
-    //   ★ 旧实现要求 `m.from && m.to` 同时存在 ——
-    //     但真实数据里大量数据体只有一边：
-    //     `ApiResponse` 只挂在入口的返回值上（只有 `to`），
-    //     `PoolCreateRequest` 只挂在入参上（只有 `from`）。
-    //     少一边 → 整条挂载的线都消失 ❌
-    //
-    // ★ v28：挂载的 id 可能是**类 id**，而节点是**方法 id** ——
-    //   统一解析成画布上真实存在的 id。
     const unitId = mountNodeIdOf(m.unitId);
     const fromId = m.from ? mountNodeIdOf(m.from) : undefined;
     const toId = m.to ? mountNodeIdOf(m.to) : undefined;
@@ -2246,60 +2342,56 @@ export function layoutCanvas(
     if (m.domain === 'data' && (fromId || toId || hostId)) {
       if (!positions.has(unitId)) continue;
 
-      // ── 上游那一段（有 from 才有）──
       if (fromId && positions.has(fromId)) {
-        outEdges.push({
-          from: fromId,
-          to: unitId,
-          kind: 'data',
-          via: m.via,
-          // ★★★ v12：标出「哪个方法把这个数据体带进来的」
-          //   —— `chat(AgentChatRequest)` → `AgentChatRequest`
-          method: m.fromMethod
-            ? { from: m.fromMethod, to: unitId }
-            : undefined,
-          label: m.fromMethod,
-        });
+        upsertDataMountEdge(
+          fromId,
+          unitId,
+          fromId,
+          unitId,
+          m.fromMethod,
+          m.fromMethod ? { from: m.fromMethod, to: unitId } : undefined,
+          m.via,
+        );
       }
 
-      // ── 下游那一段（有 to 才有）──
       if (toId && positions.has(toId)) {
-        outEdges.push({
-          from: unitId,
-          to: toId,
-          kind: 'data',
-          via: m.via,
-          // ★ 同理 —— 下游哪个方法消费了它
-          method: m.toMethod
-            ? { from: unitId, to: m.toMethod }
-            : undefined,
-          label: m.toMethod,
-        });
+        upsertDataMountEdge(
+          toId,
+          unitId,
+          unitId,
+          toId,
+          m.toMethod,
+          m.toMethod ? { from: unitId, to: m.toMethod } : undefined,
+          m.via,
+        );
       }
 
-      // ── 只有 host 的数据体（v28）──
-      //
-      //   「这个方法体里用到了它」—— 没有明确的上下游，
-      //   但有宿主 —— 连一条**宿主 → 数据体**的线。
       if (!fromId && !toId && hostId && positions.has(hostId)) {
-        outEdges.push({
-          from: hostId,
-          to: unitId,
-          kind: 'data',
-          via: m.via,
-          label: m.hostMethod,
-        });
+        upsertDataMountEdge(hostId, unitId, hostId, unitId, m.hostMethod, undefined, m.via);
       }
     } else if (m.domain === 'support' && hostId) {
       if (!positions.has(hostId) || !positions.has(unitId)) continue;
-      outEdges.push({
+      const pk = unorderedPairKey(hostId, unitId);
+      const existing = supportPairEdges.get(pk);
+      if (existing) {
+        appendEdgeMethodLabel(existing, m.hostMethod);
+        if (existing.kind === 'code') {
+          existing.kind = 'mount';
+          existing.from = hostId;
+          existing.to = unitId;
+        }
+        continue;
+      }
+      const edge: CanvasEdge = {
         from: hostId,
         to: unitId,
         kind: 'mount',
         via: m.via,
-        // ★★★ v12：支撑层也要标出「宿主是哪个方法用它的」
         label: m.hostMethod,
-      });
+        ...(m.hostMethod ? { labels: [m.hostMethod] } : {}),
+      };
+      outEdges.push(edge);
+      supportPairEdges.set(pk, edge);
     }
   }
 
@@ -2389,8 +2481,12 @@ export function RelationCanvas({
   /** 拖拽状态 */
   const dragRef = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null);
   const [dragging, setDragging] = useState(false);
-  /** ★ 当前高亮的节点 —— 单击的结果 */
-  const [highlighted, setHighlighted] = useState<string | null>(null);
+  /** ★ 当前单击选中的节点 —— 整卡按自身层色高亮 */
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  /** ★ 当前单击选中的连线 —— 同步高亮两端关联节点 */
+  const [selectedEdgeKey, setSelectedEdgeKey] = useState<string | null>(null);
+  /** ★ 当前鼠标悬浮的连线 */
+  const [hoveredEdgeKey, setHoveredEdgeKey] = useState<string | null>(null);
   /** ★ 画布 DOM 引用 —— 用于挂原生事件监听 */
   const canvasRef = useRef<HTMLDivElement | null>(null);
 
@@ -2446,24 +2542,9 @@ export function RelationCanvas({
   );
 
   // ══════════════════════════════════════════════════════════
-  // ★★★ v32：**正交路由 + 通道分配** ★★★
+  // ★★★ 正交避障路由（libavoid + 端口发散 + 同步降级兜底）★★★
   // ══════════════════════════════════════════════════════════
-  //
-  // ★ 为什么要在布局之后单独算：
-  //   通道分配需要**所有节点的位置**（才知道带与带之间的空隙在哪），
-  //   而布局是按主干推进方向排的 —— 顺序不能反。
-  //
-  // ★ 「带」怎么定：
-  //   主干节点按 `layer` 分带（entry / function / foundation / table），
-  //   带号 = 该层在推进方向上的序号。
-  //   挂载节点（数据体 / 支撑层）不属于任何带 —— 给它一个特殊带号。
-  //
-  // ★ 为什么挂载节点要特殊处理：
-  //   挂载框是**横切**摆开的（主干上方 / 下方），
-  //   边从主干节点之间穿过时**会撞上它们**。
-  //   所以边必须**绕行** —— 见 `routeFor` 里的绕行分支。
-  const routes = useMemo(() => {
-    // ── ① 带号 ──
+  const fallbackRoutes = useMemo(() => {
     const LAYER_BAND: Record<string, number> = {
       entry: 0,
       function: 1,
@@ -2473,41 +2554,24 @@ export function RelationCanvas({
     const bandOf = (id: string): number => {
       const n = data.nodes.find((x) => x.id === id);
       if (!n) return 9;
-      // ★ 挂载层（数据体 / 支撑）—— 特殊带号
       if (n.layer === 'data' || n.layer === 'support') return 8;
       return LAYER_BAND[n.layer] ?? 4;
     };
 
-    // ── ② 通道分配 ──
     const keyed = data.edges.map((e, i) => ({
       from: e.from,
       to: e.to,
-      key: `${i}:${e.from}->${e.to}:${e.kind}`,
+      key: edgeKey(e, i),
     }));
     const slots = allocateChannels(keyed, bandOf);
 
-    // ── ③ 逐条边算路由 ──
-    const map = new Map<string, EdgeRoute>();
+    const map = new Map<string, RoutedEdgeResult>();
     data.edges.forEach((e, i) => {
-      const key = `${i}:${e.from}->${e.to}:${e.kind}`;
+      const key = edgeKey(e, i);
       const a = data.nodes.find((n) => n.id === e.from);
       const b = data.nodes.find((n) => n.id === e.to);
       if (!a || !b) return;
 
-      // ── ★★★ v32：**障碍 = 除端点外的所有节点** ★★★
-      //
-      //   ★ 为什么所有节点都是障碍：
-      //     用户反馈的核心问题是「线和 node 重叠」。
-      //     根因有两类：
-      //       ① **中间的节点** —— 同带内 A→B 时，
-      //          中间横着的节点被直接穿过 ❌
-      //       ② **挂载节点** —— 数据体横切摆在主干上方，
-      //          主干间的横向边从它**中间穿过** ❌
-      //     两类都是「别穿过这个矩形」，**同一套机制**解决。
-      //
-      //   ★ 为什么排除自己的两个端点：
-      //     路径**必然**要从 A 的边缘出发、到 B 的边缘结束 ——
-      //     把端点当障碍，路径就没法开始了。
       const obstacles: Obstacle[] = [];
       for (const n of data.nodes) {
         if (n.id === a.id || n.id === b.id) continue;
@@ -2522,12 +2586,54 @@ export function RelationCanvas({
     return map;
   }, [data, direction]);
 
+  const [libavoidState, setLibavoidState] = useState<{
+    data: typeof data;
+    direction: CanvasDirection;
+    routes: Map<string, RoutedEdgeResult>;
+  } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    routeWithLibavoid(data.nodes, data.edges, direction, { rowTops })
+      .then((nextRoutes) => {
+        if (cancelled) return;
+        setLibavoidState({ data, direction, routes: nextRoutes });
+      })
+      .catch(() => {
+        // ★ WASM 未就绪或运行失败时保持 fallbackRoutes，不打断交互渲染
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [data, direction, rowTops]);
+
+  const routes = useMemo(
+    () =>
+      libavoidState && libavoidState.data === data && libavoidState.direction === direction
+        ? libavoidState.routes
+        : fallbackRoutes,
+    [libavoidState, data, direction, fallbackRoutes],
+  );
+
+  const labelPositions = useMemo(() => {
+    const items: Array<{ key: string; label: string; route: RoutedEdgeResult }> = [];
+    data.edges.forEach((e, i) => {
+      const label = edgeDisplayLabel(e);
+      if (!label) return;
+      const key = edgeKey(e, i);
+      const route = routes.get(key);
+      if (!route) return;
+      items.push({ key, label, route });
+    });
+    return spreadEdgeLabels(items, data.nodes);
+  }, [data, routes]);
+
   /**
    * ★ 取一条边的路由结果 —— 渲染时用。
    */
   const routeFor = useCallback(
     (e: CanvasEdge, i: number, a: CanvasNode, b: CanvasNode): EdgeRoute => {
-      const key = `${i}:${e.from}->${e.to}:${e.kind}`;
+      const key = edgeKey(e, i);
       const r = routes.get(key);
       if (r) return r;
       // ★ 兜底 —— 理论上不该走到这
@@ -2535,6 +2641,45 @@ export function RelationCanvas({
     },
     [routes, direction],
   );
+
+  const selectedEdge = useMemo(() => {
+    if (!selectedEdgeKey) return null;
+    return data.edges.find((e, i) => edgeKey(e, i) === selectedEdgeKey) ?? null;
+  }, [data.edges, selectedEdgeKey]);
+
+  const highlightedNodeIds = useMemo(
+    () => resolveHighlightedNodeIds(selectedNodeId, selectedEdge),
+    [selectedNodeId, selectedEdge],
+  );
+
+  const renderEdges = useMemo(() => {
+    const nodeById = new Map(data.nodes.map((n) => [n.id, n]));
+    const items = data.edges
+      .map((e, i) => {
+        const a = nodeById.get(e.from);
+        const b = nodeById.get(e.to);
+        if (!a || !b) return null;
+        const key = edgeKey(e, i);
+        const route = routeFor(e, i, a, b);
+        const label = edgeDisplayLabel(e);
+        const semantics = edgeSemantics(e.kind, b.layer, a.layer);
+        const marker = edgeMarkerId(e.kind, semantics);
+        const labelPos = label
+          ? labelPositions.get(key) ?? { x: route.mid.x, y: route.mid.y - 6 }
+          : undefined;
+        const isSelected = selectedEdgeKey === key;
+        const isHovered = hoveredEdgeKey === key;
+        const isDimmed = Boolean(selectedEdge && !isSelected && !isHovered);
+        return { e, key, route, label, semantics, marker, labelPos, isSelected, isHovered, isDimmed };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+
+    // ★ 悬浮 / 选中边放在最后绘制，确保压过周边未高亮平行线
+    items.sort(
+      (lhs, rhs) => Number(lhs.isHovered || lhs.isSelected) - Number(rhs.isHovered || rhs.isSelected),
+    );
+    return items;
+  }, [data.nodes, data.edges, routeFor, labelPositions, selectedEdgeKey, hoveredEdgeKey, selectedEdge]);
 
   // ══════════════════════════════════════════════════════════
   // ★★★ v32：**图例里要显示哪些 UML 关系** ★★★
@@ -2697,11 +2842,21 @@ export function RelationCanvas({
     setOffset({ x: d.ox + (e.clientX - d.x), y: d.oy + (e.clientY - d.y) });
   }, []);
 
-  const onPointerUp = useCallback((e: React.PointerEvent) => {
-    dragRef.current = null;
-    setDragging(false);
-    (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
-  }, []);
+  const onPointerUp = useCallback(
+    (e: React.PointerEvent) => {
+      const d = dragRef.current;
+      dragRef.current = null;
+      setDragging(false);
+      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+      // ★ 仅在原地单击空白（位移 < 4px）时清除高亮，拖动画布松手时不误消
+      if (d && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 4) {
+        setSelectedNodeId(null);
+        setSelectedEdgeKey(null);
+        onHighlight?.(null);
+      }
+    },
+    [onHighlight],
+  );
 
   // ── 适配窗口 ──
   const fit = useCallback(() => {
@@ -2735,17 +2890,33 @@ export function RelationCanvas({
     }
   }, []);
 
-  /** 单击 —— 只高亮 */
+  /** 单击节点 —— 高亮该节点 */
   const onNodeClick = useCallback(
     (id: string) => {
       clearClickTimer();
       clickTimer.current = window.setTimeout(() => {
         clickTimer.current = null;
-        setHighlighted((prev) => (prev === id ? null : id));
-        onHighlight?.(id);
+        setSelectedEdgeKey(null);
+        setSelectedNodeId((prev) => {
+          const next = prev === id ? null : id;
+          onHighlight?.(next);
+          return next;
+        });
       }, 220);
     },
     [clearClickTimer, onHighlight],
+  );
+
+  /** 单击连线 —— 高亮该线及其连接的两个节点 */
+  const onEdgeClick = useCallback(
+    (key: string) => {
+      clearSelection();
+      clearClickTimer();
+      setSelectedNodeId(null);
+      setSelectedEdgeKey((prev) => (prev === key ? null : key));
+      onHighlight?.(null);
+    },
+    [clearSelection, clearClickTimer, onHighlight],
   );
 
   /** 双击 —— 让左边的树展开定位 */
@@ -2756,7 +2927,8 @@ export function RelationCanvas({
       e?.preventDefault();
       clearClickTimer();
       // ★ 双击时把高亮也落到这个节点上 —— 用户已经明确「我在看这个」
-      setHighlighted(id);
+      setSelectedEdgeKey(null);
+      setSelectedNodeId(id);
       onHighlight?.(id);
       onRevealInTree?.(id);
     },
@@ -2773,7 +2945,8 @@ export function RelationCanvas({
       e.preventDefault();
       clearSelection();
       clearClickTimer();
-      setHighlighted(nodeId);
+      setSelectedEdgeKey(null);
+      setSelectedNodeId(nodeId);
       onHighlight?.(nodeId);
       // ★ 方法 id 形如 `<unitId>#<methodName>` —— 树里也是这个 id
       onRevealInTree?.(methodId);
@@ -2789,8 +2962,8 @@ export function RelationCanvas({
     (e: React.PointerEvent) => {
       // ★ 拖拽/点击前先清掉可能存在的选区
       clearSelection();
-      // ★ 点节点不触发平移
-      if ((e.target as HTMLElement).closest('.rc-node')) return;
+      // ★ 点节点或连线热区时不触发画布拖拽平移
+      if ((e.target as HTMLElement).closest('.rc-node, .rc-edge-hit')) return;
       dragRef.current = { x: e.clientX, y: e.clientY, ox: offset.x, oy: offset.y };
       setDragging(true);
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -2915,7 +3088,7 @@ export function RelationCanvas({
             否则会继承 `path` 的 `fill: none`，箭头就变成空心了。 */}
       <svg className="rc-marker-defs" width="0" height="0" aria-hidden="true">
         <defs>
-          {UML_MARKERS.map((m) => (
+          {TONED_UML_MARKERS.map((m) => (
             <marker
               key={m.id}
               id={m.id}
@@ -2964,125 +3137,114 @@ export function RelationCanvas({
             }px) scale(${scale})`,
           }}
         >
-          {/* ── 边（先画，压在节点下面）── */}
+          {/* ── 边（先画，压在节点下面；悬浮/选中边排到最后置顶绘制）── */}
           <svg className="rc-edges" width={bounds.w} height={bounds.h}>
-            {data.edges.map((e, i) => {
-              const a = data.nodes.find((n) => n.id === e.from);
-              const b = data.nodes.find((n) => n.id === e.to);
-              if (!a || !b) return null;
-              // ★★★ v32：**正交路由**（带通道分配）★★★
-              const route = routeFor(e, i, a, b);
-              // ★★★ v9：方法级边 —— 在连线中点标出「调了哪个方法」
-              //
-              //   ★ 只标**终点的方法名**（`selectPage()`）——
-              //     起点的方法名已经在起点节点上显示了，重复标会挤。
-              //
-              // ★★★ v12：数据体边用 `label` —— 标的是
-              //   「**哪个方法**把这个数据体带进来的」（`chat()`），
-              //   而不是终点的方法名（终点是数据体，没有方法）。
-              const label = e.label
-                ? `${e.label}()`
-                : e.method
-                  ? `${e.method.to}()`
-                  : undefined;
-              // ★★★ v32：箭头 marker —— 按关系类型选
-              const marker = UML_MARKER_OF[e.kind];
-              // ★★★ v32：**线色** —— 按**目标节点的层**决定 ★★★
-              //
-              //   ★ 这是修「支撑层连线是绿色」那个 bug 的关键 ——
-              //     颜色语义 = 层（数据体绿 / 支撑层紫），
-              //     箭头语义 = UML 关系（继承三角 / 组合菱形…）。
-              //     两者正交，各管各的。
-              const semantics = edgeSemantics(e.kind, b.layer);
-              return (
-                <g key={i}>
-                  <path
-                    d={route.d}
-                    className={`rc-edge rc-edge-${semantics} ${e.kind}`}
-                    markerEnd={marker ? `url(#${marker})` : undefined}
-                  />
-                  {/* ★★★ v32：方法名标签 → 移到**最后一段**上
-                      —— 正交折线的拐角容易盖住中点标签。 */}
-                  {label && (
-                    <text
-                      x={route.mid.x}
-                      y={route.mid.y - 6}
-                      className="rc-edge-label"
-                      textAnchor="middle"
-                    >
-                      {label}
-                    </text>
-                  )}
-                </g>
-              );
-            })}
+            {renderEdges.map(({ e, key, route, label, semantics, marker, labelPos, isSelected, isHovered, isDimmed }) => (
+              <g
+                key={key}
+                className={`rc-edge-group rc-tone-${semantics}${isSelected ? ' is-selected' : ''}${
+                  isHovered ? ' is-hovered' : ''
+                }${isDimmed ? ' is-dimmed' : ''}`}
+              >
+                <path
+                  d={route.d}
+                  className="rc-edge-hit"
+                  onPointerDown={(ev) => {
+                    ev.stopPropagation();
+                    clearSelection();
+                  }}
+                  onMouseEnter={() => setHoveredEdgeKey(key)}
+                  onMouseLeave={() => setHoveredEdgeKey((prev) => (prev === key ? null : prev))}
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    onEdgeClick(key);
+                  }}
+                />
+                <path
+                  d={route.d}
+                  className={`rc-edge rc-edge-${semantics} ${e.kind}`}
+                  markerEnd={marker ? `url(#${marker})` : undefined}
+                />
+                {label && labelPos && (
+                  <text
+                    x={labelPos.x}
+                    y={labelPos.y}
+                    className="rc-edge-label"
+                    textAnchor="middle"
+                  >
+                    {label}
+                  </text>
+                )}
+              </g>
+            ))}
           </svg>
 
           {/* ── 节点 ──
-              ★ 单击只高亮，双击让左树展开定位 —— 都不换中心 */}
+              ★ 单击节点高亮自身，单击连线高亮两端关联节点；双击让左树展开定位 —— 都不换中心 */}
           {data.nodes.map((n) => {
-            const isHi = highlighted === n.id;
-            // ★★★ v8：方法列表 —— 文件框里列方法
-            //
-            //   ★ **按源文件里的位置排序**，高亮方法**留在原位**。
-            //
-            //   ★ 为什么：
-            //     切换同一个 Controller 的不同接口时，
-            //     方法列表是同一批方法，只是「哪个被点亮」变了。
-            //     如果高亮的每次都跳到第一位（老做法），
-            //     用户的眼睛要重新找位置 —— 非常晃。
-            //
-            //   ★ 降级：内核没给 `order` 时（老数据）→ 老做法（高亮排最前）。
-            const all = n.methods ?? [];
-            const hasOrder = all.some((m) => m.order !== undefined);
-            const ordered = hasOrder
-              ? [...all].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
-              : [...all].sort((a, b) => Number(!!b.active) - Number(!!a.active));
+            const isHi = highlightedNodeIds.has(n.id);
+            const isDim = Boolean(selectedEdge && !isHi);
+              // ★★★ v8：方法列表 —— 文件框里列方法
+              //
+              //   ★ **按源文件里的位置排序**，高亮方法**留在原位**。
+              //
+              //   ★ 为什么：
+              //     切换同一个 Controller 的不同接口时，
+              //     方法列表是同一批方法，只是「哪个被点亮」变了。
+              //     如果高亮的每次都跳到第一位（老做法），
+              //     用户的眼睛要重新找位置 —— 非常晃。
+              //
+              //   ★ 降级：内核没给 `order` 时（老数据）→ 老做法（高亮排最前）。
+              const all = n.methods ?? [];
+              const hasOrder = all.some((m) => m.order !== undefined);
+              const ordered = hasOrder
+                ? [...all].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+                : [...all].sort((a, b) => Number(!!b.active) - Number(!!a.active));
 
-            // ★ 折叠 —— 除高亮方法外，最多再列 N 个
-            const activeIdx = ordered.findIndex((m) => m.active);
-            const MAX_ROWS = MAX_SIBLING_METHODS + 1;
-            let shown = ordered;
-            let hidden = 0;
-            if (ordered.length > MAX_ROWS) {
-              // ★ 保留高亮 + 前 N-1 个
-              const head = ordered.slice(0, MAX_ROWS - 1);
-              if (activeIdx >= MAX_ROWS - 1) {
-                head[head.length - 1] = ordered[activeIdx]!;
+              // ★ 折叠 —— 除高亮方法外，最多再列 N 个
+              const activeIdx = ordered.findIndex((m) => m.active);
+              const MAX_ROWS = MAX_SIBLING_METHODS + 1;
+              let shown = ordered;
+              let hidden = 0;
+              if (ordered.length > MAX_ROWS) {
+                // ★ 保留高亮 + 前 N-1 个
+                const head = ordered.slice(0, MAX_ROWS - 1);
+                if (activeIdx >= MAX_ROWS - 1) {
+                  head[head.length - 1] = ordered[activeIdx]!;
+                }
+                shown = head;
+                hidden = ordered.length - shown.length;
               }
-              shown = head;
-              hidden = ordered.length - shown.length;
-            }
 
-            // ★★★ v21：**字段** —— 数据体框里的内容 ★★★
-            //
-            //   ★ 字段按**声明顺序**显示（扫描器保序）——
-            //     字段的顺序本身带信息（主键在前、外键在后）。
-            //
-            //   ★ 折叠口径与 `visibleFieldRowsOf` 一致 ——
-            //     布局算高度、这里算行数，必须是同一个数。
-            const allFields = n.fields ?? [];
-            const shownFields = allFields.slice(0, MAX_FIELDS);
-            const hiddenFields = allFields.length - shownFields.length;
+              // ★★★ v21：**字段** —— 数据体框里的内容 ★★★
+              //
+              //   ★ 字段按**声明顺序**显示（扫描器保序）——
+              //     字段的顺序本身带信息（主键在前、外键在后）。
+              //
+              //   ★ 折叠口径与 `visibleFieldRowsOf` 一致 ——
+              //     布局算高度、这里算行数，必须是同一个数。
+              const allFields = n.fields ?? [];
+              const shownFields = allFields.slice(0, MAX_FIELDS);
+              const hiddenFields = allFields.length - shownFields.length;
 
-            // ★★★ v31：**类内关联** —— 结构化，前端画框内箭头 ★★★
-            //
-            //   ★ 之前是「类框底部几行文字」（`list() → memberCounts()`），
-            //     现在改成**框内箭头** —— 直接从方法行指到方法行。
-            const allSelfRefs = n.selfRefs ?? [];
-            const shownSelfRefs = allSelfRefs.slice(0, MAX_SELFREFS);
-            const hiddenSelfRefs = allSelfRefs.length - shownSelfRefs.length;
+              // ★★★ v31：**类内关联** —— 结构化，前端画框内箭头 ★★★
+              //
+              //   ★ 之前是「类框底部几行文字」（`list() → memberCounts()`），
+              //     现在改成**框内箭头** —— 直接从方法行指到方法行。
+              const allSelfRefs = n.selfRefs ?? [];
+              const shownSelfRefs = allSelfRefs.slice(0, MAX_SELFREFS);
+              const hiddenSelfRefs = allSelfRefs.length - shownSelfRefs.length;
 
-            return (
-              <div
-                key={n.id}
-                data-node-id={n.id}
-                className={`rc-node rc-layer-${n.layer} ${n.kind} ${n.focus ? 'focus' : ''} ${
-                  isHi ? 'highlight' : ''
-                }`}
-                style={{ left: n.x, top: n.y, width: n.w, height: n.h }}
-                onClick={() => onNodeClick(n.id)}
-                onDoubleClick={(e) => onNodeDoubleClick(n.id, e)}
+              return (
+                <div
+                  key={n.id}
+                  data-node-id={n.id}
+                  className={`rc-node rc-layer-${n.layer} ${n.kind} ${n.focus ? 'focus' : ''} ${
+                    isHi ? 'highlight' : ''
+                  }${isDim ? ' is-dimmed' : ''}`}
+                  style={{ left: n.x, top: n.y, width: n.w, height: n.h }}
+                  onClick={() => onNodeClick(n.id)}
+                  onDoubleClick={(e) => onNodeDoubleClick(n.id, e)}
                 title={
                   n.sub
                     ? `${n.label}\n${n.sub}\n（单击高亮，双击在左侧树中定位）`

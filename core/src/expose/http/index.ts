@@ -196,6 +196,7 @@ export async function startServer(options: {
             '.json': 'application/json; charset=utf-8',
             '.svg': 'image/svg+xml',
             '.ico': 'image/x-icon',
+            '.wasm': 'application/wasm',
           };
           res.writeHead(200, { 'Content-Type': mime[ext] ?? 'application/octet-stream' });
           res.end(content);

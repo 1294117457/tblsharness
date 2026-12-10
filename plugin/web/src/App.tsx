@@ -7,10 +7,7 @@ import type { ViewMode } from './state/types';
 import { WorkspacePicker } from './components/WorkspacePicker';
 import { ResourcePicker } from './components/ResourcePicker';
 import { CombinedView } from './components/CombinedView';
-import { CanvasView } from './components/CanvasView';
 import { DomainPanel } from './components/DomainPanel';
-import { LinksPanel } from './components/LinksPanel';
-import { DriftPanel, ModulesPanel } from './components/Panels';
 import { ModalHost } from './components/modals/ModalHost';
 
 /**
@@ -99,12 +96,8 @@ export function App(): React.ReactElement {
   };
 
   const views: { id: ViewMode; label: string }[] = [
-    { id: 'combined', label: '工程' },
-    { id: 'canvas', label: '画布' },
-    { id: 'domains', label: '领域' },
-    { id: 'links', label: '关系' },
-    { id: 'modules', label: '模块' },
-    { id: 'drift', label: '漂移' },
+    { id: 'combined', label: '工程分类' },
+    { id: 'plan', label: '模块规划' },
   ];
 
   return (
@@ -241,11 +234,7 @@ export function App(): React.ReactElement {
 
         <div className="content">
           {state.view === 'combined' && <CombinedView />}
-          {state.view === 'canvas' && <CanvasView />}
-          {state.view === 'domains' && <DomainPanel />}
-          {state.view === 'links' && <LinksPanel />}
-          {state.view === 'modules' && <ModulesPanel />}
-          {state.view === 'drift' && <DriftPanel />}
+          {state.view === 'plan' && <DomainPanel />}
         </div>
 
         {state.status && (

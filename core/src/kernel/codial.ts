@@ -24,6 +24,12 @@ import { resolvePaths } from './store/paths.js';
 import { LinkStore } from './store/linkStore.js';
 import { DomainStore } from './store/domainStore.js';
 import { OverrideStore } from './store/overrideStore.js';
+import {
+  ChainOverrideStore,
+  type ChainOverridesFile,
+  type ChainPatch,
+  type ChainRevertFilter,
+} from './store/chainOverrideStore.js';
 import { PlanStore } from './store/planStore.js';
 import { RequirementStore } from './store/requirementStore.js';
 import { ConnectionStore } from './connection/store.js';
@@ -84,6 +90,7 @@ export class Codial {
     const linkStore = new LinkStore(this.paths);
     const domainStore = new DomainStore(this.paths);
     const overrideStore = new OverrideStore(this.paths);
+    const chainOverrideStore = new ChainOverrideStore(this.paths);
     const planStore = new PlanStore(this.paths);
 
     this.services = createServices({
@@ -95,6 +102,7 @@ export class Codial {
       linkStore,
       domainStore,
       overrideStore,
+      chainOverrideStore,
       planStore,
       host: this.host,
       getWorkspace: async () => {
@@ -289,6 +297,21 @@ export class Codial {
   }
   revertClassificationDecisions(targets: ClassificationTarget[]): Promise<{ remaining: number }> {
     return this.services.classification.revertDecisions(targets);
+  }
+  unitSource(unitId: string, options?: { method?: string; maxLines?: number }) {
+    return this.services.classification.unitSource(unitId, options);
+  }
+  proposeChainPatches(patches: ChainPatch[], batchId?: string): Promise<ChainOverridesFile> {
+    return this.services.classification.proposeChainPatches(patches, batchId);
+  }
+  applyChainPatches(batchId?: string) {
+    return this.services.classification.applyChainPatches(batchId);
+  }
+  revertChainPatches(filter: ChainRevertFilter) {
+    return this.services.classification.revertChainPatches(filter);
+  }
+  overlayDiff() {
+    return this.services.classification.overlayDiff();
   }
 
   // ── 规划、领域与需求 ──

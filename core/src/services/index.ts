@@ -34,7 +34,7 @@ export function createServices(ctx: ServiceContext): CodialServices {
   const workspace = new WorkspaceService(ctx);
   const database = new DatabaseService(ctx, workspace);
   const scan = new ScanService(ctx, workspace, database);
-  const classification = new ClassificationService(ctx);
+  const classification = new ClassificationService(ctx, scan);
   const planning = new PlanningService(ctx);
   const view = new ViewService(ctx, workspace, database);
   return { workspace, database, scan, classification, planning, view };

@@ -656,6 +656,44 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
     },
   );
 
+  server.registerTool(
+    'codial_unit_source',
+    {
+      title: '读取代码单元源码片段',
+      description:
+        '按 unitId（及可选 method）读取工作区源码片段，供 Agent 判断多态实现、MQ/事件、动态路由等链路关系。',
+      inputSchema: {
+        unitId: z.string().describe('代码单元 id'),
+        method: z.string().optional().describe('可选方法名，传入时定位到该方法附近'),
+        maxLines: z.number().int().min(10).max(600).optional().describe('最大返回行数，默认 200'),
+      },
+    },
+    async ({ unitId, method, maxLines }) => {
+      const res = await codial.unitSource(unitId, { method, maxLines });
+      if (!res) {
+        return {
+          isError: true,
+          content: [{ type: 'text' as const, text: `找不到代码单元或源码文件: ${unitId}。` }],
+        };
+      }
+      return { content: [{ type: 'text' as const, text: JSON.stringify(res, null, 2) }] };
+    },
+  );
+
+  server.registerTool(
+    'codial_overlay_diff',
+    {
+      title: '查看 Agent 增强层差异',
+      description:
+        '返回当前工作区中 overrides.json 与 chainOverrides.json 相对于纯静态扫描的差异清单（已生效与待确认草稿）。',
+      inputSchema: {},
+    },
+    async () => {
+      const diff = await codial.overlayDiff();
+      return { content: [{ type: 'text' as const, text: JSON.stringify(diff, null, 2) }] };
+    },
+  );
+
   if (includeWrite) {
     server.registerTool(
       'codial_plan_propose',
@@ -787,6 +825,81 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
       },
       async ({ targets }) => {
         const res = await codial.revertClassificationDecisions(targets);
+        return { content: [{ type: 'text' as const, text: JSON.stringify(res, null, 2) }] };
+      },
+    );
+
+    server.registerTool(
+      'codial_chain_propose',
+      {
+        title: '提交链路与关系增强提案',
+        description:
+          '向 codial/chainOverrides.json 提交链路增强草稿（add_edge 隐式补边 / mute_edge 噪音边屏蔽 / set_chain_role 主干旁挂调整 / bind_counterpart 跨端绑定），不污染 facts.json，需 codial_chain_apply 后生效。',
+        inputSchema: {
+          batchId: z.string().optional().describe('可选批次 id，便于后续按批生效或撤销'),
+          patches: z
+            .array(
+              z.object({
+                id: z.string().describe('补丁唯一 id'),
+                op: z.enum(['add_edge', 'mute_edge', 'set_chain_role', 'bind_counterpart']),
+                from: z.string().optional().describe('add_edge / mute_edge 起点 unitId'),
+                to: z.string().optional().describe('add_edge / mute_edge 终点 unitId'),
+                kind: z.enum(['http', 'table', 'code', 'project']).optional(),
+                via: z.string().optional().describe('边依据（如 mq:order.paid / impl:Alipay）'),
+                note: z.string().optional(),
+                chainId: z.string().optional().describe('set_chain_role 限定链路 id'),
+                unitId: z.string().optional().describe('set_chain_role 目标 unitId'),
+                chainRole: z.enum(['trunk', 'satellite']).optional(),
+                fromChainId: z.string().optional().describe('bind_counterpart 起点 chainId'),
+                toChainId: z.string().optional().describe('bind_counterpart 终点 chainId'),
+                source: z.enum(['agent', 'human']).default('agent'),
+                reason: z.string().optional(),
+                evidence: z.array(z.string()).optional(),
+                confidence: z.number().min(0).max(1).optional(),
+                gitCommit: z.string().optional(),
+                sourceHash: z.string().optional(),
+              }),
+            )
+            .describe('链路与关系补丁列表'),
+        },
+      },
+      async ({ patches, batchId }) => {
+        const res = await codial.proposeChainPatches(patches as never, batchId);
+        return { content: [{ type: 'text' as const, text: JSON.stringify(res, null, 2) }] };
+      },
+    );
+
+    server.registerTool(
+      'codial_chain_apply',
+      {
+        title: '应用链路与关系增强提案',
+        description:
+          '将 codial/chainOverrides.json 中的 proposals 确认生效，并刷新工作区链路投影（支持按 batchId 局部生效）。',
+        inputSchema: {
+          batchId: z.string().optional().describe('可选批次 id；不填则应用全部 proposals'),
+        },
+      },
+      async ({ batchId }) => {
+        const res = await codial.applyChainPatches(batchId);
+        return { content: [{ type: 'text' as const, text: JSON.stringify(res, null, 2) }] };
+      },
+    );
+
+    server.registerTool(
+      'codial_chain_revert',
+      {
+        title: '撤销链路与关系增强补丁',
+        description:
+          '从 codial/chainOverrides.json 中撤销指定补丁（按 patchIds / batchId / unitId），并刷新工作区链路恢复基准。',
+        inputSchema: {
+          patchIds: z.array(z.string()).optional().describe('要撤销的补丁 id 列表'),
+          batchId: z.string().optional().describe('按批次撤销'),
+          unitId: z.string().optional().describe('撤销涉及该 unitId 的全部链路补丁'),
+          includeProposals: z.boolean().optional().describe('是否同时清理未应用的 proposals'),
+        },
+      },
+      async (filter) => {
+        const res = await codial.revertChainPatches(filter);
         return { content: [{ type: 'text' as const, text: JSON.stringify(res, null, 2) }] };
       },
     );

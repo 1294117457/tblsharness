@@ -1,6 +1,6 @@
 {
   "name": "@dustporridge/codial",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "Codial —— 让开发者和 AI Agent 共用同一份工程事实：扫描工程、生成事实、查看关联图",
   "license": "MIT",

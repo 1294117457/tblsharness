@@ -1,6 +1,7 @@
 import type { CodeUnit, Facts, Link, ModuleBinding, ModuleFact } from '../model/index.js';
 import { scanWorkspace } from '../kernel/scan/index.js';
 import { buildLinks } from '../engine/graph/index.js';
+import { applyLinkPatches } from '../kernel/taxonomy/chainOverlay.js';
 import { projectPlanToModules } from '../engine/planning/index.js';
 import { listProfiles, type ProfileMeta } from '../kernel/taxonomy/profiles/index.js';
 import type { ScanOptions, SearchHit, ServiceContext, StatusSummary } from './types.js';
@@ -45,7 +46,13 @@ export class ScanService {
     const config = await this.ctx.getWorkspace();
     const previous = (await this.ctx.factsStore.readTolerant()) ?? undefined;
     const overrides = await this.ctx.overrideStore.read();
-    const facts = await scanWorkspace(this.ctx.root, config, { ...options, previous, overrides });
+    const chainPatches = await this.ctx.chainOverrideStore.read();
+    const facts = await scanWorkspace(this.ctx.root, config, {
+      ...options,
+      previous,
+      overrides,
+      chainPatches,
+    });
     facts.tables = await this.databases.collectTables(config);
 
     const plan = await this.ctx.planStore.readOrMigrate(this.ctx.domainStore, this.ctx.factsStore);
@@ -58,9 +65,12 @@ export class ScanService {
 
     await this.ctx.factsStore.write(facts);
 
-    const links = buildLinks(facts.units ?? [], {
+    const rawLinks = buildLinks(facts.units ?? [], {
       dbIds: (config.databases ?? []).map((d) => d.id),
     });
+    const links = chainPatches.length
+      ? applyLinkPatches(rawLinks, facts.units ?? [], chainPatches)
+      : rawLinks;
     await this.ctx.linkStore.write(links);
     return facts;
   }

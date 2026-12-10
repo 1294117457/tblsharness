@@ -26,6 +26,8 @@ import { SymbolTableImpl } from './symbolTable.js';
 import { buildLinks } from './links.js';
 import { buildEntries } from '../taxonomy/entries.js';
 import { buildChains } from '../taxonomy/chains.js';
+import { applyChainPatches, applyLinkPatches } from '../taxonomy/chainOverlay.js';
+import type { ChainPatch } from '../store/chainOverrideStore.js';
 import { buildMethodEdges } from '../taxonomy/methodEdges.js';
 import { applyInheritanceRoles } from '../taxonomy/inheritance.js';
 import { applyRoleRefinement } from '../taxonomy/roles.js';
@@ -75,6 +77,8 @@ export interface WorkspaceScanOptions {
   previous?: Facts;
   /** 人工 / Agent 分类覆写裁决 */
   overrides?: ClassificationDecision[];
+  /** 人工 / Agent 链路与关系增强补丁 */
+  chainPatches?: ChainPatch[];
   /** 框架增强规则包开关（覆盖 workspace.json 的 profiles） */
   profiles?: ProfileSelection;
 }
@@ -567,20 +571,27 @@ export async function scanWorkspace(
     }
   }
 
+  const effectiveLinks = options.chainPatches?.length
+    ? applyLinkPatches(links, allUnits, options.chainPatches)
+    : links;
+
   const globalMethodEdges = buildMethodEdges({
     units: allUnits,
-    links,
+    links: effectiveLinks,
     ifaceByImpl: mergeResult.ifaceByImpl,
   }).edges;
 
-  const chains: Chain[] = buildChains({
-    links,
+  const builtChains: Chain[] = buildChains({
+    links: effectiveLinks,
     entries,
     units: allUnits,
     methodEdges: globalMethodEdges,
     ifaceByImpl: mergeResult.ifaceByImpl,
     ctx: profileCtx,
   });
+  const chains: Chain[] = options.chainPatches?.length
+    ? applyChainPatches(builtChains, allUnits, options.chainPatches)
+    : builtChains;
 
   // ══════════════════════════════════════════════════════════
   // ★★★ v9：接口 / 实现 的**物理折叠** —— 功能层不再翻倍
@@ -599,7 +610,7 @@ export async function scanWorkspace(
   //
   //   ★ 为什么放在 chains 之后：
   //     链路构建要看到**真实的实现单元**（方法体在实现里）。
-  const fold = foldImplsIntoInterfaces(allUnits, links, chains, mergeResult.ifaceByImpl);
+  const fold = foldImplsIntoInterfaces(allUnits, effectiveLinks, chains, mergeResult.ifaceByImpl);
   redirectEntryOwners(entries, fold.ifaceByImpl);
   const visibleUnits = fold.units;
 

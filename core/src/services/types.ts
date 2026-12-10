@@ -3,6 +3,7 @@ import type { FactsStore } from '../kernel/store/factsStore.js';
 import type { LinkStore } from '../kernel/store/linkStore.js';
 import type { DomainStore } from '../kernel/store/domainStore.js';
 import type { OverrideStore } from '../kernel/store/overrideStore.js';
+import type { ChainOverrideStore } from '../kernel/store/chainOverrideStore.js';
 import type { PlanStore } from '../kernel/store/planStore.js';
 import type { RequirementStore } from '../kernel/store/requirementStore.js';
 import type { ConnectionStore } from '../kernel/connection/store.js';
@@ -84,6 +85,7 @@ export interface ServiceContext {
   readonly linkStore: LinkStore;
   readonly domainStore: DomainStore;
   readonly overrideStore: OverrideStore;
+  readonly chainOverrideStore: ChainOverrideStore;
   readonly planStore: PlanStore;
   readonly requirementStore: RequirementStore;
   readonly connectionStore: ConnectionStore;

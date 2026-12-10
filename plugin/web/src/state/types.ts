@@ -20,13 +20,7 @@ import type {
 } from '../api/types';
 
 /** 右侧视图模式。 */
-export type ViewMode =
-  | 'combined'
-  | 'canvas'
-  | 'domains'
-  | 'modules'
-  | 'links'
-  | 'drift';
+export type ViewMode = 'combined' | 'plan';
 
 /** 模态框类型。 */
 export type ModalState =

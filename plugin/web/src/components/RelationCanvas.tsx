@@ -597,12 +597,12 @@ const MOUNT_H = 34;
  *     但换来了「数量多时不再是一根柱」，
  *     这是用户明确要的 ✅
  */
-const BAND_GAP = 180;
+const BAND_GAP = 220;
 
 /**
  * ★★★ v28：主干节点之间的间距（带内节点竖排 / 横排的间隔）。
  */
-const NODE_GAP = 12;
+const NODE_GAP = 28;
 
 /**
  * ★★★ v28：**挂载行**的偏移 —— 主干带上方 / 下方留出的空间。
@@ -624,10 +624,10 @@ const NODE_GAP = 12;
  *   支撑层是**挂在这段上的工具**（横切在这段旁边）——
  *   它们本来就不该占一条「主干带」。
  */
-const MOUNT_ROW_OFFSET = 58;
+const MOUNT_ROW_OFFSET = 84;
 
 /** 挂载行内部的行距（同一条挂载行上多个框的间隔）。 */
-const MOUNT_ROW_GAP = 8;
+const MOUNT_ROW_GAP = 22;
 
 /**
  * ★★★★ v35：**挂载网格的列间距** —— 横向排开的相邻挂载框之间的间隔。
@@ -639,7 +639,7 @@ const MOUNT_ROW_GAP = 8;
  * ★ v35 用「跨带网格」把数据体**横向铺开**，
  *   列间距太紧会让人分不清哪个框属于哪一段 → 给足留白 ✅
  */
-const MOUNT_GRID_GAP = 28;
+const MOUNT_GRID_GAP = 48;
 
 /**
  * ★★★ v29：**六区分段** —— 「左上/左下、中上/中下、右上/右下」。
@@ -677,7 +677,7 @@ const MOUNT_GRID_GAP = 28;
  * ★ `SEGMENT_GAP` 是段与段之间的**最小留白** ——
  *   避免「入口段的数据体」和「功能段的支撑层」贴在一起糊成一团。
  */
-const SEGMENT_GAP = 48;
+const SEGMENT_GAP = 64;
 
 /**
  * ★★★ v29：**节点防重叠的最小间隙**。
@@ -685,7 +685,7 @@ const SEGMENT_GAP = 48;
  * ★ 任何两个节点在**同一行**（横向模式：同一 y 带）上的最小间距。
  * ★ 保证「任何情况下都不会互相遮挡」。
  */
-const MIN_NODE_GAP = 16;
+const MIN_NODE_GAP = 24;
 
 /** 横截面（垂直于主干方向）的起点。 */
 const CROSS_START = 40;
@@ -732,6 +732,7 @@ export function layoutCanvas(
   edges: CanvasEdge[],
   direction: CanvasDirection,
   mounts: CanvasMount[] = [],
+  options?: { minTrunkSpan?: number },
 ): CanvasData {
   const metaById = new Map(nodes.map((n) => [n.id, n]));
 
@@ -958,7 +959,7 @@ export function layoutCanvas(
   //        即使节点很少，也有一段像样的「厚度」，
   //        两侧的口袋才有存在空间
   const TRUNK_MIN_SPAN = 320;
-  const trunkSpan = Math.max(maxSpan, TRUNK_MIN_SPAN);
+  const trunkSpan = Math.max(maxSpan, TRUNK_MIN_SPAN, options?.minTrunkSpan ?? 0);
 
   // ══════════════════════════════════════════════════════════
   // ★ 主干带起点（沿推进方向）
@@ -2531,17 +2532,42 @@ export function RelationCanvas({
     sel.empty?.();
   }, []);
 
-  // ── 布局 ──
-  const data = useMemo(
-    () =>
-      layoutCanvas(
-        nodes.map((n) => ({ ...n, focus: n.id === focusId })),
-        edges,
-        direction,
-        mounts,
-      ),
-    [nodes, edges, direction, focusId, mounts],
-  );
+  // ── 布局（同中心同方向下锁定主干跨度基准，避免切换显示范围导致三层主干上下漂移）──
+  const trunkSpanRef = useRef<{ focusId?: string; direction: CanvasDirection; span: number }>({
+    focusId,
+    direction,
+    span: 0,
+  });
+  const data = useMemo(() => {
+    if (trunkSpanRef.current.focusId !== focusId || trunkSpanRef.current.direction !== direction) {
+      trunkSpanRef.current = { focusId, direction, span: 0 };
+    }
+    const laid = layoutCanvas(
+      nodes.map((n) => ({ ...n, focus: n.id === focusId })),
+      edges,
+      direction,
+      mounts,
+      { minTrunkSpan: trunkSpanRef.current.span },
+    );
+    let maxTrunkBottom = 0;
+    let minTrunkTop = Infinity;
+    for (const n of laid.nodes) {
+      if (n.layer === 'entry' || n.layer === 'function' || n.layer === 'foundation') {
+        minTrunkTop = Math.min(minTrunkTop, direction === 'horizontal' ? n.y : n.x);
+        maxTrunkBottom = Math.max(
+          maxTrunkBottom,
+          direction === 'horizontal' ? n.y + n.h : n.x + n.w,
+        );
+      }
+    }
+    if (Number.isFinite(minTrunkTop) && maxTrunkBottom > minTrunkTop) {
+      trunkSpanRef.current.span = Math.max(
+        trunkSpanRef.current.span,
+        maxTrunkBottom - minTrunkTop,
+      );
+    }
+    return laid;
+  }, [nodes, edges, direction, focusId, mounts]);
 
   // ══════════════════════════════════════════════════════════
   // ★★★ 正交避障路由（libavoid + 端口发散 + 同步降级兜底）★★★
@@ -2594,7 +2620,16 @@ export function RelationCanvas({
     routes: Map<string, RoutedEdgeResult>;
   } | null>(null);
 
+  const LIBAVOID_MAX_NODES = 45;
+  const LIBAVOID_MAX_EDGES = 90;
+  const skipHeavyRouting =
+    data.nodes.length > LIBAVOID_MAX_NODES || data.edges.length > LIBAVOID_MAX_EDGES;
+
   useEffect(() => {
+    if (skipHeavyRouting) {
+      setLibavoidState(null);
+      return;
+    }
     let cancelled = false;
     routeWithLibavoid(data.nodes, data.edges, direction, { rowTops })
       .then((nextRoutes) => {
@@ -2607,7 +2642,7 @@ export function RelationCanvas({
     return () => {
       cancelled = true;
     };
-  }, [data, direction, rowTops]);
+  }, [data, direction, rowTops, skipHeavyRouting]);
 
   const routes = useMemo(
     () =>
@@ -2712,6 +2747,7 @@ export function RelationCanvas({
   );
 
   useEffect(() => {
+    if (skipHeavyRouting) return;
     // ★★★ v31：**不要先清空** ★★★
     //
     //   ★ 为什么要先量再替换（而不是先清空再量）：
@@ -2860,6 +2896,17 @@ export function RelationCanvas({
     [onHighlight],
   );
 
+  const anchoredFocusRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!data.nodes.length) return;
+    if (anchoredFocusRef.current === focusId) return;
+    anchoredFocusRef.current = focusId;
+    setOffset({
+      x: -bounds.minX * scale,
+      y: -bounds.minY * scale,
+    });
+  }, [focusId, data.nodes.length, bounds.minX, bounds.minY, scale]);
+
   // ── 适配窗口 ──
   const fit = useCallback(() => {
     const el = canvasRef.current;
@@ -2868,10 +2915,11 @@ export function RelationCanvas({
     const sx = (rect.width - 40) / bounds.w;
     const sy = (rect.height - 40) / bounds.h;
     const s = Math.min(sx, sy);
-    setScale(Math.min(2.5, Math.max(0.25, s)));
+    const nextScale = Math.min(2.5, Math.max(0.25, s));
+    setScale(nextScale);
     setOffset({
-      x: (rect.width - bounds.w * s) / 2,
-      y: (rect.height - bounds.h * s) / 2,
+      x: (rect.width - bounds.w * nextScale) / 2 - bounds.minX * nextScale,
+      y: (rect.height - bounds.h * nextScale) / 2 - bounds.minY * nextScale,
     });
   }, [bounds]);
 
@@ -3131,12 +3179,8 @@ export function RelationCanvas({
         <div
           className="rc-stage"
           style={{
-            // ★ v28：把内容整体平移进来 ——
-            //   数据体挂到主干上方时 y 可能是负的，
-            //   不平移的话会被画布裁掉。
-            transform: `translate(${offset.x - bounds.minX * scale}px, ${
-              offset.y - bounds.minY * scale
-            }px) scale(${scale})`,
+            // ★ 主干世界坐标锚定：不再减去动态 bounds.minX/minY，切换显示范围时主干不位移
+            transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
           }}
         >
           {/* ── 边（先画，压在节点下面；悬浮/选中边排到最后置顶绘制）── */}

@@ -291,6 +291,20 @@ export interface RelationView {
    *   ★ 画布要用 `mounts` 做「主干 + 挂载」布局。
    */
   mounts?: RelationMount[];
+  /** 高扇入或超大链路触发预算截断时的提示信息 */
+  truncated?: { shownNodes: number; reason: string };
+  /** 命中当前节点的关联业务链路摘要（用于主链路聚焦与影响面展开切换） */
+  relatedChains?: RelatedChainSummary[];
+}
+
+export type RelationScope = 'core' | 'impact';
+
+export interface RelatedChainSummary {
+  id: string;
+  entryId: string;
+  label: string;
+  moduleId?: string;
+  core?: boolean;
 }
 
 /**
@@ -477,6 +491,8 @@ export interface BuildRelationsOptions {
    *   打开后才出现（UI 画成淡色虚线框，标成 `injected`）。
    */
   showInjected?: boolean;
+  /** 关联范围：core = 聚焦核心主链路（默认）；impact = 展开全部跨模块关联链路 */
+  scope?: RelationScope;
 }
 
 /**
@@ -551,6 +567,7 @@ export function buildRelations(
   const { units, links, entries, chains = [], tables = [] } = options;
   // ★ v12：密度是主控 —— 跳数退化为密度的一个内部实现细节
   const density: RelationDensity = options.density ?? 'standard';
+  const scope: RelationScope = options.scope ?? 'core';
   const maxDepth = options.depth ?? DENSITY_DEPTH[density];
   // ★★★ v16.2：显示层级 —— 新的一轴，直接给就用；没给按老密度推导
   const granularity: RelationGranularity = options.granularity ?? 'mixed';
@@ -818,8 +835,45 @@ export function buildRelations(
           flags: shows,
         })
       : undefined;
-    if (methodView) return methodView;
-    // ★ 方法级解析不出来 → 退回类级（下面继续走）
+    if (methodView) {
+      const parsedCenter = parseMethodId(centerId);
+      const centerUid = parsedCenter?.unitId;
+      const centerU = centerUid ? unitById.get(centerUid) : undefined;
+      const hasUnitRelations =
+        centerU?.role.layer === 'foundation' &&
+        Boolean(centerUid) &&
+        ((chainsOfUnit.get(centerUid!)?.length ?? 0) > 0 ||
+          links.some((l) => l.from === centerUid || l.to === centerUid));
+      // 基础层方法若在 methodEdges 中完全孤立（仅中心 1 个节点），但类级 links / chains 存在上游调用，
+      // 则回退到类级 BFS + 链路补全，确保点击基础层方法也能看到「入口 → 功能 → 基础」上游链路；
+      // 当用户显式切换为 scope === 'impact' 时，也进入类级全量关联展开以查看跨模块影响面。
+      if (
+        (methodView.nodes.length > 1 || !hasUnitRelations) &&
+        !(scope === 'impact' && centerU?.role.layer === 'foundation')
+      ) {
+        if (centerU?.role.layer === 'foundation' && centerUid) {
+          const matching = chains.filter((c) => c.layers.some((n) => n.unitId === centerUid));
+          if (matching.length > 1) {
+            const visibleChainSet = new Set(
+              methodView.nodes.flatMap((n) => n.chainIds ?? []),
+            );
+            methodView.relatedChains = matching.map((c) => {
+              const entry = entryById.get(c.entryId);
+              const owner = entry?.ownerUnitId ? unitById.get(entry.ownerUnitId) : undefined;
+              return {
+                id: c.id,
+                entryId: c.entryId,
+                label: entry?.label ?? c.id,
+                moduleId: owner?.moduleId,
+                core: visibleChainSet.has(c.id),
+              };
+            });
+          }
+        }
+        return methodView;
+      }
+    }
+    // ★ 方法级解析不出来（或完全孤立但存在类级关联）→ 退回类级（下面继续走）
     //   （方法名不存在 / 单元不存在 —— 降级成类级中心，不 404）
   }
 
@@ -1020,6 +1074,70 @@ export function buildRelations(
   chainUnitIds.add(center.id);
 
   /** 队列 —— { id, depth } */
+  const MAX_RELATION_NODES = 40;
+  const MAX_RELATION_CHAINS = 8;
+  const isFoundationCenter = center.kind === 'unit' && center.layer === 'foundation';
+  const clickedMethodName = centerId.includes('#') ? parseMethodId(centerId)?.name : undefined;
+
+  // ★ 基础层汇聚点多链路分级：识别核心主链路（core）与跨模块关联链路（relatedChains）
+  const foundationMatchingChains = isFoundationCenter
+    ? chains.filter((c) => c.layers.some((n) => n.unitId === center.id))
+    : [];
+  let relatedChainsSummary: RelatedChainSummary[] | undefined;
+  let allowedCoreChainIds: Set<string> | undefined;
+  let allowedCoreUnitIds: Set<string> | undefined;
+
+  if (isFoundationCenter && foundationMatchingChains.length > 1) {
+    const centerStem = stemOfUnit(centerUnit);
+    const scored = foundationMatchingChains.map((chain) => {
+      const entry = entryById.get(chain.entryId);
+      const entryOwner = entry?.ownerUnitId ? unitById.get(entry.ownerUnitId) : undefined;
+      let score = 0;
+      if (centerUnit?.moduleId && entryOwner?.moduleId === centerUnit.moduleId) {
+        score += 100;
+      }
+      if (centerStem) {
+        const hasMatchingStem =
+          stemOfUnit(entryOwner) === centerStem ||
+          chain.layers.some(
+            (l) => l.unitId !== center.id && stemOfUnit(unitById.get(l.unitId)) === centerStem,
+          );
+        if (hasMatchingStem) score += 50;
+      }
+      if (clickedMethodName) {
+        const methodMatch =
+          entry?.handler === clickedMethodName ||
+          chain.layers.some((l) => l.method?.name === clickedMethodName);
+        if (methodMatch) score += 30;
+      }
+      return { chain, entry, entryOwner, score };
+    });
+    scored.sort((a, b) => b.score - a.score);
+    const topScore = scored[0]?.score ?? 0;
+    const withCore = scored.map((item, idx) => ({
+      ...item,
+      core: topScore > 0 ? item.score >= topScore : idx === 0,
+    }));
+
+    relatedChainsSummary = withCore.map((item) => ({
+      id: item.chain.id,
+      entryId: item.chain.entryId,
+      label: item.entry?.label ?? item.chain.id,
+      moduleId: item.entryOwner?.moduleId,
+      core: item.core,
+    }));
+
+    if (scope === 'core' && withCore.some((x) => !x.core)) {
+      allowedCoreChainIds = new Set(withCore.filter((x) => x.core).map((x) => x.chain.id));
+      allowedCoreUnitIds = new Set<string>([center.id]);
+      for (const item of withCore) {
+        if (!item.core) continue;
+        for (const l of item.chain.layers) allowedCoreUnitIds.add(l.unitId);
+      }
+    }
+  }
+
+  let truncatedReason: string | undefined;
   let frontier: { id: string; depth: number }[] = [{ id: center.id, depth: 0 }];
 
   /** 解析邻居 —— 三种形态统一处理 */
@@ -1100,6 +1218,12 @@ export function buildRelations(
           continue;
         }
 
+        // ★ 基础层中心回退类级 BFS 时，上游节点（!isCenter）只沿纯上游（direction === 'in'）回溯，
+        //   禁止在中途 Service 上顺着出边向下/旁路扩散出无关业务模块。
+        if (isFoundationCenter && !isCenter && direction === 'out') {
+          continue;
+        }
+
         // ── 表边 ──
         //   表边的形态是「代码单元 ↔ table:<key>」，
         //   但有些扫描器写的是「代码单元 ↔ 表名」——
@@ -1113,6 +1237,15 @@ export function buildRelations(
 
         const otherNode = resolve(neighborId);
         if (!otherNode) continue;
+
+        // ★ scope === 'core' 时仅保留核心主链路上的上游节点
+        if (
+          allowedCoreUnitIds &&
+          direction === 'in' &&
+          !allowedCoreUnitIds.has(otherNode.id)
+        ) {
+          continue;
+        }
 
         // ★★★★ v28：**数据体 / 支撑层只作为「主干节点的挂载」进来** ★★★★
         //
@@ -1128,6 +1261,19 @@ export function buildRelations(
         //     若 cur 只是 BFS  wander 到的别的分支 → 不进。
         //     若 cur 是别的数据体/支撑层 → 不进（避免连锁扩散）。
         const otherUnit = unitById.get(otherNode.id);
+        // ★ 测试类不混入生产调用链（除非用户显式点击了该测试类本身）
+        if (otherUnit && otherNode.id !== center.id && isTestUnit(otherUnit)) {
+          continue;
+        }
+        // ★ 基础层中心的上游链路不展开共用 Service 的全部旁路 DTO / 支撑工具
+        if (
+          isFoundationCenter &&
+          !isCenter &&
+          otherUnit &&
+          (otherUnit.role.category === 'data' || isCrossCut(otherUnit.role))
+        ) {
+          continue;
+        }
         if (
           otherUnit &&
           otherNode.id !== center.id &&
@@ -1164,6 +1310,10 @@ export function buildRelations(
         }
 
         if (!nodes.has(otherNode.id)) {
+          if (nodes.size >= MAX_RELATION_NODES) {
+            truncatedReason = `关联节点超过上限（${MAX_RELATION_NODES}），已截断部分分支`;
+            continue;
+          }
           nodes.set(otherNode.id, { ...otherNode, depth: cur.depth + 1 });
           // ★ v28：横切单元**不作为中转站** —— 它是叶子
           const otherIsCrossCut =
@@ -1275,10 +1425,17 @@ export function buildRelations(
   //     **不会**把中间的 Service 带进来（Service 引用 Mapper，
   //     Mapper 不引用 Service —— 方向反了）。
   if (center.kind === 'unit' && (center.layer === 'function' || center.layer === 'foundation')) {
+    let completedChains = 0;
     for (const chain of chains) {
       // ★ 只接「中心在这条链路上」的链路
       const chainUnitIds = new Set(chain.layers.map((n) => n.unitId));
       if (!chainUnitIds.has(center.id)) continue;
+      if (allowedCoreChainIds && !allowedCoreChainIds.has(chain.id)) continue;
+      if (completedChains >= MAX_RELATION_CHAINS || nodes.size >= MAX_RELATION_NODES) {
+        truncatedReason = `关联链路超过预算（最多 ${MAX_RELATION_CHAINS} 条链路 / ${MAX_RELATION_NODES} 个节点），已按预算截断`;
+        break;
+      }
+      completedChains++;
 
       // ── 1) 接入链路上缺失的层单元 ──
       //
@@ -1291,7 +1448,7 @@ export function buildRelations(
       for (const node of chain.layers) {
         if (nodes.has(node.unitId)) continue;
         const unit = unitById.get(node.unitId);
-        if (!unit) continue;
+        if (!unit || (node.unitId !== center.id && isTestUnit(unit))) continue;
         const info = methodInfoOf(node.unitId, [chain.id]);
 
         // ★ v27：承载入口的单元 → 副标题叠上路由串
@@ -1811,7 +1968,8 @@ export function buildRelations(
       // ★ 表中心 —— 走「用到这张表的链路」（上面已处理），这里不重复
       return [];
     }
-    return chainsOfUnit.get(center.id) ?? [];
+    const list = chainsOfUnit.get(center.id) ?? [];
+    return allowedCoreChainIds ? list.filter((cid) => allowedCoreChainIds.has(cid)) : list;
   })();
 
   // ══════════════════════════════════════════════════════════
@@ -1847,9 +2005,19 @@ export function buildRelations(
       // ★ 密度门控 —— 数据体 / 支撑层分别开关
       if (m.domain === 'data' && !shows.data) continue;
       if (m.domain === 'support' && !shows.support) continue;
+      // ★ 基础层中心回退类级时，只补直接挂载在中心自身上的数据体/支撑层，
+      //   避免把同一条链路上游 Controller/Service 其它接口的全部 DTO/支撑工具拉进来。
+      if (
+        isFoundationCenter &&
+        m.host !== center.id &&
+        m.from !== center.id &&
+        m.to !== center.id
+      ) {
+        continue;
+      }
       if (nodes.has(m.unitId)) continue;
       const unit = unitById.get(m.unitId);
-      if (!unit) continue;
+      if (!unit || isTestUnit(unit)) continue;
       nodes.set(m.unitId, {
         id: unit.id,
         kind: 'unit',
@@ -2097,6 +2265,8 @@ export function buildRelations(
     tables: tableNodes.sort(byLabel),
     entries: entryNodes.sort(byLabel),
     mounts: mounts.length ? mounts : undefined,
+    ...(truncatedReason ? { truncated: { shownNodes: nodes.size, reason: truncatedReason } } : {}),
+    ...(relatedChainsSummary?.length ? { relatedChains: relatedChainsSummary } : {}),
   };
 
   // ══════════════════════════════════════════════════════════
@@ -2668,4 +2838,34 @@ export function displayName(unit: CodeUnit): string {
   const parent = parts.length >= 2 ? parts[parts.length - 2] : undefined;
   if (!parent || parent === '__init__' || parent === 'src') return name;
   return `${parent}/${name}`;
+}
+
+/** 识别测试文件单元，避免测试类混入生产链路视图。 */
+function isTestUnit(unit: CodeUnit): boolean {
+  const f = unit.file.replace(/\\/g, '/').toLowerCase();
+  if (
+    f.includes('/src/test/') ||
+    f.includes('/__tests__/') ||
+    /(?:^|\/)tests?\//.test(f)
+  ) {
+    return true;
+  }
+  const base = f.split('/').pop() ?? '';
+  return (
+    /(?:test|tests|spec)\.(?:java|kt|ts|tsx|js|jsx)$/.test(base) ||
+    /^test_.*\.py$|_test\.py$/.test(base)
+  );
+}
+
+/** 提取单元业务主词干（如 PermissionMapper / PermissionService / PermissionController → permission）。 */
+function stemOfUnit(unit: CodeUnit | undefined): string | undefined {
+  if (!unit) return undefined;
+  const simple =
+    unit.stack === 'python'
+      ? (unit.file.split('/').pop() ?? unit.fqn).replace(/\.py$/, '')
+      : (unit.fqn.split('.').pop() ?? unit.fqn);
+  const stripped = simple
+    .replace(/(?:ControllerAdvice|RestController|Controller|ServiceImpl|Service|Repository|Mapper|Client|Impl|Router|Handler|Repo|Api)$/i, '')
+    .toLowerCase();
+  return stripped || undefined;
 }

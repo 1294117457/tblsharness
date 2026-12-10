@@ -871,7 +871,9 @@ async function dispatchApi(
         const flags = parseDetailFlags(params.get('detail'));
         // ★ 旁挂依赖 —— `?injected=1` 才显示「注入了但没调的依赖」
         const showInjected = params.get('injected') === '1';
-        const view = await codial.relations(centerId, density, showInjected, detail, flags);
+        const rawScope = params.get('scope');
+        const scope = rawScope === 'impact' ? 'impact' : rawScope === 'core' ? 'core' : undefined;
+        const view = await codial.relations(centerId, density, showInjected, detail, flags, scope);
         if (!view) return json(404, { error: `找不到节点 ${centerId}` });
         return json(200, view);
       }

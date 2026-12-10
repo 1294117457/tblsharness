@@ -27,6 +27,7 @@ import type {
   RelationDensity,
   RelationDetail,
   DetailFlags,
+  RelationScope,
   RelationView,
   Snapshot,
   Status,
@@ -393,8 +394,10 @@ export class CodialClient {
      * ★ 序列化：`?detail=method|data|support|helper|fields`
      */
     flags?: DetailFlags,
+    scope?: RelationScope,
   ): Promise<RelationView> {
     const injected = showInjected ? '&injected=1' : '';
+    const scopePart = scope ? `&scope=${scope}` : '';
     // ★★★ v29：位掩码优先 —— 它比五档更精确
     const detailPart = flags
       ? `&detail=${flagsToQuery(flags)}`
@@ -402,7 +405,7 @@ export class CodialClient {
         ? `&detail=${detail}`
         : '';
     return this.get(
-      `/api/relations/${encodeURIComponent(centerId)}?density=${density}${detailPart}${injected}`,
+      `/api/relations/${encodeURIComponent(centerId)}?density=${density}${detailPart}${injected}${scopePart}`,
     );
   }
 

@@ -166,7 +166,8 @@ export const api = {
     showInjected = false,
     detail?: RelationDetail,
     flags?: DetailFlags,
-  ) => client.relations(centerId, density, showInjected, detail, flags),
+    scope?: 'core' | 'impact',
+  ) => client.relations(centerId, density, showInjected, detail, flags, scope),
 
   // ── 关系层 ──
   links: (params?: { kind?: string; unitId?: string }) => client.links(params ?? {}),

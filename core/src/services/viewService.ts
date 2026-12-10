@@ -12,6 +12,7 @@ import {
   type ProjectTree,
   type RelationDensity,
   type RelationDetail,
+  type RelationScope,
   type RelationView,
   type UnitDetail,
 } from '../engine/views/index.js';
@@ -76,6 +77,7 @@ export class ViewService {
     showInjected = false,
     detail?: RelationDetail,
     flags?: DetailFlags,
+    scope?: RelationScope,
   ): Promise<RelationView | null> {
     const facts = await this.ctx.factsStore.read();
     const links = await this.ctx.linkStore.read();
@@ -92,6 +94,7 @@ export class ViewService {
       showInjected,
       detail,
       flags,
+      scope,
     });
   }
 

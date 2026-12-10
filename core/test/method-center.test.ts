@@ -369,6 +369,14 @@ describe('★ v16 双向遍历 —— 上游入口也要能看到', () => {
     expect(hasOnChainMethod(v, CTRL, 'list')).toBe(true);
   });
 
+  it('★ 选**没有方法级边的基础层方法** —— 回退类级关联，仍能看到上游功能层与入口层', () => {
+    const v = buildRelations(`${OP_MAPPER}#insert`, opts)!;
+    const ids = v.nodes.map((n) => n.id);
+    expect(ids).toContain(OP_MAPPER);
+    expect(ids).toContain(SVC);
+    expect(ids).toContain(CTRL);
+  });
+
   it('★ 选**私有方法** —— 上游也要能看到', () => {
     // ★ `memberCounts` 不是任何接口的 handler ——
     //   必须靠**全局**方法边 + **双向**遍历才能找到它的上游。

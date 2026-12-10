@@ -41,6 +41,7 @@ import type {
   DetailFlags,
   RelationDensity,
   RelationDetail,
+  RelationScope,
   RelationView,
   UnitDetail,
 } from '../engine/views/index.js';
@@ -358,8 +359,9 @@ export class Codial {
     showInjected = false,
     detail?: RelationDetail,
     flags?: DetailFlags,
+    scope?: RelationScope,
   ): Promise<RelationView | null> {
-    return this.services.view.relations(centerId, density, showInjected, detail, flags);
+    return this.services.view.relations(centerId, density, showInjected, detail, flags, scope);
   }
   project(): Promise<{ path: string; bytes: number }[]> {
     return this.services.view.project();

@@ -95,7 +95,7 @@ codial/
 │   │   ├── kernel/               # 内核实现（codial.ts 薄门面 + scan/ + taxonomy/ + store/{facts,link,override,plan,domain,requirement}Store）
 │   │   └── expose/               # ⑦ Layer 7：对外暴露层（HTTP / OperationRouter / MCP / CLI）
 │   ├── scripts/                  # 内核调试与校验脚本
-│   └── test/                     # 54 个 Vitest 单元测试文件（含黄金快照与分层依赖守卫）
+│   └── test/                     # 55 个 Vitest 单元测试文件（含黄金快照、分层依赖守卫与视图预算测试）
 │
 └── plugin/                       # ★ 客户端插件目录
     ├── _kit/                     # 共享插件脚手架（codial-kit build/dev，支持 bundled / attached 模式与 tsx watch 热重载）

@@ -228,7 +228,12 @@ export function RelationPanel({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [mode, setMode] = useState<PanelMode>('canvas');
+  const [scope, setScope] = useState<'core' | 'impact'>('core');
   const [direction, setDirection] = useState<CanvasDirection>('horizontal');
+
+  useEffect(() => {
+    setScope('core');
+  }, [centerId]);
   /** 五分类画布显示控制（节点 / 字段 / 方法 / 辅助方法），持久化至 localStorage */
   const [display, setDisplay] = useState<CanvasDisplayConfig>(readInitialCanvasDisplay);
   const [displayOpen, setDisplayOpen] = useState(false);
@@ -266,15 +271,22 @@ export function RelationPanel({
     setLoading(true);
     setError(null);
     api
-      .relations(centerId, 'standard', false, undefined, {
-        nodeKind: 'class',
-        data: display.data.nodes,
-        support: display.support.nodes,
-        methodEdges: false,
-        helper: true,
-        fields: true,
-        mergeClasses: true,
-      })
+      .relations(
+        centerId,
+        'standard',
+        false,
+        undefined,
+        {
+          nodeKind: 'class',
+          data: display.data.nodes,
+          support: display.support.nodes,
+          methodEdges: false,
+          helper: true,
+          fields: true,
+          mergeClasses: true,
+        },
+        scope,
+      )
       .then((v) => {
         if (!cancelled) setView(v);
       })
@@ -287,7 +299,7 @@ export function RelationPanel({
     return () => {
       cancelled = true;
     };
-  }, [centerId, display.data.nodes, display.support.nodes]);
+  }, [centerId, display.data.nodes, display.support.nodes, scope]);
 
   // ── 画布数据 ──
   const canvasData = useMemo(() => {
@@ -485,20 +497,28 @@ export function RelationPanel({
         </div>
 
         <div className="rp-actions">
-          {/* ★★★ 展开深度 —— 一个显式的、带标签的分段控件。
-              *
-              *   为什么不用下拉框：跳数是最常调的一个参数，
-              *   下拉框每次都要点开再看一眼，太慢。
-              *   为什么带「跳」字和 tooltip：光看数字不知道是什么。
-              *
-              *   语义：
-              *     1 跳 = 直接邻居（谁直接调用它 / 它直接调用谁）
-              *     2 跳 = 邻居的邻居（完整的上游链路或下游链路）
-              *     3 跳 = 再往外一层（跨模块的大范围影响面）
-              *
-              *   ★★ v4：它**不在这一行**了 —— 挪进了画布的工具栏，
-              *       和缩放 / 方向排在同一行（它们是同一组「视图控制」）。
-              *       这里只留「画布 / 分组」的模式切换。 */}
+          {((view.relatedChains?.some((c) => !c.core)) || scope === 'impact') && (
+            <div className="rp-mode" title="切换只看当前核心主链或展开全部跨模块关联链路">
+              <button
+                type="button"
+                className={`rp-mode-btn ${scope === 'core' ? 'active' : ''}`}
+                onClick={() => setScope('core')}
+              >
+                核心主链
+              </button>
+              <button
+                type="button"
+                className={`rp-mode-btn ${scope === 'impact' ? 'active' : ''}`}
+                onClick={() => setScope('impact')}
+              >
+                全部关联
+                {(() => {
+                  const extra = view.relatedChains?.filter((c) => !c.core).length ?? 0;
+                  return extra > 0 ? ` (+${extra})` : '';
+                })()}
+              </button>
+            </div>
+          )}
           <div className="rp-mode">
             <button
               type="button"

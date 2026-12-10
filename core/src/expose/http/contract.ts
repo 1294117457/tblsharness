@@ -1097,6 +1097,20 @@ export interface RelationView {
    *   ★ 画布要用 `mounts` 做「主干 + 挂载」布局。
    */
   mounts?: RelationMount[];
+  /** 高扇入或超大链路触发预算截断时的提示信息 */
+  truncated?: { shownNodes: number; reason: string };
+  /** 命中当前节点的关联业务链路摘要（用于主链路聚焦与影响面展开切换） */
+  relatedChains?: RelatedChainSummary[];
+}
+
+export type RelationScope = 'core' | 'impact';
+
+export interface RelatedChainSummary {
+  id: string;
+  entryId: string;
+  label: string;
+  moduleId?: string;
+  core?: boolean;
 }
 
 /**

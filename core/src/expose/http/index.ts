@@ -713,11 +713,27 @@ async function dispatchApi(
       return json(200, tree);
     }
 
+    case '/api/profiles': {
+      if (req.method === 'POST') {
+        const body = await readBody(req);
+        const saved = await codial.saveProfiles({
+          genericOnly: typeof body.genericOnly === 'boolean' ? body.genericOnly : undefined,
+          enabled:
+            body.enabled && typeof body.enabled === 'object'
+              ? (body.enabled as Record<string, boolean>)
+              : undefined,
+        });
+        return json(200, saved);
+      }
+      return json(200, await codial.getProfiles());
+    }
+
     case '/api/scan': {
       const body = req.method === 'POST' ? await readBody(req) : {};
       const facts = await codial.scan({
         projects: body.projects as string[] | undefined,
         stacks: body.stacks as string[] | undefined,
+        profiles: body.profiles as { genericOnly?: boolean; enabled?: Record<string, boolean> } | undefined,
       });
       return json(200, facts);
     }

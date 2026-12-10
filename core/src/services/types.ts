@@ -14,6 +14,11 @@ export interface ScanOptions {
   projects?: string[];
   /** 只扫这些技术栈 */
   stacks?: string[];
+  /** 框架增强规则包开关（覆盖 workspace.json 的 profiles） */
+  profiles?: {
+    genericOnly?: boolean;
+    enabled?: Record<string, boolean>;
+  };
 }
 
 export interface ContextOptions {

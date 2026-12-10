@@ -196,18 +196,15 @@ export function methodsOf(
  *   两者用同一份数据 —— 切换不重新请求。
  */
 
-/** 呈现方式。 */
-type PanelMode = 'canvas' | 'groups';
-
 export interface RelationPanelProps {
   /** ★ 中心节点 id —— 单元 id / `entry:<id>` / `table:<key>` */
   centerId: string | null;
   /** 中心节点的显示名（树里点过来的） */
   centerLabel?: string;
-  /** 点击邻居节点 —— **切换画布中心**（只在「分组」列表里用） */
-  onSelectNode: (id: string) => void;
-  /** 打开单元详情 */
-  onOpenUnit: (unitId: string) => void;
+  /** 点击邻居节点 —— 保留 prop 兼容调用方 */
+  onSelectNode?: (id: string) => void;
+  /** 打开单元详情 —— 保留 prop 兼容调用方 */
+  onOpenUnit?: (unitId: string) => void;
   /**
    * ★ 双击画布节点 —— 让左边的树展开定位到这个对象。
    *
@@ -220,14 +217,11 @@ export interface RelationPanelProps {
 export function RelationPanel({
   centerId,
   centerLabel,
-  onSelectNode,
-  onOpenUnit,
   onRevealInTree,
 }: RelationPanelProps): React.ReactElement {
   const [view, setView] = useState<RelationView | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [mode, setMode] = useState<PanelMode>('canvas');
   const [scope, setScope] = useState<'core' | 'impact'>('core');
   const [direction, setDirection] = useState<CanvasDirection>('horizontal');
 
@@ -495,47 +489,6 @@ export function RelationPanel({
           {view.entries.length > 0 && <span>{view.entries.length} 个入口</span>}
           {view.tables.length > 0 && <span>{view.tables.length} 张表</span>}
         </div>
-
-        <div className="rp-actions">
-          {((view.relatedChains?.some((c) => !c.core)) || scope === 'impact') && (
-            <div className="rp-mode" title="切换只看当前核心主链或展开全部跨模块关联链路">
-              <button
-                type="button"
-                className={`rp-mode-btn ${scope === 'core' ? 'active' : ''}`}
-                onClick={() => setScope('core')}
-              >
-                核心主链
-              </button>
-              <button
-                type="button"
-                className={`rp-mode-btn ${scope === 'impact' ? 'active' : ''}`}
-                onClick={() => setScope('impact')}
-              >
-                全部关联
-                {(() => {
-                  const extra = view.relatedChains?.filter((c) => !c.core).length ?? 0;
-                  return extra > 0 ? ` (+${extra})` : '';
-                })()}
-              </button>
-            </div>
-          )}
-          <div className="rp-mode">
-            <button
-              type="button"
-              className={`rp-mode-btn ${mode === 'canvas' ? 'active' : ''}`}
-              onClick={() => setMode('canvas')}
-            >
-              画布
-            </button>
-            <button
-              type="button"
-              className={`rp-mode-btn ${mode === 'groups' ? 'active' : ''}`}
-              onClick={() => setMode('groups')}
-            >
-              分组
-            </button>
-          </div>
-        </div>
       </header>
 
       {/* ══════════════════════════════════════════════════════════
@@ -549,10 +502,9 @@ export function RelationPanel({
           ══════════════════════════════════════════════════════════ */}
 
       {/* ══════════════════════════════════════════════════════════
-          主体
+          主体（仅保留画布视图）
           ══════════════════════════════════════════════════════════ */}
-      {mode === 'canvas' ? (
-        <RelationCanvas
+      <RelationCanvas
           nodes={canvasData.nodes}
           edges={canvasData.edges}
           mounts={canvasData.mounts}
@@ -601,7 +553,31 @@ export function RelationPanel({
                   >
                     <div className="rp-dp-head">
                       <span className="rp-dp-title">显示设置</span>
-                      <span className="rp-dp-note">主干三层默认保留</span>
+                      {(view.relatedChains?.some((c) => !c.core) || scope === 'impact') ? (
+                        <div className="rp-mode" title="切换只看当前核心主链或展开全部跨模块关联链路">
+                          <button
+                            type="button"
+                            className={`rp-mode-btn ${scope === 'core' ? 'active' : ''}`}
+                            onClick={() => setScope('core')}
+                          >
+                            核心主链
+                          </button>
+                          <button
+                            type="button"
+                            className={`rp-mode-btn ${scope === 'impact' ? 'active' : ''}`}
+                            onClick={() => setScope('impact')}
+                          >
+                            全部关联
+                            {(() => {
+                              const extra =
+                                view.relatedChains?.filter((c) => !c.core).length ?? 0;
+                              return extra > 0 ? ` (+${extra})` : '';
+                            })()}
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="rp-dp-note">主干三层默认保留</span>
+                      )}
                     </div>
 
                     <div className="rp-dp-grid">
@@ -733,75 +709,6 @@ export function RelationPanel({
             </div>
           }
         />
-      ) : (
-        <div className="rp-groups">
-          {view.groups.map((g) => (
-            <section key={g.label} className="rp-group">
-              <div className="rp-group-head">
-                <span className={`rp-group-label rp-layer-${g.layer ?? 'data'}`}>{g.label}</span>
-                <span className="rp-group-count">{g.nodes.length}</span>
-              </div>
-              <div className="rp-group-body">
-                {g.nodes.map((n) => (
-                  <div
-                    key={n.id}
-                    className={`rp-item rp-layer-${n.layer ?? 'data'}`}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => {
-                      // ★ 单元节点 → 打开详情；入口 / 表 → 换中心
-                      if (n.kind === 'unit') onOpenUnit(n.id);
-                      else onSelectNode(n.id);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        if (n.kind === 'unit') onOpenUnit(n.id);
-                        else onSelectNode(n.id);
-                      }
-                    }}
-                    title={n.file ?? n.label}
-                  >
-                    <span className="rp-item-label">{n.label}</span>
-                    <span className="rp-item-meta">
-                      {n.kind === 'table' ? `${n.columnCount ?? 0} 列` : n.file?.split('/').pop()}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </section>
-          ))}
-
-          {/* ★ 表单独列出 —— 数据体的落地物 */}
-          {view.tables.length > 0 && (
-            <section className="rp-group">
-              <div className="rp-group-head">
-                <span className="rp-group-label rp-layer-table">表</span>
-                <span className="rp-group-count">{view.tables.length}</span>
-              </div>
-              <div className="rp-group-body">
-                {view.tables.map((t) => (
-                  <div
-                    key={t.id}
-                    className="rp-item rp-layer-table"
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => onSelectNode(t.id)}
-                    title={`${t.tableKey} —— ${t.columnCount ?? 0} 列`}
-                  >
-                    <span className="rp-item-label">{t.label}</span>
-                    <span className="rp-item-meta">{t.columnCount ?? 0} 列</span>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-
-          {view.groups.length === 0 && view.tables.length === 0 && (
-            <div className="ov-none">这个节点没有其它关联</div>
-          )}
-        </div>
-      )}
     </div>
   );
 }

@@ -138,7 +138,7 @@ export const reactAdapter: StackAdapter = {
       }
     }
 
-    const profileCtx = createProfileContext(['react'], [], [unit]);
+    const profileCtx = createProfileContext(['react'], ctx.profiles, [unit]);
     const sRole = classifyUnitStructure(unit, profileCtx);
     if (sRole) unit.role = sRole;
     const rRole = classifyUnitByResourceSignals(unit, profileCtx);

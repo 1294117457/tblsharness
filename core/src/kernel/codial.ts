@@ -36,6 +36,7 @@ import type {
 } from '../engine/classify/index.js';
 import type { PlanFile, PlanModule } from '../engine/planning/index.js';
 import type { ProjectTree } from '../engine/views/index.js';
+import type { ProfileMeta } from './taxonomy/profiles/index.js';
 import type { WorkspaceIndex } from './store/workspaceRegistry.js';
 import type {
   DetailFlags,
@@ -219,6 +220,18 @@ export class Codial {
   }
   databaseSnapshot(id: string): Promise<unknown> {
     return this.services.database.databaseSnapshot(id);
+  }
+  getProfiles(): Promise<{
+    available: ProfileMeta[];
+    active: { genericOnly?: boolean; enabled?: Record<string, boolean> };
+  }> {
+    return this.services.scan.getProfiles();
+  }
+  saveProfiles(profiles: {
+    genericOnly?: boolean;
+    enabled?: Record<string, boolean>;
+  }): Promise<{ genericOnly?: boolean; enabled?: Record<string, boolean> }> {
+    return this.services.scan.saveProfiles(profiles);
   }
   tblsStatus(configured?: string) {
     return this.services.database.tblsStatus(configured);

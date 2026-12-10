@@ -23,6 +23,8 @@ import type {
   PickResult,
   PlanFile,
   PlanModule,
+  ProfileMeta,
+  ProfileSelection,
   ProjectTree,
   RelationDensity,
   RelationDetail,
@@ -282,7 +284,27 @@ export class CodialClient {
   // ══════════════════════════════════════════════════════════
 
   /** ★ 重新扫描 —— 返回整个 facts 文档。 */
-  async scan(options: { projects?: string[]; stacks?: string[] } = {}): Promise<Facts> {
+  async profiles(): Promise<{
+    available: ProfileMeta[];
+    active: { genericOnly?: boolean; enabled?: Record<string, boolean> };
+  }> {
+    return this.get('/api/profiles');
+  }
+
+  async saveProfiles(profiles: {
+    genericOnly?: boolean;
+    enabled?: Record<string, boolean>;
+  }): Promise<{ genericOnly?: boolean; enabled?: Record<string, boolean> }> {
+    return this.post('/api/profiles', profiles);
+  }
+
+  async scan(
+    options: {
+      projects?: string[];
+      stacks?: string[];
+      profiles?: ProfileSelection;
+    } = {},
+  ): Promise<Facts> {
     return this.post('/api/scan', options);
   }
 

@@ -185,7 +185,7 @@ export const pythonAdapter: StackAdapter = {
     }
 
     // 委托 taxonomy/ 进行无命名初判
-    const profileCtx = createProfileContext(['python'], [], [unit]);
+    const profileCtx = createProfileContext(['python'], ctx.profiles, [unit]);
     const sRole = classifyUnitStructure(unit, profileCtx);
     if (sRole) unit.role = sRole;
 

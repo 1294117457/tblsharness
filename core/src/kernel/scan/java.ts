@@ -91,7 +91,7 @@ export const javaAdapter: StackAdapter = {
     // ★ 规则上下文 —— 注解 → 角色的映射全靠它
     //   ★ Java 适配器固定是 `java` 栈 → 激活 java 相关规则包
     //     （spring / mybatis-plus / generic-java）
-    const profileCtx = createProfileContext(['java']);
+    const profileCtx = createProfileContext(['java'], ctx.profiles);
 
     const { annotations, routeBase } = parseClassAnnotations(source, classMatch.index);
     const annotationNames = annotations.map((a) => a.name);

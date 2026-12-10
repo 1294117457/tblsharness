@@ -1587,6 +1587,8 @@ export type {
 
 export type { PlanFile, PlanModule } from '../../engine/planning/index.js';
 
+export type { ProfileMeta, ProfileSelection } from '../../kernel/taxonomy/profiles/index.js';
+
 export {
   CATEGORY_META,
   categoryLabel,

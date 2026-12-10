@@ -33,7 +33,7 @@ import { applyStructuralClassification } from '../taxonomy/structure.js';
 import { applyTopologyShapeRules } from '../taxonomy/topologyShape.js';
 import { classifyMethods, applyMethodClassification } from '../taxonomy/methodRoles.js';
 import { settleUnclassified } from '../taxonomy/unclassified.js';
-import { createProfileContext } from '../taxonomy/profiles/index.js';
+import { createProfileContext, type ProfileSelection } from '../taxonomy/profiles/index.js';
 import { mergeInterfaceImpls } from '../taxonomy/implMerge.js';
 import { foldImplsIntoInterfaces, redirectEntryOwners } from '../taxonomy/implFold.js';
 import { buildProviderIndex, refineByProviders, resolveDependsChains } from '../taxonomy/providers.js';
@@ -75,6 +75,8 @@ export interface WorkspaceScanOptions {
   previous?: Facts;
   /** 人工 / Agent 分类覆写裁决 */
   overrides?: ClassificationDecision[];
+  /** 框架增强规则包开关（覆盖 workspace.json 的 profiles） */
+  profiles?: ProfileSelection;
 }
 
 /** ★ 全部适配器。 */
@@ -197,6 +199,7 @@ export async function scanWorkspace(
             file: item.relFile,
             modulePaths,
             symbolTable,
+            profiles: options.profiles ?? config.profiles,
           };
           try {
             const source = await fs.readFile(item.absPath, 'utf8');
@@ -231,6 +234,7 @@ export async function scanWorkspace(
             file: item.relFile,
             modulePaths,
             symbolTable,
+            profiles: options.profiles ?? config.profiles,
           };
           try {
             const source = await fs.readFile(item.absPath, 'utf8');
@@ -430,7 +434,7 @@ export async function scanWorkspace(
   // ── 规则上下文（基于实际单元注解、导入、技术栈自动激活框架增强规则包）──
   const profileCtx = createProfileContext(
     allUnits.map((u) => u.stack),
-    [],
+    options.profiles ?? config.profiles,
     allUnits,
   );
 

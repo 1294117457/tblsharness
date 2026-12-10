@@ -79,6 +79,23 @@ export interface AnnotationRule {
   roleSource?: 'fact' | 'name' | 'framework-hint';
 }
 
+export interface ProfileSelection {
+  /** 仅启用基础通用规则（关闭全部非 generic 框架增强规则包） */
+  genericOnly?: boolean;
+  /** 按规则包 id 显式开关（true=强制开启，false=关闭） */
+  enabled?: Record<string, boolean>;
+  /** 兼容旧版 extra 列表 */
+  extra?: readonly string[];
+}
+
+export interface ProfileMeta {
+  id: string;
+  label: string;
+  stacks: Stack[];
+  generic: boolean;
+  priority: number;
+}
+
 /**
  * ★ 存储契约 —— 「继承/实现了什么，就自动获得哪些方法」。
  *

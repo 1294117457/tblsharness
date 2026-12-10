@@ -2,6 +2,7 @@ import type { CodeUnit, Facts, Link, ModuleBinding, ModuleFact } from '../model/
 import { scanWorkspace } from '../kernel/scan/index.js';
 import { buildLinks } from '../engine/graph/index.js';
 import { projectPlanToModules } from '../engine/planning/index.js';
+import { listProfiles, type ProfileMeta } from '../kernel/taxonomy/profiles/index.js';
 import type { ScanOptions, SearchHit, ServiceContext, StatusSummary } from './types.js';
 import type { WorkspaceService } from './workspaceService.js';
 import type { DatabaseService } from './databaseService.js';
@@ -12,6 +13,33 @@ export class ScanService {
     private readonly workspaces: WorkspaceService,
     private readonly databases: DatabaseService,
   ) {}
+
+  async getProfiles(): Promise<{
+    available: ProfileMeta[];
+    active: { genericOnly?: boolean; enabled?: Record<string, boolean> };
+  }> {
+    const config = await this.ctx.getWorkspace();
+    return {
+      available: listProfiles(),
+      active: config.profiles ?? {},
+    };
+  }
+
+  async saveProfiles(profiles: {
+    genericOnly?: boolean;
+    enabled?: Record<string, boolean>;
+  }): Promise<{ genericOnly?: boolean; enabled?: Record<string, boolean> }> {
+    const config = await this.ctx.getWorkspace();
+    const next = {
+      ...config,
+      profiles: {
+        ...(profiles.genericOnly !== undefined ? { genericOnly: profiles.genericOnly } : {}),
+        ...(profiles.enabled ? { enabled: profiles.enabled } : {}),
+      },
+    };
+    await this.workspaces.writeWorkspace(next);
+    return next.profiles ?? {};
+  }
 
   async scan(options: ScanOptions = {}): Promise<Facts> {
     const config = await this.ctx.getWorkspace();

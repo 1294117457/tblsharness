@@ -108,6 +108,9 @@ export const api = {
    *   扫描器逻辑改了之后，点这个按钮就能用新规则重扫整个工作区。
    */
   scan: () => client.scan(),
+  profiles: () => client.profiles(),
+  saveProfiles: (profiles: { genericOnly?: boolean; enabled?: Record<string, boolean> }) =>
+    client.saveProfiles(profiles),
 
   // ── 入口 / 链路（分类的核心抓手）──
   /**

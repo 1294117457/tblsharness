@@ -11,6 +11,8 @@ export type {
   NamingRule,
   ProfileContext,
   ProfileDetector,
+  ProfileMeta,
+  ProfileSelection,
   ResourceRule,
   StorageContractRule,
 } from './types.js';
@@ -21,4 +23,5 @@ export {
   createProfileContext,
   DEFAULT_PROFILE_CONTEXT,
   detectProjectProfiles,
+  listProfiles,
 } from './registry.js';

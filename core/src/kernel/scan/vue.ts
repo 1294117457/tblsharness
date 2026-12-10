@@ -168,7 +168,7 @@ export const vueAdapter: StackAdapter = {
       }
     }
 
-    const profileCtx = createProfileContext(['vue'], [], [unit]);
+    const profileCtx = createProfileContext(['vue'], ctx.profiles, [unit]);
     const sRole = classifyUnitStructure(unit, profileCtx);
     if (sRole) unit.role = sRole;
     const rRole = classifyUnitByResourceSignals(unit, profileCtx);

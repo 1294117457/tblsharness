@@ -10,6 +10,8 @@ import type {
   MethodAnnotationRule,
   NamingRule,
   ProfileContext,
+  ProfileMeta,
+  ProfileSelection,
   StorageContractRule,
 } from './types.js';
 
@@ -33,19 +35,43 @@ export const BUILTIN_PROFILES: FrameworkProfile[] = [
 
 const EMPTY_NAMING: NamingRule = {};
 
+/** 列出所有内置规则包元信息（供 CLI/HTTP/UI 展示开关）。 */
+export function listProfiles(): ProfileMeta[] {
+  return BUILTIN_PROFILES.map((p) => ({
+    id: p.id,
+    label: p.label,
+    stacks: [...p.stacks],
+    generic: Boolean(p.generic),
+    priority: p.priority ?? 0,
+  }));
+}
+
+function normalizeSelection(
+  input: readonly string[] | ProfileSelection = [],
+): ProfileSelection {
+  if (Array.isArray(input)) {
+    return { extra: input };
+  }
+  return input as ProfileSelection;
+}
+
 /**
  * ★ 按工作区单元信号与技术栈自动探测适用的框架规则包。
  *
  * - `generic: true` 的规则包始终激活；
+ * - 支持 `ProfileSelection`（`genericOnly` / `enabled[id]`）精准控制框架增强开关；
  * - 若传入 `units` 且非空，通过 `detector`（importPrefixes / annotations / stacks）联合匹配；
  * - 未传 `units` 时按 `stacks` 匹配（兼容单文件/单测入口）。
  */
 export function detectProjectProfiles(
   stacks: readonly Stack[],
   units: readonly CodeUnit[] = [],
-  extra: readonly string[] = [],
+  selectionOrExtra: readonly string[] | ProfileSelection = [],
 ): FrameworkProfile[] {
-  const wanted = new Set(extra);
+  const selection = normalizeSelection(selectionOrExtra);
+  const wanted = new Set(selection.extra ?? []);
+  const enabledMap = selection.enabled ?? {};
+  const genericOnly = Boolean(selection.genericOnly);
 
   // 预先收集工作区级的导入、注解、技术栈信号
   const observedStacks = new Set<Stack>(stacks);
@@ -91,22 +117,27 @@ export function detectProjectProfiles(
     return annHit || impHit || explicitStackHit || observedImports.length === 0;
   };
 
-  const picked = BUILTIN_PROFILES.filter(
-    (p) => wanted.has(p.id) || p.generic === true || matchesDetector(p),
-  );
+  const picked = BUILTIN_PROFILES.filter((p) => {
+    if (p.generic === true) return true;
+    const explicit = enabledMap[p.id];
+    if (explicit === false) return false;
+    if (explicit === true) return true;
+    if (genericOnly) return false;
+    return wanted.has(p.id) || matchesDetector(p);
+  });
 
   return picked.sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
 }
 
 /**
- * ★ 激活规则包 —— 按技术栈（与可选单元信号）挑出适用的规则包。
+ * ★ 激活规则包 —— 按技术栈（与可选单元信号/开关）挑出适用的规则包。
  */
 export function activateProfiles(
   stacks: readonly Stack[],
-  extra: readonly string[] = [],
+  selectionOrExtra: readonly string[] | ProfileSelection = [],
   units: readonly CodeUnit[] = [],
 ): FrameworkProfile[] {
-  return detectProjectProfiles(stacks, units, extra);
+  return detectProjectProfiles(stacks, units, selectionOrExtra);
 }
 
 /**
@@ -114,10 +145,10 @@ export function activateProfiles(
  */
 export function createProfileContext(
   stacks: readonly Stack[],
-  extra: readonly string[] = [],
+  selectionOrExtra: readonly string[] | ProfileSelection = [],
   units: readonly CodeUnit[] = [],
 ): ProfileContext {
-  const profiles = activateProfiles(stacks, extra, units);
+  const profiles = activateProfiles(stacks, selectionOrExtra, units);
 
   // ── 注解规则索引（高优先级先入）──
   const annotationIndex = new Map<string, AnnotationRule>();

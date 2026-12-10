@@ -1,4 +1,5 @@
 import type { CodeUnit, EntryKind, Ref, Stack } from '../ir/index.js';
+import type { ProfileSelection } from '../taxonomy/profiles/index.js';
 
 /**
  * ★ 技术栈适配器 —— 「加一个技术栈 = 写一个 adapter」。
@@ -160,6 +161,8 @@ export interface ScanContext {
    *   没有这个，XML 里的表永远解不出来。
    */
   symbolTable?: SymbolTable;
+  /** 静态分类框架增强规则包开关 */
+  profiles?: ProfileSelection;
 }
 
 /** 符号表 —— 跨文件解析索引。 */

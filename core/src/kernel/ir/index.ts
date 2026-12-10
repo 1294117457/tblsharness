@@ -1891,6 +1891,11 @@ export interface WorkspaceConfig {
   standards?: string[];
   /** 进度僵尸判定天数 */
   staleDays?: number;
+  /** 静态分类框架增强规则包开关（不配置则按工程技术栈与信号自动启用） */
+  profiles?: {
+    genericOnly?: boolean;
+    enabled?: Record<string, boolean>;
+  };
 }
 
 /** 工作区中的一个工程（任意目录，由人决定粒度）。 */

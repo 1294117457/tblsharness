@@ -1,5 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type React from 'react';
+import { api } from './api/client';
+import type { ProfileMeta } from '@dustporridge/codial-core/http/contract';
 import { useAppActions, useAppState } from './state/context';
 import type { ViewMode } from './state/types';
 import { WorkspacePicker } from './components/WorkspacePicker';
@@ -48,6 +50,40 @@ export function App(): React.ReactElement {
   const state = useAppState();
   const actions = useAppActions();
   const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [profileList, setProfileList] = useState<ProfileMeta[]>([]);
+  const [profileState, setProfileState] = useState<{
+    genericOnly: boolean;
+    enabled: Record<string, boolean>;
+  }>({ genericOnly: false, enabled: {} });
+  const profileRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!profileOpen) return;
+    api
+      .profiles()
+      .then((res) => {
+        setProfileList(res.available);
+        setProfileState({
+          genericOnly: Boolean(res.active.genericOnly),
+          enabled: res.active.enabled ?? {},
+        });
+      })
+      .catch(() => {});
+    const onDown = (e: PointerEvent) => {
+      if (profileRef.current && !profileRef.current.contains(e.target as Node)) {
+        setProfileOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onDown);
+    return () => document.removeEventListener('pointerdown', onDown);
+  }, [profileOpen]);
+
+  const applyAndRescanProfiles = async () => {
+    await api.saveProfiles(profileState);
+    setProfileOpen(false);
+    await actions.scan();
+  };
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -104,6 +140,80 @@ export function App(): React.ReactElement {
             >
               {theme === 'light' ? '🌙 夜间' : '☀ 日间'}
             </button>
+            <div className="rp-display-menu" ref={profileRef}>
+              <button
+                type="button"
+                className="btn"
+                title="开关基础通用规则与各框架增强规则（如 Spring / FastAPI）"
+                onClick={() => setProfileOpen((v) => !v)}
+              >
+                规则包 ▾
+              </button>
+              {profileOpen && (
+                <div
+                  className="rp-display-popover"
+                  style={{ right: 0, left: 'auto', minWidth: 260 }}
+                  role="dialog"
+                  aria-label="扫描规则包开关"
+                >
+                  <div className="rp-dp-head">
+                    <span className="rp-dp-title">分类规则包</span>
+                    <span className="rp-dp-note">基础通用始终开启</span>
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 10px' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
+                      <input
+                        type="checkbox"
+                        checked={profileState.genericOnly}
+                        onChange={(e) =>
+                          setProfileState((prev) => ({
+                            ...prev,
+                            genericOnly: e.target.checked,
+                          }))
+                        }
+                      />
+                      <span>仅基础通用（关闭全部框架增强）</span>
+                    </label>
+                    {profileList
+                      .filter((p) => !p.generic)
+                      .map((p) => {
+                        const checked =
+                          profileState.enabled[p.id] ?? !profileState.genericOnly;
+                        return (
+                          <label
+                            key={p.id}
+                            style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) =>
+                                setProfileState((prev) => ({
+                                  ...prev,
+                                  enabled: { ...prev.enabled, [p.id]: e.target.checked },
+                                }))
+                              }
+                            />
+                            <span>
+                              {p.label} ({p.id})
+                            </span>
+                          </label>
+                        );
+                      })}
+                  </div>
+                  <div className="rp-dp-foot" style={{ justifyContent: 'flex-end' }}>
+                    <button
+                      type="button"
+                      className="btn primary"
+                      disabled={state.scanning}
+                      onClick={() => void applyAndRescanProfiles()}
+                    >
+                      应用并重扫
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
             <button
               className="btn primary"
               disabled={state.scanning}

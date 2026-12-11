@@ -23,7 +23,7 @@ flowchart TB
     Registry["protocol/operations.ts & expose/registry.ts\n单一操作契约与 OperationRouter"]
     HTTP_Client["http/client.ts & contract.ts\n浏览器零依赖 SDK 与唯一协议契约"]
     HTTP_Server["http/index.ts & daemon.ts\nHTTP Server（/api/*）+ 实例发现"]
-    MCP["mcp/index.ts\nMCP Server（stdio, 27 个工具）"]
+    MCP["mcp/index.ts\nMCP Server（stdio, 32 个工具）"]
     CLI["cli/index.ts & serve.ts\n命令行入口"]
   end
 
@@ -92,10 +92,10 @@ codial/
 │   │   ├── host/                 # ④ Layer 4：宿主能力抽象（types.ts / node.ts）
 │   │   ├── services/             # ⑤ Layer 5：6 个独立领域 Service（workspace/database/scan/classification/planning/view）
 │   │   ├── protocol/             # ⑥ Layer 6：单一操作契约注册表（operations.ts）
-│   │   ├── kernel/               # 内核实现（codial.ts 薄门面 + scan/ + taxonomy/ + store/{facts,link,override,plan,domain,requirement}Store）
+│   │   ├── kernel/               # 内核实现（codial.ts 薄门面 + scan/ + taxonomy/ + store/{facts,link,override,chainOverride,plan,domain,requirement}Store）
 │   │   └── expose/               # ⑦ Layer 7：对外暴露层（HTTP / OperationRouter / MCP / CLI）
 │   ├── scripts/                  # 内核调试与校验脚本
-│   └── test/                     # 55 个 Vitest 单元测试文件（含黄金快照、分层依赖守卫与视图预算测试）
+│   └── test/                     # 57 个 Vitest 单元测试文件（含黄金快照、分层依赖守卫、链路覆写与视图预算测试）
 │
 └── plugin/                       # ★ 客户端插件目录
     ├── _kit/                     # 共享插件脚手架（codial-kit build/dev，支持 bundled / attached 模式与 tsx watch 热重载）
@@ -104,12 +104,12 @@ codial/
         ├── bin/codial.js         # 全局 CLI 入口（转发内核 CLI，serve 时自动注入 --static）
         ├── vite.config.ts        # Vite 配置（/api 代理至 127.0.0.1:3780，base: './'，含 libavoid.wasm 插件）
         ├── src/
-        │   ├── App.tsx           # 顶栏选择器（含日/夜主题切换）+ 6 视图导航 + 状态栏
+        │   ├── App.tsx           # 顶栏选择器（含日/夜主题切换）+ 2 视图导航（工程分类/模块规划）+ MCP 配置弹窗 + 状态栏
         │   ├── api/              # client.ts（纯 CodialClient 封装）& types.ts（re-export contract）
         │   ├── state/            # context.ts / provider.tsx / reducer.ts / types.ts
-        │   ├── components/       # CombinedView、projectTree（re-export core）、RelationPanel、UnitDetailPanel（含人工分类覆写）等
+        │   ├── components/       # CombinedView、DomainPanel、RelationPanel、UnitDetailPanel、mcpConfig 等
         │   └── styles/index.css  # 全局样式（[data-theme="light"|"dark"] 变量体系与画布交互样式）
-        └── test/                 # 24 个 Vitest 单元测试文件
+        └── test/                 # 25 个 Vitest 单元测试文件
 ```
 
 ---
@@ -166,6 +166,7 @@ Codial 将**工作区目录**与**代码工程目录**分离（工作区只存�
   - `workspace.json`：工作区名称、关联工程列表 `projects[]`、数据库元数据 `databases[]`（不含密码）、模块路径配置（`config.ts`）。
   - `facts.json`：v4 事实层快照（`factsStore.ts`）。`modules` 降级为 `plan.json` 的只读投影。旧版本 `facts.json` 读取会抛出 `StaleFactsError`（HTTP 返回 `409 STALE_FACTS`），而扫描接口使用 `readTolerant()` 抢救语义字段避免重扫死锁。
   - `overrides.json`：Agent / 人工分类裁决持久化（`overrideStore.ts`），带 `unitFingerprint` 过期检测，全量重扫自动回放且不被静态规则覆盖。
+  - `chainOverrides.json`：Agent 链路与关系补丁持久化（`chainOverrideStore.ts`），记录 `proposals` 与 `patches`（`add_edge` / `mute_edge` / `set_chain_role` / `bind_counterpart`），与只读静态 `facts.json` 分离且支持按提案/补丁整批回滚。
   - `plan.json`：统一规划真相（`planStore.ts`），合并原 `domains.json` 与语义模块字段；首次读取自动迁移旧版 `domains.json` 与 `facts.modules` 语义。
   - `links.json`：独立存储全量关系边，避免 `facts.json` 过大（`linkStore.ts`）。
   - `domains.json`：旧版领域文件（读取时由 `PlanStore` 自动迁移至 `plan.json`）。
@@ -264,7 +265,7 @@ flowchart TD
 | :--- | :--- | :--- |
 | **① 进程内库** | `core/src/index.ts` | 导出 `createCodial`、`Codial`、全部 IR 类型及底层算法函数；构建为 `dist/index.js` (ESM) 与 `dist/index.cjs` (CJS)，通过构建期 `moduleDirPlugin` 分别注入 `import.meta.url` 与 `__dirname` 实现无警告双格式兼容。 |
 | **② HTTP Server & Client SDK** | `core/src/expose/http/index.ts`<br>`client.ts`、`contract.ts`、`daemon.ts` | 提供 `/api/*` 完整 REST 接口（健康检查、多工作区管理与排序、工程增删与 `~`/工作区根路径 `.` 支持、规则包查询与配置 `GET/POST /api/profiles`、扫描及 `profiles` 透传、units/entries/chains/links/tables/taxonomy/domains/relations/unitDetail/context/drift/search、数据库连接测试与快照、目录浏览与原生目录/文件选择器）；静态文件托管支持 `.wasm`（`application/wasm`）等 MIME 类型；无活跃工作区时内容接口返回安全空壳，facts 过期返回 `409 STALE_FACTS`。`CodialClient` 纯 `fetch` 零 Node 依赖，提供 `profiles()` / `saveProfiles()` 等方法，支持按请求覆盖 `timeout`（原生选择框放宽至 `190_000` ms）并内置 `firstHealthy` / `discover` 实例探活。 |
-| **③ MCP Server** | `core/src/expose/mcp/index.ts` | 基于 `@modelcontextprotocol/sdk` + `zod` 的 stdio 服务，共注册 **20 个工具**：10 个基础读工具（`codial_context`、`codial_status`、`codial_modules`、`codial_units`、`codial_search`、`codial_facts`、`codial_graph`、`codial_drift`、`codial_tables`、`codial_requirements`）+ `includeWriteTools`（默认开启）下的 10 个扩展工具（`codial_taxonomy`、`codial_group`、`codial_entries`、`codial_chains`、`codial_links`、`codial_domains`、`codial_domain_view`、`codial_propose_domains`、`codial_apply_domains`、`codial_scan`）。 |
+| **③ MCP Server** | `core/src/expose/mcp/index.ts` | 基于 `@modelcontextprotocol/sdk` + `zod` 的 stdio 服务，共注册 **32 个工具**：覆盖上下文与事实读取（`codial_context`、`codial_status`、`codial_modules`、`codial_units`、`codial_unit_source`、`codial_search`、`codial_facts`、`codial_graph`、`codial_drift`、`codial_tables`、`codial_requirements`）、分类队列与单元/链路 Overlay（`codial_taxonomy`、`codial_group`、`codial_entries`、`codial_chains`、`codial_links`、`codial_classify_queue`、`codial_classify_explain`、`codial_classify_units`、`codial_classify_revert`、`codial_overlay_diff`、`codial_chain_propose`、`codial_chain_apply`、`codial_chain_revert`）、领域与模块规划（`codial_domains`、`codial_domain_view`、`codial_propose_domains`、`codial_apply_domains`、`codial_plan_get`、`codial_plan_propose`、`codial_plan_apply`）及重扫（`codial_scan`）。 |
 | **④ CLI** | `core/src/expose/cli/index.ts`<br>`serve.ts` | 提供 `codial` 命令：工作区管理（`workspace list/add/create/remove/use`）、工程管理（`init`/`add-project`/`remove-project`）、分析（`scan`/`graph`/`context`/`project`/`check`/`status`/`search`）与服务启动（`serve`/`dev`/`mcp`），支持 `--port`、`--static`、`--no-static`、`--allow-root`。 |
 
 ---
@@ -279,9 +280,9 @@ flowchart TD
 
 ### 6.2 界面视图与核心可视化实现
 
-顶栏（`App.tsx`）集成工作区选择器（`WorkspacePicker`，支持新建、切换、移除及 HTML5 拖拽重排）、工程/数据库资源下拉管理（`ResourcePicker` + `ConnectionModal`）、日/夜主题切换（`data-theme` 持久化至 `localStorage('codial-theme')`，默认日间模式）、可关闭错误条（`.error-bar`）、规则包开关弹层（`规则包 ▾`，支持一键切换「仅基础通用」或单独开关 `spring` / `mybatis-plus` / `fastapi` / `vue-react` 并应用重扫）及全量重扫按钮。其中添加工程 `+` 直接调用系统原生目录选择框（`picker.ts` 支持 Windows 下 UTF-8 编码、按钮屏幕锚点 `PickAnchor` 就近定位、任务栏显示、置顶焦点激活与 `WinSta0\Default` 桌面会话预检）；当后端处于隔离桌面（如 `WinSta0\exebox-*`）或无头环境无法弹窗时快速报错，并在 `+` 下方自动展开单行路径输入兜底。主体切换 6 个视图：
+顶栏（`App.tsx`）集成工作区选择器（`WorkspacePicker`，支持新建、切换、移除及 HTML5 拖拽重排）、工程/数据库资源下拉管理（`ResourcePicker` + `ConnectionModal`）、日/夜主题切换（`data-theme` 持久化至 `localStorage('codial-theme')`，默认日间模式）、可关闭错误条（`.error-bar`）、规则包开关弹层（`规则包 ▾`，支持一键切换「仅基础通用」或单独开关 `spring` / `mybatis-plus` / `fastapi` / `vue-react` 并应用重扫）、工作区专属 MCP 配置弹层（`MCP ▾` + `mcpConfig.ts`，支持 `npx` / `npx.cmd` / `codial` 三种启动模式及一键复制 JSON）及全量重扫按钮。其中添加工程 `+` 直接调用系统原生目录选择框（`picker.ts` 支持 Windows 下 UTF-8 编码、按钮屏幕锚点 `PickAnchor` 就近定位、任务栏显示、置顶焦点激活与 `WinSta0\Default` 桌面会话预检）；当后端处于隔离桌面（如 `WinSta0\exebox-*`）或无头环境无法弹窗时快速报错，并在 `+` 下方自动展开单行路径输入兜底。主体精简为 2 个主视图：**工程分类**（`CombinedView`）与**模块规划**（`DomainPanel`）：
 
-1. **工程主视图（`CombinedView` = 左树 + 右关系画布/分组 + 详情抽屉）**：
+1. **工程分类（`CombinedView` = 左树 + 右关系画布 + 详情抽屉）**：
    - **左侧工程树（`projectTree.ts`）**：按工程组织为 6 个顺序固定的目录——**入口**（按承载文件分组）、**功能**（按包路径分组）、**基础设施**（按包路径分组）、**支撑层**（按包路径分组）、**待二次分类**（`unclassified`）、**数据体**（按归属者分组并关联数据库表）。支持方法级节点展示、辅助方法样式区分与显隐控制，以及画布双击反向展开高亮滚动定位（`revealInTree`）。
    - **右侧关系面板与画布（`RelationPanel.tsx` + `canvasDisplay.ts` + `RelationCanvas.tsx` + `libavoidRouting.ts` + `edgeRouting.ts`）**：
      - 头部支持「画布 / 分组」视图切换；工具栏保留缩放重置、布局方向（横向 / 纵向）及精简后的「**显示**」矩阵弹层（移除原「密度」与「形态」分段开关，偏好持久化至 `localStorage('codial-canvas-display')`）：针对**入口层 / 功能层 / 基础层 / 支撑层 / 数据体**五种分类，主干三层默认保留节点，支撑层与数据体可直接不显示（单框中心节点豁免）；五类均可独立控制卡片内的**属性字段 / 方法列表 / 辅助方法**显隐，并提供「标准链路 / 仅类结构 / 全部展开」快捷预设。
@@ -289,16 +290,13 @@ flowchart TD
      - **交互与联动高亮**：支持以鼠标光标为锚点的滚轮缩放与画布拖拽平移；支持 12px 透明命中热区的连线悬浮加粗发光置顶，单击连线同时高亮两端关联节点并淡化非关联元素；类框内区分中心方法（实心高亮）、链上涉及方法（次级高亮）、普通邻居（灰显）与辅助方法（淡显斜体），并通过 SVG 在框内绘制结构化类内自引用折返箭头（`selfRefs`）。
      - **节点合并与正交避障布线（`libavoidRouting.ts` + `edgeRouting.ts`）**：`layoutCanvas` 将同节点↔同数据体/同支撑节点的冗余或往返挂载收敛为单边并合并方法标签；连线路由异步调用 `@mr_mint/elkjs-libavoid`（`libavoid` WASM）实现避障与中间平行线段分离，配合端口按对端坐标发散与 `rowTops` 方法行对齐、`spreadEdgeLabels` 标签防碰撞，并保留 `edgeRouting.ts` 作为首帧/异常同步降级兜底；`vite.config.ts` 内置 `libavoidWasmPlugin` 在 dev/prod 下暴露 `libavoid.wasm`。
    - **单元详情抽屉（`UnitDetailPanel.tsx`）**：点击详情时滑出只读面板，展示方法签名、字段表、上下游引用及 PO↔数据库列对照结果。
-2. **工作区画布（`CanvasView.tsx`）**：按前端、后端、数据库三列鸟瞰各工程统计、候选域摘要及跨工程 HTTP / 表 / `counterparts` 连线。
-3. **领域视图（`DomainPanel.tsx`）**：管理已确认业务域与待应用提案，并展示三栏（前端 / 后端 / 数据库）及跨链证据。
-4. **关系边视图（`LinksPanel.tsx`）**：按 `http` / `table` / `code` 筛选查看关系边（列表最多渲染前 300 条）。
-5. **模块面板（`ModulesPanel.tsx`）** & **漂移面板（`DriftPanel.tsx`）**：展示 `ModuleFact` 语义卡片与 `check` 一致性告警。
+2. **模块规划（`DomainPanel.tsx`）**：管理已确认业务域与待应用提案，并展示三栏（前端 / 后端 / 数据库）及跨链证据（原有工作区画布、关系边、模块面板与漂移面板已收拢或转由模块规划与详情抽屉承载）。
 
 ### 6.3 面向多客户端插件的适配方式
 
 尽管当前仓库 `plugin/` 下仅落地了 `plugin/web/`，但整个工程的边界已为多客户端预留了明确接入路径：
 - **IDE / 桌面端插件（VSCode / Cursor / Electron）**：直接依赖 `@dustporridge/codial-core/http/client` 与 `@dustporridge/codial-core/http/contract`，连接 `codial serve --no-static` 暴露的 `127.0.0.1:3780`（或通过 `daemon.json` 发现端口）；打包时可参照 `plugin/web/build.mjs` 将 `core/dist` 内联进插件发布物。
-- **AI Agent 客户端（Cursor / Claude Code / Antigravity 等）**：通过 `codial mcp --root <workspace>` 以 stdio 方式接入 20 个自描述 MCP 工具，利用 `codial_context`、`codial_taxonomy`、`codial_propose_domains`、`codial_apply_domains` 完成冷启动理解与未分类/领域划分闭环。
+- **AI Agent 客户端（Cursor / Claude Code / Antigravity 等）**：通过 `codial mcp --root <workspace>`（或 Web 顶栏 `MCP ▾` 一键复制配置）以 stdio 方式接入 32 个自描述 MCP 工具，利用 `codial_classify_queue`、`codial_unit_source`、`codial_classify_units`、`codial_chain_propose/apply/revert` 与 `codial_plan_propose/apply` 完成静态分类纠偏、链路补全与模块规划闭环。
 
 ---
 
@@ -314,14 +312,14 @@ flowchart TD
 
 ### 7.2 测试与质量守卫资产
 
-仓库包含 **80 个 Vitest 单元测试文件**与多个独立校验脚本：
+仓库包含 **82 个 Vitest 单元测试文件**与多个独立校验脚本：
 
-- **`core/test/`（56 个测试文件）**：
+- **`core/test/`（57 个测试文件）**：
   - 协议与架构守卫：`ir-types.test.ts`（`SameKeys` 类型契约检查）、`contract.test.ts`、`expose.test.ts`、`client.test.ts`、`daemon.test.ts`、`stale-facts-deadlock.test.ts`、`picker.test.ts`。
   - 扫描与分类引擎：`scan.test.ts`、`java-scan.test.ts`、`java-deps-v32.test.ts`、`link.test.ts`、`taxonomy.test.ts`、`taxonomy-hard-rules-v27.test.ts`、`classification-v2-architecture.test.ts`、`framework-rule-wiring.test.ts`、`profile-toggle.test.ts`、`spring-layering.test.ts`、`spring-impl-chain.test.ts`、`core-helper-methods.test.ts`、`data-purity.test.ts`、`direction-purity.test.ts`、`dependency-injection.test.ts`。
-  - 链路、关系视图与数据库：`method-chain.test.ts`、`method-center.test.ts`、`method-scope.test.ts`、`method-scope-e2e.test.ts`、`intra-class-calls.test.ts`、`nested-calls.test.ts`、`relations.test.ts`、`granularity.test.ts`、`detail-flags.test.ts`、`merge-classes-v30.test.ts`、`duplicate-method-name-v31.test.ts`、`entry-merge.test.ts`、`entry-node-dedup.test.ts`、`entry-node-unify-v27.test.ts`、`semantic-barrier.test.ts`、`service-foundation-regression.test.ts`、`uml-relations-v32.test.ts`、`unitDetail.test.ts`、`tbls-tables.test.ts`、`connection.test.ts`、`cluster.test.ts`、`core.test.ts`、`add-project.test.ts`、`workspace-create.test.ts`、`workspace-delete.test.ts`。
-- **`plugin/web/test/`（24 个测试文件）**：
-  - 工程树分组与交互：`tree-shape.test.ts`、`entry-grouping.test.ts`、`function-layer-grouping.test.ts`、`support-layer-grouping.test.ts`、`data-body-grouping.test.ts`、`data-body-accessors.test.ts`、`unclassified-grouping.test.ts`、`helper-methods-tree.test.ts`、`method-selection.test.ts`、`reducer.test.ts`、`resource-picker.test.ts`。
+  - 链路、关系视图与数据库：`method-chain.test.ts`、`method-center.test.ts`、`method-scope.test.ts`、`method-scope-e2e.test.ts`、`intra-class-calls.test.ts`、`nested-calls.test.ts`、`relations.test.ts`、`granularity.test.ts`、`detail-flags.test.ts`、`merge-classes-v30.test.ts`、`duplicate-method-name-v31.test.ts`、`entry-merge.test.ts`、`entry-node-dedup.test.ts`、`entry-node-unify-v27.test.ts`、`semantic-barrier.test.ts`、`service-foundation-regression.test.ts`、`uml-relations-v32.test.ts`、`unitDetail.test.ts`、`tbls-tables.test.ts`、`connection.test.ts`、`cluster.test.ts`、`core.test.ts`、`add-project.test.ts`、`workspace-create.test.ts`、`workspace-delete.test.ts`、`chain-overlay.test.ts`。
+- **`plugin/web/test/`（25 个测试文件）**：
+  - 工程树分组与交互：`tree-shape.test.ts`、`entry-grouping.test.ts`、`function-layer-grouping.test.ts`、`support-layer-grouping.test.ts`、`data-body-grouping.test.ts`、`data-body-accessors.test.ts`、`unclassified-grouping.test.ts`、`helper-methods-tree.test.ts`、`method-selection.test.ts`、`reducer.test.ts`、`resource-picker.test.ts`、`mcp-config.test.ts`。
   - 画布布局、边路由与交互：`canvas-v29-layout.test.ts`、`canvas-v35-grid-layout.test.ts`、`canvas-trunk-mounts.test.ts`、`canvas-display.test.ts`、`canvas-selfref-arrows-v31.test.ts`、`methods-selfref-target-v31.test.ts`、`duplicate-method-name-v31.test.ts`、`edge-routing-v32.test.ts`、`edge-arrow-approach-v33.test.ts`、`edge-routing-v34.test.ts`、`edge-routing-v35-entry-lane.test.ts`、`libavoid-routing.test.ts`、`debug2.test.ts`。
 
 ---

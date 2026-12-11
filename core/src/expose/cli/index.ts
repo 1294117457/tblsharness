@@ -249,7 +249,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         const { startMcpServer } = await import('../mcp/index.js');
         const rootIndex = args.indexOf('--root');
         const explicitRoot = rootIndex >= 0 ? args[rootIndex + 1] : undefined;
-        await startMcpServer({ root: explicitRoot ?? root });
+        await startMcpServer({ root: explicitRoot });
         // ★ 必须保持进程存活：stdio 传输靠这个进程的 stdin/stdout 通信，
         //   一旦 main() 返回，入口处的 process.exit() 会把连接掐断。
         await new Promise<void>(() => {});

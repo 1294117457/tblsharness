@@ -9,7 +9,7 @@ import { ResourcePicker } from './components/ResourcePicker';
 import { CombinedView } from './components/CombinedView';
 import { DomainPanel } from './components/DomainPanel';
 import { ModalHost } from './components/modals/ModalHost';
-import { buildMcpConfigJson, type McpLaunchMode } from './components/mcpConfig';
+import { buildMcpConfigJson, type McpLaunchMode, type McpScopeMode } from './components/mcpConfig';
 
 /**
  * 主界面 —— 顶栏（工作区 / 工程 / 数据库 + 视图切换）+ 主内容区。
@@ -57,6 +57,7 @@ export function App(): React.ReactElement {
   const profileRef = useRef<HTMLDivElement | null>(null);
   const [mcpOpen, setMcpOpen] = useState(false);
   const [mcpMode, setMcpMode] = useState<McpLaunchMode>('npx');
+  const [mcpScope, setMcpScope] = useState<McpScopeMode>('global');
   const [mcpCopied, setMcpCopied] = useState(false);
   const mcpRef = useRef<HTMLDivElement | null>(null);
 
@@ -71,9 +72,12 @@ export function App(): React.ReactElement {
     return () => document.removeEventListener('pointerdown', onDown);
   }, [mcpOpen]);
 
-  const mcpJson = state.current
-    ? buildMcpConfigJson(state.current.root, state.current.workspace?.name, mcpMode)
-    : '';
+  const mcpJson = buildMcpConfigJson(
+    state.current?.root,
+    state.current?.workspace?.name,
+    mcpMode,
+    state.current ? mcpScope : 'global',
+  );
 
   const copyMcpConfig = async () => {
     if (!mcpJson) return;
@@ -175,24 +179,50 @@ export function App(): React.ReactElement {
               <button
                 type="button"
                 className="btn"
-                disabled={!state.current}
-                title="生成当前工作区的通用 MCP 配置并一键复制给 Agent"
+                title="生成通用 MCP 配置并一键复制给 Agent"
                 onClick={() => setMcpOpen((v) => !v)}
               >
                 MCP ▾
               </button>
-              {mcpOpen && state.current && (
+              {mcpOpen && (
                 <div
                   className="rp-display-popover"
                   style={{ right: 0, left: 'auto', width: 380, maxWidth: '90vw' }}
                   role="dialog"
-                  aria-label="工作区 MCP 配置"
+                  aria-label="MCP 配置"
                 >
                   <div className="rp-dp-head">
-                    <span className="rp-dp-title">工作区 MCP 配置</span>
-                    <span className="rp-dp-note">{state.current.workspace?.name}</span>
+                    <span className="rp-dp-title">MCP 配置</span>
+                    <span className="rp-dp-note">
+                      {mcpScope === 'workspace' && state.current?.workspace?.name
+                        ? `锁定：${state.current.workspace.name}`
+                        : '全局通用（可在对话中切换工作区）'}
+                    </span>
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '8px 10px' }}>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className={`btn sm ${mcpScope === 'global' ? 'primary' : ''}`}
+                        onClick={() => {
+                          setMcpScope('global');
+                          setMcpCopied(false);
+                        }}
+                      >
+                        全局通用（推荐）
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn sm ${mcpScope === 'workspace' ? 'primary' : ''}`}
+                        disabled={!state.current}
+                        onClick={() => {
+                          setMcpScope('workspace');
+                          setMcpCopied(false);
+                        }}
+                      >
+                        锁定当前工作区
+                      </button>
+                    </div>
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                       {(
                         [

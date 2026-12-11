@@ -22,8 +22,9 @@ export function AppProvider({ children }: { children: ReactNode }): React.ReactE
   }, []);
 
   /** 拉取当前工作区的全部数据。 */
-  const refresh = useCallback(async () => {
-    dispatchSafe({ type: 'loading', value: true });
+  const refresh = useCallback(
+    async (options?: { silent?: boolean }) => {
+      if (!options?.silent) dispatchSafe({ type: 'loading', value: true });
     try {
       const [
         workspaces,
@@ -80,13 +81,27 @@ export function AppProvider({ children }: { children: ReactNode }): React.ReactE
     } catch (err) {
       dispatchSafe({ type: 'error', message: (err as Error).message });
     } finally {
-      dispatchSafe({ type: 'loading', value: false });
+      if (!options?.silent) dispatchSafe({ type: 'loading', value: false });
     }
   }, [dispatchSafe]);
 
   // 首次加载
   useEffect(() => {
     void refresh();
+  }, [refresh]);
+
+  // 订阅服务端 SSE：MCP 或外部进程更新工作区产物时，静默刷新前端视图
+  useEffect(() => {
+    if (typeof EventSource === 'undefined') return;
+    const es = new EventSource('/api/events');
+    const onChanged = () => {
+      void refresh({ silent: true });
+    };
+    es.addEventListener('workspace-changed', onChanged);
+    return () => {
+      es.removeEventListener('workspace-changed', onChanged);
+      es.close();
+    };
   }, [refresh]);
 
   // 驱动列表（连接表单要用）

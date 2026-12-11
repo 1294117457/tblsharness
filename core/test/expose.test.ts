@@ -168,6 +168,44 @@ describe('② HTTP', () => {
     const homeListing = await client.directories('~');
     expect(homeListing.cwd).toBe(path.resolve(os.homedir()));
   });
+
+  it('/api/events 能通过 SSE 推送工作区文件变更', async () => {
+    const controller = new AbortController();
+    const res = await fetch(`http://127.0.0.1:${port}/api/events`, {
+      signal: controller.signal,
+    });
+    expect(res.ok).toBe(true);
+    expect(res.headers.get('content-type')).toContain('text/event-stream');
+
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    // 先读到 ready 事件
+    while (!buffer.includes('event: ready')) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+    }
+    expect(buffer).toContain('event: ready');
+
+    // 模拟 MCP 进程修改 codial/overrides.json
+    await fs.writeFile(
+      path.join(workspaceDir, 'codial', 'overrides.json'),
+      JSON.stringify({ version: 1, decisions: [] }, null, 2),
+      'utf8',
+    );
+
+    while (!buffer.includes('event: workspace-changed')) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+    }
+    expect(buffer).toContain('event: workspace-changed');
+    expect(buffer).toContain('overrides.json');
+
+    controller.abort();
+  });
 });
 
 describe('③ MCP', () => {
@@ -179,9 +217,46 @@ describe('③ MCP', () => {
       _registeredTools?: Record<string, unknown>;
     })._registeredTools ?? {};
     const names = Object.keys(registered);
+    expect(names).toContain('codial_workspaces');
+    expect(names).toContain('codial_workspace_use');
+    expect(names).toContain('codial_workspace_create');
+    expect(names).toContain('codial_project_add');
+    expect(names).toContain('codial_project_remove');
     expect(names).toContain('codial_context');
     expect(names).toContain('codial_status');
     expect(names).toContain('codial_units');
+  });
+
+  it('支持在同一个 MCP 会话内动态切换工作区', async () => {
+    const secondWs = path.join(tmpRoot, 'ws2');
+    await fs.mkdir(path.join(secondWs, 'codial'), { recursive: true });
+    await fs.writeFile(
+      path.join(secondWs, 'codial', 'workspace.json'),
+      JSON.stringify(
+        {
+          version: 1,
+          name: 'second-ws',
+          projects: [],
+          databases: [],
+          modules: [],
+          standards: [],
+          staleDays: 14,
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+
+    const { session } = createMcpServer({ root: workspaceDir });
+    expect(session.root).toBe(path.resolve(workspaceDir));
+
+    const switched = await session.useWorkspace(secondWs, false);
+    expect(session.root).toBe(path.resolve(secondWs));
+    expect(switched.root).toBe(path.resolve(secondWs));
+    expect(session.getCodial().root).toBe(path.resolve(secondWs));
+    const cfg = await session.getCodial().workspace();
+    expect(cfg.name).toBe('second-ws');
   });
 });
 

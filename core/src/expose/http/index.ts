@@ -1,4 +1,5 @@
 import type { Server, IncomingMessage, ServerResponse } from 'node:http';
+import type { FSWatcher } from 'node:fs';
 import type { ConnectionProfile } from '../../kernel/connection/profile.js';
 import type { Codial } from '../../kernel/codial.js';
 import type { RelationDensity, RelationDetail } from '../../kernel/views/relations.js';
@@ -98,6 +99,7 @@ export async function startServer(options: {
 }): Promise<Server> {
   const http = await import('node:http');
   const fs = await import('node:fs/promises');
+  const fsSync = await import('node:fs');
   const path = await import('node:path');
   const { createCodial } = await import('../../kernel/codial.js');
 
@@ -107,10 +109,105 @@ export async function startServer(options: {
   // 当前工作区自动进入注册表
   await codial.registerWorkspace(currentRoot);
 
+  // ── SSE 实时推送：监听 <workspace>/codial/ 产物变更（如 MCP 写入 overrides / facts / plan）──
+  const WATCHED_WORKSPACE_FILES = new Set([
+    'workspace.json',
+    'facts.json',
+    'overrides.json',
+    'chainOverrides.json',
+    'plan.json',
+    'domains.json',
+    'links.json',
+  ]);
+  const sseClients = new Set<ServerResponse>();
+  let watcher: FSWatcher | undefined;
+  let watchDebounce: NodeJS.Timeout | undefined;
+  const pendingChangedFiles = new Set<string>();
+
+  const broadcastWorkspaceChanged = () => {
+    if (!pendingChangedFiles.size || !sseClients.size) {
+      pendingChangedFiles.clear();
+      return;
+    }
+    const payload = JSON.stringify({
+      type: 'workspace-changed',
+      root: currentRoot,
+      files: [...pendingChangedFiles],
+      at: new Date().toISOString(),
+    });
+    pendingChangedFiles.clear();
+    for (const client of sseClients) {
+      try {
+        client.write(`event: workspace-changed\ndata: ${payload}\n\n`);
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  };
+
+  const resetWatcher = (root: string) => {
+    if (watchDebounce) {
+      clearTimeout(watchDebounce);
+      watchDebounce = undefined;
+    }
+    pendingChangedFiles.clear();
+    if (watcher) {
+      watcher.close();
+      watcher = undefined;
+    }
+    if (!root) return;
+    const codialDir = path.join(root, 'codial');
+    if (!fsSync.existsSync(codialDir)) return;
+    try {
+      watcher = fsSync.watch(codialDir, (_eventType, filename) => {
+        const name = typeof filename === 'string' ? filename : '';
+        if (!name || name.endsWith('.tmp') || !WATCHED_WORKSPACE_FILES.has(name)) return;
+        pendingChangedFiles.add(name);
+        if (watchDebounce) clearTimeout(watchDebounce);
+        watchDebounce = setTimeout(broadcastWorkspaceChanged, 250);
+        watchDebounce.unref?.();
+      });
+      watcher.on('error', () => {
+        watcher?.close();
+        watcher = undefined;
+      });
+    } catch {
+      // 忽略不支持 fs.watch 的受限文件系统
+    }
+  };
+
+  resetWatcher(currentRoot);
+
+  const heartbeat = setInterval(() => {
+    for (const client of sseClients) {
+      try {
+        client.write(': ping\n\n');
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  }, 30_000);
+  heartbeat.unref?.();
+
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', 'http://localhost');
       const pathname = decodeURIComponent(url.pathname);
+
+      if (req.method === 'GET' && pathname === '/api/events') {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'Access-Control-Allow-Origin': '*',
+        });
+        res.write(`event: ready\ndata: ${JSON.stringify({ root: currentRoot })}\n\n`);
+        sseClients.add(res);
+        req.on('close', () => {
+          sseClients.delete(res);
+        });
+        return;
+      }
 
       if (pathname.startsWith('/api/')) {
         await handleApi(req, res, pathname, url.searchParams, {
@@ -126,6 +223,7 @@ export async function startServer(options: {
             currentRoot = abs;
             codial = createCodial(abs);
             await codial.registerWorkspace(abs);
+            resetWatcher(abs);
             return abs;
           },
           listWorkspaces: async () => {
@@ -173,6 +271,7 @@ export async function startServer(options: {
               // 保留一个占位 codial（root 为空），内容接口由 handleApi 的守卫拦掉
               currentRoot = '';
               codial = createCodial(process.cwd());
+              resetWatcher('');
             }
             return index;
           },
@@ -242,8 +341,23 @@ export async function startServer(options: {
     // 注册失败不影响服务本身（只影响发现）
   });
 
-  // 退出时注销，避免留下死实例
+  // 退出时注销，避免留下死实例；并释放 watcher 与 SSE 连接
+  const closeSse = () => {
+    clearInterval(heartbeat);
+    resetWatcher('');
+    for (const client of sseClients) {
+      try {
+        client.end();
+      } catch {
+        // 忽略已关闭连接
+      }
+    }
+    sseClients.clear();
+  };
+  server.on('close', closeSse);
+
   const cleanup = () => {
+    closeSse();
     void unregisterInstance(instanceId).catch(() => {});
   };
   process.once('exit', cleanup);

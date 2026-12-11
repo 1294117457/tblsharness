@@ -1,3 +1,5 @@
+import os from 'node:os';
+import path from 'node:path';
 import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -27,13 +29,69 @@ export interface McpServerOptions {
   includeWriteTools?: boolean;
 }
 
+export interface McpWorkspaceSession {
+  readonly root: string;
+  getCodial(explicitRoot?: string): Codial;
+  resolveWorkspace(workspace: string): Promise<string>;
+  useWorkspace(workspace: string, persistActive?: boolean): Promise<Codial>;
+}
+
+class DefaultMcpWorkspaceSession implements McpWorkspaceSession {
+  private currentRoot: string;
+  private readonly cache = new Map<string, Codial>();
+
+  constructor(initialRoot: string) {
+    this.currentRoot = path.resolve(initialRoot);
+  }
+
+  get root(): string {
+    return this.currentRoot;
+  }
+
+  getCodial(explicitRoot?: string): Codial {
+    const target = path.resolve(explicitRoot ?? this.currentRoot);
+    let instance = this.cache.get(target);
+    if (!instance) {
+      instance = createCodial(target);
+      this.cache.set(target, instance);
+    }
+    return instance;
+  }
+
+  async resolveWorkspace(workspace: string): Promise<string> {
+    const query = workspace.trim();
+    const index = await this.getCodial().listRegisteredWorkspaces();
+    const matched = index.workspaces.find(
+      (w) =>
+        w.id === query ||
+        w.name.toLowerCase() === query.toLowerCase() ||
+        path.resolve(w.path) === path.resolve(query),
+    );
+    if (matched) return path.resolve(matched.path);
+    return path.resolve(query);
+  }
+
+  async useWorkspace(workspace: string, persistActive = true): Promise<Codial> {
+    const resolved = await this.resolveWorkspace(workspace);
+    const codial = this.getCodial(resolved);
+    // 确保目标目录是一个有效工作区（不存在 codial/workspace.json 时会抛明确错误）
+    await codial.workspace();
+    this.currentRoot = resolved;
+    if (persistActive) {
+      await codial.registerWorkspace(resolved).catch(() => {});
+      await codial.touchWorkspace().catch(() => {});
+    }
+    return codial;
+  }
+}
+
 /** 创建 MCP Server（不启动传输）。 */
 export function createMcpServer(options: McpServerOptions = {}): {
   server: McpServer;
   codial: Codial;
+  session: McpWorkspaceSession;
 } {
-  const root = options.root ?? process.cwd();
-  const codial = createCodial(root);
+  const session = new DefaultMcpWorkspaceSession(options.root ?? process.cwd());
 
   const server = new McpServer(
     { name: 'codial', version: '0.1.0' },
@@ -41,17 +99,233 @@ export function createMcpServer(options: McpServerOptions = {}): {
       capabilities: { tools: {} },
       instructions:
         'Codial 工程上下文协议内核。' +
-        '★ 推荐冷启动流程：先 codial_context 拿模块上下文包，再 codial_search / codial_units 深挖。' +
-        'codial_status 看工作区总览，codial_drift 看一致性问题。',
+        '★ 推荐冷启动流程：先 codial_workspaces / codial_status 确认当前工作区（需要时用 codial_workspace_use 切换），' +
+        '再用 codial_context 拿模块上下文包，codial_search / codial_units 深挖。' +
+        'codial_drift 看一致性问题。',
     },
   );
 
-  registerTools(server, codial, options.includeWriteTools ?? true);
-  return { server, codial };
+  registerTools(server, session, options.includeWriteTools ?? true);
+  return { server, codial: session.getCodial(), session };
 }
 
 /** 注册所有工具。 */
-function registerTools(server: McpServer, codial: Codial, includeWrite: boolean): void {
+function registerTools(server: McpServer, session: McpWorkspaceSession, includeWrite: boolean): void {
+  // ── 工作区与工程管理（不绑定死单个工作区，支持会话内动态切换）──
+  server.registerTool(
+    'codial_workspaces',
+    {
+      title: '列出所有工作区',
+      description:
+        '列出本机已注册的 Codial 工作区及当前 MCP 会话选中的工作区和工程列表。' +
+        '若需切换目标工作区，请调用 codial_workspace_use。',
+      inputSchema: {},
+    },
+    async () => {
+      const codial = session.getCodial();
+      const index = await codial.listRegisteredWorkspaces();
+      const currentProjects = await codial.listWorkspaceProjects().catch(() => []);
+      const currentConfig = await codial.workspace().catch(() => null);
+      return {
+        content: [
+          {
+            type: 'text' as const,
+            text: JSON.stringify(
+              {
+                currentRoot: session.root,
+                currentName: currentConfig?.name,
+                currentProjects,
+                activeId: index.activeId,
+                workspaces: index.workspaces.map((w) => ({
+                  ...w,
+                  active: w.id === index.activeId,
+                  selectedInSession: path.resolve(w.path) === session.root,
+                })),
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerTool(
+    'codial_workspace_use',
+    {
+      title: '切换当前工作区',
+      description:
+        '切换当前 MCP 会话操作的工作区（后续所有 codial_* 工具均作用于该工作区）。' +
+        '支持传工作区 id、工作区名称或工作区目录绝对路径。',
+      inputSchema: {
+        workspace: z.string().describe('目标工作区 id、名称或目录路径'),
+        persistActive: z
+          .boolean()
+          .optional()
+          .describe('是否同步更新全局最近活跃工作区（默认 true）'),
+      },
+    },
+    async ({ workspace, persistActive }) => {
+      try {
+        const codial = await session.useWorkspace(workspace, persistActive ?? true);
+        const cfg = await codial.workspace();
+        const projects = await codial.listWorkspaceProjects().catch(() => []);
+        return {
+          content: [
+            {
+              type: 'text' as const,
+              text: JSON.stringify(
+                {
+                  switched: true,
+                  root: codial.root,
+                  name: cfg.name,
+                  projects,
+                },
+                null,
+                2,
+              ),
+            },
+          ],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: 'text' as const, text: `切换工作区失败：${(err as Error).message}` }],
+        };
+      }
+    },
+  );
+
+  if (includeWrite) {
+    server.registerTool(
+      'codial_workspace_create',
+      {
+        title: '新建工作区',
+        description: '创建一个新的 Codial 工作区并自动注册到全局工作区列表，默认同时切换到该工作区。',
+        inputSchema: {
+          name: z.string().describe('工作区名称'),
+          baseDir: z
+            .string()
+            .optional()
+            .describe('父目录路径；不传则默认创建在 ~/Codial-Workspaces 下'),
+          switchTo: z.boolean().optional().describe('创建后是否立即切换过去（默认 true）'),
+        },
+      },
+      async ({ name, baseDir, switchTo }) => {
+        try {
+          const base = baseDir ? path.resolve(baseDir) : path.join(os.homedir(), 'Codial-Workspaces');
+          const result = await session.getCodial().createWorkspace(base, name);
+          if (switchTo !== false) {
+            await session.useWorkspace(result.root, true);
+          }
+          return {
+            content: [
+              {
+                type: 'text' as const,
+                text: JSON.stringify(
+                  {
+                    created: true,
+                    switched: switchTo !== false,
+                    ...result,
+                  },
+                  null,
+                  2,
+                ),
+              },
+            ],
+          };
+        } catch (err) {
+          return {
+            isError: true,
+            content: [{ type: 'text' as const, text: `新建工作区失败：${(err as Error).message}` }],
+          };
+        }
+      },
+    );
+
+    server.registerTool(
+      'codial_project_add',
+      {
+        title: '添加工程到工作区',
+        description: '向当前（或指定）工作区添加一个代码工程目录。添加后建议调用 codial_scan 扫描事实。',
+        inputSchema: {
+          path: z.string().describe('代码工程目录路径'),
+          id: z.string().optional().describe('工程 id；不传则按目录名自动生成'),
+          name: z.string().optional().describe('工程显示名称'),
+          stacks: z.array(z.string()).optional().describe('限定技术栈（如 ["java", "vue"]）'),
+          workspace: z.string().optional().describe('可选目标工作区（不传则操作当前工作区）'),
+        },
+      },
+      async ({ path: projectPath, id, name, stacks, workspace }) => {
+        try {
+          const targetRoot = workspace ? await session.resolveWorkspace(workspace) : undefined;
+          const codial = session.getCodial(targetRoot);
+          const cfg = await codial.addProject({ path: projectPath, id, name, stacks });
+          return {
+            content: [
+              {
+                type: 'text' as const,
+                text: JSON.stringify(
+                  {
+                    root: codial.root,
+                    projects: cfg.projects,
+                  },
+                  null,
+                  2,
+                ),
+              },
+            ],
+          };
+        } catch (err) {
+          return {
+            isError: true,
+            content: [{ type: 'text' as const, text: `添加工程失败：${(err as Error).message}` }],
+          };
+        }
+      },
+    );
+
+    server.registerTool(
+      'codial_project_remove',
+      {
+        title: '从工作区移除工程',
+        description: '从当前（或指定）工作区配置中移除指定工程（不会删除源码目录）。',
+        inputSchema: {
+          id: z.string().describe('工程 id'),
+          workspace: z.string().optional().describe('可选目标工作区（不传则操作当前工作区）'),
+        },
+      },
+      async ({ id, workspace }) => {
+        try {
+          const targetRoot = workspace ? await session.resolveWorkspace(workspace) : undefined;
+          const codial = session.getCodial(targetRoot);
+          const cfg = await codial.removeProject(id);
+          return {
+            content: [
+              {
+                type: 'text' as const,
+                text: JSON.stringify(
+                  {
+                    root: codial.root,
+                    projects: cfg.projects,
+                  },
+                  null,
+                  2,
+                ),
+              },
+            ],
+          };
+        } catch (err) {
+          return {
+            isError: true,
+            content: [{ type: 'text' as const, text: `移除工程失败：${(err as Error).message}` }],
+          };
+        }
+      },
+    );
+  }
+
   // ── 上下文包（Agent 冷启动入口）──
   server.registerTool(
     'codial_context',
@@ -66,7 +340,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
     },
     async ({ moduleId }) => {
       try {
-        const pkg = await codial.context(moduleId);
+        const pkg = await session.getCodial().context(moduleId);
         return { content: [{ type: 'text' as const, text: JSON.stringify(pkg, null, 2) }] };
       } catch (err) {
         return {
@@ -86,8 +360,16 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
       inputSchema: {},
     },
     async () => {
+      const codial = session.getCodial();
       const status = await codial.status();
-      return { content: [{ type: 'text' as const, text: JSON.stringify(status, null, 2) }] };
+      return {
+        content: [
+          {
+            type: 'text' as const,
+            text: JSON.stringify({ root: codial.root, ...status }, null, 2),
+          },
+        ],
+      };
     },
   );
 
@@ -100,7 +382,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
       inputSchema: {},
     },
     async () => {
-      const modules = await codial.listModules();
+      const modules = await session.getCodial().listModules();
       return { content: [{ type: 'text' as const, text: JSON.stringify(modules, null, 2) }] };
     },
   );
@@ -120,7 +402,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
       },
     },
     async ({ projectId, moduleId, keyword }) => {
-      let units = await codial.listUnits({ projectId, moduleId });
+      let units = await session.getCodial().listUnits({ projectId, moduleId });
       if (keyword) {
         const kw = keyword.toLowerCase();
         units = units.filter(
@@ -145,7 +427,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
       },
     },
     async ({ query }) => {
-      const hits = await codial.search(query);
+      const hits = await session.getCodial().search(query);
       return { content: [{ type: 'text' as const, text: JSON.stringify(hits, null, 2) }] };
     },
   );
@@ -161,7 +443,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
       inputSchema: {},
     },
     async () => {
-      const facts = await codial.facts();
+      const facts = await session.getCodial().facts();
       return { content: [{ type: 'text' as const, text: JSON.stringify(facts, null, 2) }] };
     },
   );
@@ -175,7 +457,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
       inputSchema: {},
     },
     async () => {
-      const graph = await codial.graph();
+      const graph = await session.getCodial().graph();
       return { content: [{ type: 'text' as const, text: JSON.stringify(graph, null, 2) }] };
     },
   );
@@ -193,7 +475,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
       },
     },
     async ({ rules }) => {
-      const drifts = await codial.check(rules?.length ? { rules } : {});
+      const drifts = await session.getCodial().check(rules?.length ? { rules } : {});
       return { content: [{ type: 'text' as const, text: JSON.stringify(drifts, null, 2) }] };
     },
   );
@@ -211,6 +493,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
       },
     },
     async ({ dbId }) => {
+      const codial = session.getCodial();
       const dbs = await codial.listDatabases();
       if (!dbs.length) {
         return { content: [{ type: 'text' as const, text: '工作区里还没有配置数据库连接。' }] };
@@ -239,7 +522,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
       },
     },
     async ({ status }) => {
-      const reqs = await codial.listRequirements(status ? { status: status as never } : {});
+      const reqs = await session.getCodial().listRequirements(status ? { status: status as never } : {});
       return { content: [{ type: 'text' as const, text: JSON.stringify(reqs, null, 2) }] };
     },
   );
@@ -286,7 +569,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
       },
     },
     async ({ dimension, includeUnits }) => {
-      const taxonomy = await codial.taxonomy();
+      const taxonomy = await session.getCodial().taxonomy();
 
       // ★ 不指定维度 → 只返回主维度（候选域），别把上百个证据组糊给 Agent
       if (!dimension) {
@@ -335,6 +618,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
       },
     },
     async ({ groupId, includeUnits }) => {
+      const codial = session.getCodial();
       const taxonomy = await codial.taxonomy();
       const group = taxonomy.groups.find((g) => g.id === groupId);
       if (!group) {
@@ -353,7 +637,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
       }
 
       // 展开单元
-      const facts = await codial.facts();
+      const facts = await session.getCodial().facts();
       const allUnits = facts.units ?? [];
 
       // ★ 候选域有精确的成员 id 列表 —— 直接用，别再用路径前缀猜
@@ -405,7 +689,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
       },
     },
     async ({ projectId, kind }) => {
-      const facts = await codial.facts();
+      const facts = await session.getCodial().facts();
       let entries = facts.entries ?? [];
       if (projectId) entries = entries.filter((e) => e.projectId === projectId);
       if (kind) entries = entries.filter((e) => e.kind === kind);
@@ -434,7 +718,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
       },
     },
     async ({ projectId, chainId, stack }) => {
-      const facts = await codial.facts();
+      const facts = await session.getCodial().facts();
       let chains = facts.chains ?? [];
       if (projectId) chains = chains.filter((c) => c.projectId === projectId);
       if (chainId) chains = chains.filter((c) => c.id === chainId);
@@ -462,7 +746,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
       },
     },
     async ({ kind, unitId }) => {
-      let links = await codial.links(kind ? { kind: kind as never } : undefined);
+      let links = await session.getCodial().links(kind ? { kind: kind as never } : undefined);
       if (unitId) {
         links = links.filter((l) => l.from === unitId || l.to === unitId);
       }
@@ -484,7 +768,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
       inputSchema: {},
     },
     async () => {
-      const domains = await codial.listDomains();
+      const domains = await session.getCodial().listDomains();
       return { content: [{ type: 'text' as const, text: JSON.stringify(domains, null, 2) }] };
     },
   );
@@ -501,7 +785,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
       },
     },
     async ({ domainId }) => {
-      const view = await codial.domainView(domainId);
+      const view = await session.getCodial().domainView(domainId);
       if (!view) {
         return {
           isError: true,
@@ -548,7 +832,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
     },
     async ({ domains }) => {
       try {
-        const index = await codial.proposeDomains(domains as never);
+        const index = await session.getCodial().proposeDomains(domains as never);
         return {
           content: [
             {
@@ -591,7 +875,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
       },
     },
     async ({ confirmedBy }) => {
-      const domains = await codial.applyDomains((confirmedBy as 'human' | 'agent') ?? 'agent');
+      const domains = await session.getCodial().applyDomains((confirmedBy as 'human' | 'agent') ?? 'agent');
       return {
         content: [
           {
@@ -617,7 +901,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
       inputSchema: {},
     },
     async () => {
-      const queue = await codial.classifyQueue();
+      const queue = await session.getCodial().classifyQueue();
       return { content: [{ type: 'text' as const, text: JSON.stringify(queue, null, 2) }] };
     },
   );
@@ -632,7 +916,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
       },
     },
     async ({ unitId }) => {
-      const trace = await codial.explainClassification(unitId);
+      const trace = await session.getCodial().explainClassification(unitId);
       if (!trace) {
         return {
           isError: true,
@@ -651,7 +935,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
       inputSchema: {},
     },
     async () => {
-      const plan = await codial.getPlan();
+      const plan = await session.getCodial().getPlan();
       return { content: [{ type: 'text' as const, text: JSON.stringify(plan, null, 2) }] };
     },
   );
@@ -669,7 +953,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
       },
     },
     async ({ unitId, method, maxLines }) => {
-      const res = await codial.unitSource(unitId, { method, maxLines });
+      const res = await session.getCodial().unitSource(unitId, { method, maxLines });
       if (!res) {
         return {
           isError: true,
@@ -689,7 +973,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
       inputSchema: {},
     },
     async () => {
-      const diff = await codial.overlayDiff();
+      const diff = await session.getCodial().overlayDiff();
       return { content: [{ type: 'text' as const, text: JSON.stringify(diff, null, 2) }] };
     },
   );
@@ -733,7 +1017,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
         },
       },
       async ({ modules }) => {
-        const plan = await codial.proposePlan(modules as never);
+        const plan = await session.getCodial().proposePlan(modules as never);
         return { content: [{ type: 'text' as const, text: JSON.stringify(plan, null, 2) }] };
       },
     );
@@ -748,7 +1032,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
         },
       },
       async ({ confirmedBy }) => {
-        const plan = await codial.applyPlan(confirmedBy ?? 'agent');
+        const plan = await session.getCodial().applyPlan(confirmedBy ?? 'agent');
         return { content: [{ type: 'text' as const, text: JSON.stringify(plan, null, 2) }] };
       },
     );
@@ -802,7 +1086,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
         },
       },
       async ({ decisions }) => {
-        const res = await codial.applyClassificationDecisions(decisions as never);
+        const res = await session.getCodial().applyClassificationDecisions(decisions as never);
         return { content: [{ type: 'text' as const, text: JSON.stringify(res, null, 2) }] };
       },
     );
@@ -824,7 +1108,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
         },
       },
       async ({ targets }) => {
-        const res = await codial.revertClassificationDecisions(targets);
+        const res = await session.getCodial().revertClassificationDecisions(targets);
         return { content: [{ type: 'text' as const, text: JSON.stringify(res, null, 2) }] };
       },
     );
@@ -864,7 +1148,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
         },
       },
       async ({ patches, batchId }) => {
-        const res = await codial.proposeChainPatches(patches as never, batchId);
+        const res = await session.getCodial().proposeChainPatches(patches as never, batchId);
         return { content: [{ type: 'text' as const, text: JSON.stringify(res, null, 2) }] };
       },
     );
@@ -880,7 +1164,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
         },
       },
       async ({ batchId }) => {
-        const res = await codial.applyChainPatches(batchId);
+        const res = await session.getCodial().applyChainPatches(batchId);
         return { content: [{ type: 'text' as const, text: JSON.stringify(res, null, 2) }] };
       },
     );
@@ -899,7 +1183,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
         },
       },
       async (filter) => {
-        const res = await codial.revertChainPatches(filter);
+        const res = await session.getCodial().revertChainPatches(filter);
         return { content: [{ type: 'text' as const, text: JSON.stringify(res, null, 2) }] };
       },
     );
@@ -920,7 +1204,7 @@ function registerTools(server: McpServer, codial: Codial, includeWrite: boolean)
     },
     async ({ projects, stacks }) => {
       try {
-        const facts = await codial.scan({
+        const facts = await session.getCodial().scan({
           projects,
           stacks: stacks as never,
         });

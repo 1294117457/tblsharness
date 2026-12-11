@@ -9,6 +9,7 @@ import { ResourcePicker } from './components/ResourcePicker';
 import { CombinedView } from './components/CombinedView';
 import { DomainPanel } from './components/DomainPanel';
 import { ModalHost } from './components/modals/ModalHost';
+import { buildMcpConfigJson, type McpLaunchMode } from './components/mcpConfig';
 
 /**
  * 主界面 —— 顶栏（工作区 / 工程 / 数据库 + 视图切换）+ 主内容区。
@@ -54,6 +55,43 @@ export function App(): React.ReactElement {
     enabled: Record<string, boolean>;
   }>({ genericOnly: false, enabled: {} });
   const profileRef = useRef<HTMLDivElement | null>(null);
+  const [mcpOpen, setMcpOpen] = useState(false);
+  const [mcpMode, setMcpMode] = useState<McpLaunchMode>('npx');
+  const [mcpCopied, setMcpCopied] = useState(false);
+  const mcpRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!mcpOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (mcpRef.current && !mcpRef.current.contains(e.target as Node)) {
+        setMcpOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onDown);
+    return () => document.removeEventListener('pointerdown', onDown);
+  }, [mcpOpen]);
+
+  const mcpJson = state.current
+    ? buildMcpConfigJson(state.current.root, state.current.workspace?.name, mcpMode)
+    : '';
+
+  const copyMcpConfig = async () => {
+    if (!mcpJson) return;
+    try {
+      await navigator.clipboard.writeText(mcpJson);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = mcpJson;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    setMcpCopied(true);
+    window.setTimeout(() => setMcpCopied(false), 1800);
+  };
 
   useEffect(() => {
     if (!profileOpen) return;
@@ -133,6 +171,76 @@ export function App(): React.ReactElement {
             >
               {theme === 'light' ? '🌙 夜间' : '☀ 日间'}
             </button>
+            <div className="rp-display-menu" ref={mcpRef}>
+              <button
+                type="button"
+                className="btn"
+                disabled={!state.current}
+                title="生成当前工作区的通用 MCP 配置并一键复制给 Agent"
+                onClick={() => setMcpOpen((v) => !v)}
+              >
+                MCP ▾
+              </button>
+              {mcpOpen && state.current && (
+                <div
+                  className="rp-display-popover"
+                  style={{ right: 0, left: 'auto', width: 380, maxWidth: '90vw' }}
+                  role="dialog"
+                  aria-label="工作区 MCP 配置"
+                >
+                  <div className="rp-dp-head">
+                    <span className="rp-dp-title">工作区 MCP 配置</span>
+                    <span className="rp-dp-note">{state.current.workspace?.name}</span>
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '8px 10px' }}>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {(
+                        [
+                          { id: 'npx', label: 'npx (通用)' },
+                          { id: 'npx-win', label: 'npx.cmd (Win)' },
+                          { id: 'global', label: 'codial (全局)' },
+                        ] as { id: McpLaunchMode; label: string }[]
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          className={`btn sm ${mcpMode === opt.id ? 'primary' : ''}`}
+                          onClick={() => {
+                            setMcpMode(opt.id);
+                            setMcpCopied(false);
+                          }}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <pre
+                      style={{
+                        margin: 0,
+                        padding: '8px 10px',
+                        borderRadius: 6,
+                        fontSize: 11,
+                        lineHeight: 1.45,
+                        overflowX: 'auto',
+                        background: 'var(--bg-subtle, rgba(127,127,127,0.08))',
+                        border: '1px solid var(--border, rgba(127,127,127,0.2))',
+                        userSelect: 'all',
+                      }}
+                    >
+                      {mcpJson}
+                    </pre>
+                    <button
+                      type="button"
+                      className="btn primary"
+                      style={{ width: '100%' }}
+                      onClick={() => void copyMcpConfig()}
+                    >
+                      {mcpCopied ? '已复制 ✓' : '一键复制 MCP 配置'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
             <div className="rp-display-menu" ref={profileRef}>
               <button
                 type="button"
